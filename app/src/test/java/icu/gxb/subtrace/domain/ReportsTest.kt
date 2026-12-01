@@ -14,7 +14,7 @@ class ReportsTest {
         val day = day("2025-03-01")
         val subscription = Subscription("sub", "健身订阅", "运动", day - 4, TrackingMode.MANUAL)
         val archived = subscription.copy(id = "archived", status = SubscriptionStatus.ARCHIVED)
-        val prior = Payment("prior", subscription.id, day - 5, day - 4, day + 6, cny("200"), "25")
+        val prior = Payment("prior", subscription.id, day - 5, day - 4, day + 6, cny("200"), cny("25"))
         val current = Payment("current", subscription.id, day + 1, day + 6, day + 8, cny("40"))
         val hidden = current.copy(id = "hidden", subscriptionId = archived.id)
         val state = LedgerState(
@@ -81,13 +81,62 @@ class ReportsTest {
         assertEquals(name, paymentRows[1][1])
         assertEquals("1234.50", paymentRows[1][2])
         assertEquals("", paymentRows[2][2])
+
+        val kwd = state.switchBase("KWD", "20")
+        val yen = known.copy(amount = kwd.money("123", "JPY", "1.234"))
+        val foreign = Reports.calculate(kwd.copy(payments = mapOf(yen.id to yen)), day, day + 8, day + 8)
+        val row = CSVFormat.RFC4180.parse(StringReader(Reports.paymentsCsv(foreign).drop(1))).use { it.records[1] }
+        assertEquals(listOf("123", "JPY", "1.234"), row.toList().takeLast(3))
+        val cost = CSVFormat.RFC4180.parse(StringReader(Reports.itemsCsv(foreign).drop(1))).use { it.records[1] }
+        assertEquals("1.234", cost[3])
+        assertEquals("100.00", cost[5])
     }
 
     private fun assertAmount(expected: String, actual: BigDecimal) {
         assertEquals(0, BigDecimal(expected).compareTo(actual))
     }
 
+    @Test
+    fun cashOccursOnceAndLateAllocationUsesThePurchasedServiceDates() {
+        val day = day("2025-03-01")
+        val sub = Subscription("sub", "音乐", startDay = day, mode = TrackingMode.MANUAL)
+        val other = sub.copy(id = "video", name = "视频")
+        val bundle = Bundle("bundle", "影音联合会员", LedgerState().money("10", "USD", "70"), day + 2, day, day + 14)
+        val parts = listOf(BundlePart(sub, day, day + 7, fixed = cny("21")), BundlePart(other, day + 7, day + 14))
+        val initial = Billing.saveBundle(LedgerState(), bundle, parts)
+        val music = initial.payments.values.single { it.subscriptionId == sub.id }
+        val state = initial.copy(payments = initial.payments + (music.id to music.copy(refund = cny("7"))))
+
+        val purchase = Reports.calculate(state, day, day + 7, day + 30)
+        assertAmount("63", purchase.totalPaid)
+        assertAmount("14", purchase.totalAmortized)
+        assertAmount("49", purchase.unallocated)
+        assertEquals(bundle.name, purchase.payments.single().name)
+        assertAmount("10", requireNotNull(purchase.payments.single().amount))
+        assertEquals(2, CSVFormat.RFC4180.parse(StringReader(Reports.paymentsCsv(purchase).drop(1))).use { it.records.size })
+        val detached = Billing.removeBundle(state, bundle.id)
+        Billing.validate(detached)
+        assertEquals(purchase, Reports.calculate(detached, day, day + 7, day + 30))
+
+        val complete = Billing.saveBundle(state, bundle, listOf(parts.first(), parts.last().copy(weight = cny("25"))))
+        val serviceOnly = Reports.calculate(complete, day + 7, day + 14, day + 30)
+        assertAmount("0", serviceOnly.totalPaid)
+        assertAmount("49", serviceOnly.totalAmortized)
+        val after = Reports.calculate(complete, day, day + 14, day + 30)
+        assertAmount("63", after.totalPaid)
+        assertAmount("63", after.totalAmortized)
+        assertAmount("0", after.unallocated)
+        assertEquals(after, Reports.calculate(Billing.removeBundle(complete, bundle.id), day, day + 14, day + 30))
+
+        val dollars = Reports.calculate(state.switchBase("USD", "7"), day, day + 7, day + 30)
+        assertEquals("USD", dollars.baseCurrency)
+        assertAmount("9", dollars.totalPaid)
+        assertAmount("7", dollars.unallocated)
+        assertAmount("2", dollars.totalAmortized)
+        assertAmount("2", dollars.days.sumOf(ReportDay::amortized))
+    }
+
     private fun day(value: String): Long = LocalDate.parse(value).toEpochDay()
 
-    private fun cny(value: String) = Money(value, "CNY", value)
+    private fun cny(value: String) = Money(value, "CNY", BookingTerms("CNY"))
 }

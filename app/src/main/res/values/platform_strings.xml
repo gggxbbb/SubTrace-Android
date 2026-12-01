@@ -1,6 +1,7 @@
 <resources>
     <string name="linked_app_title">关联应用</string>
-    <string name="linked_app_empty">选择本机应用</string>
+    <string name="linked_app_empty">选择本机应用（可选）</string>
+    <string name="linked_app_change">更换关联应用</string>
     <string name="linked_app_unavailable">%1$s · 无法启动</string>
     <string name="linked_app_choose">选择应用</string>
     <string name="linked_app_search">搜索应用名或软件包名</string>

@@ -5,9 +5,11 @@ import android.util.AtomicFile
 import androidx.room.Room
 import androidx.room.withTransaction
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
-import icu.gxb.subtrace.domain.PaymentSource
-import icu.gxb.subtrace.domain.newId
+import icu.gxb.subtrace.domain.Rate
+import icu.gxb.subtrace.domain.plain
+import icu.gxb.subtrace.platform.newId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
@@ -15,6 +17,15 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.io.File
+import java.math.BigDecimal
+
+internal data class CurrencyRequest(
+    val datasetId: String?,
+    val head: String?,
+    val position: Long,
+    val settings: FxSettings,
+    val rates: Map<String, Rate>,
+)
 
 class LedgerStore private constructor(
     private val database: LedgerDatabase,
@@ -29,40 +40,64 @@ class LedgerStore private constructor(
 
     private val dao = database.ledgerDao()
 
-    val state: Flow<LedgerState> = dao.observeRecords()
-        .map { it.toRecords().toState() }
+    val state: Flow<LedgerState> = dao.observeRevisions()
+        .map { it.map(LedgerRevisionRow::recorded).replay().records.toState() }
         .flowOn(Dispatchers.Default)
 
     val history: Flow<List<Revision>> = dao.observeRevisions()
         .map { it.map(LedgerRevisionRow::recorded).history() }
         .flowOn(Dispatchers.Default)
 
-    val snapshot: Flow<LedgerSnapshot> = database.invalidationTracker
-        .createFlow("ledger_records", "ledger_revisions")
-        .map {
-            database.withTransaction {
-                LedgerSnapshot(dao.records().toRecords().toState(), recordedRevisions().history())
-            }
-        }
+    val snapshot: Flow<LedgerSnapshot> = dao.observeRevisions().map { rows ->
+        val result = rows.map(LedgerRevisionRow::recorded).replay(includeHistory = true)
+        LedgerSnapshot(result.records.toState(), result.history)
+    }.flowOn(Dispatchers.Default)
 
     suspend fun update(description: String, transform: (LedgerState) -> LedgerState) {
         require(description.isNotBlank()) { "版本说明不能为空" }
         database.withTransaction {
-            val current = dao.records().toRecords()
-            val next = transform(current.toState())
+            val before = recordedRevisions().replay().records.toState()
+            val next = Billing.retainReceiptFacts(transform(before))
             Billing.validate(next)
-            val changes = recordChanges(current, next.toRecords())
+            val changes = recordChanges(before.toRecords(), next.toRecords())
             if (changes.isNotEmpty()) appendRevision(description, changes)
         }
     }
 
+    internal suspend fun currencyRequest(): CurrencyRequest = database.withTransaction {
+        val ledger = recordedRevisions().replay().records.toState()
+        val head = dao.latestRevision()
+        CurrencyRequest(dao.metadata()?.datasetId, head?.id, head?.position ?: 0, ledger.fx, ledger.rates.filterValues { it.automatic })
+    }
+
+    internal suspend fun applyCurrencyQuotes(request: CurrencyRequest, quotes: Map<String, BigDecimal>): Set<String> =
+        database.withTransaction {
+            if (dao.metadata()?.datasetId != request.datasetId || dao.revisionIdAt(request.position) != request.head)
+                return@withTransaction emptySet()
+            val touched = dao.revisionsAfter(request.position).flatMap { row -> row.recorded().changes.map { it.record } }.toSet()
+            if (touched.any { it.kind == RecordKind.FX_SETTINGS }) return@withTransaction emptySet()
+            val eligible = request.rates.keys.filterTo(mutableSetOf()) { RecordRef(RecordKind.RATE, it) !in touched }
+            if (eligible.isNotEmpty()) update("刷新自动汇率") { current ->
+                val changed = quotes.filterKeys { it in eligible }.mapValues { (code, value) ->
+                    request.settings.rate(code, value, automatic = true, inverse = true)
+                }
+                current.copy(rates = current.rates + changed)
+            }
+            eligible
+        }
+
     suspend fun previewRestore(revisionId: String, record: RecordRef? = null): RestorePreview =
         database.withTransaction {
             val journal = recordedRevisions()
-            val revision = journal.history().firstOrNull { it.id == revisionId }
+            val result = journal.replay(includeHistory = true)
+            val selected = result.history.firstOrNull { it.id == revisionId }
                 ?: throw IllegalArgumentException("找不到所选历史版本")
-            val current = dao.records().toRecords()
-            val target = restoreTarget(journal, revisionId, record, current)
+            val revision = if (record != null && selected.changes.any { it.record == record && it.kind == ChangeKind.DELETED }) {
+                val beforeDeletion = selected.parents.single()
+                result.history.first { it.id == beforeDeletion }
+            } else selected
+            val current = result.records
+            val target = restoreTarget(journal, revision.id, record, current)
             val changes = recordChanges(current, target).diffs(current)
             RestorePreview(revision, record, changes, journal.lastOrNull()?.id, dao.metadata()?.datasetId)
         }
@@ -70,8 +105,9 @@ class LedgerStore private constructor(
     suspend fun restore(preview: RestorePreview) {
         database.withTransaction {
             checkPreview(preview.expectedHead, preview.expectedDataset)
-            val current = dao.records().toRecords()
-            val target = restoreTarget(recordedRevisions(), preview.revision.id, preview.record, current)
+            val journal = recordedRevisions()
+            val current = journal.replay().records
+            val target = restoreTarget(journal, preview.revision.id, preview.record, current)
             appendRevision(
                 "恢复历史版本",
                 recordChanges(current, target),
@@ -88,9 +124,8 @@ class LedgerStore private constructor(
     suspend fun previewImport(backup: LedgerBackup): ImportPreview = database.withTransaction {
         val current = recordedRevisions()
         val dataset = dao.metadata()?.datasetId
-        val incoming = backup.archive.revisions
         val kind = importKind(dataset, current, backup.archive)
-        val records = dao.records().toRecords()
+        val records = current.replay().records
         ImportPreview(kind, recordChanges(records, backup.records).diffs(records), current.lastOrNull()?.id, dataset, backup)
     }
 
@@ -114,7 +149,7 @@ class LedgerStore private constructor(
             when (preview.kind) {
                 ImportKind.CURRENT -> Unit
                 ImportKind.OLDER -> {
-                    val original = dao.records().toRecords()
+                    val original = current.replay().records
                     appendRevision(
                         "恢复备份中的历史版本",
                         recordChanges(original, backup.records),
@@ -126,7 +161,6 @@ class LedgerStore private constructor(
                     dao.insertRevisions(backup.archive.revisions.drop(current.size).mapIndexed { index, revision ->
                         revision.row(current.size.toLong() + index + 1)
                     })
-                    setProjection(backup.records)
                 }
                 ImportKind.FRESH -> replaceLedger(backup, rotateActor = false)
                 ImportKind.DIFFERENT -> {
@@ -159,16 +193,6 @@ class LedgerStore private constructor(
             changes = changes,
             action = action,
         )
-        val updated = buildMap {
-            for (change in changes) {
-                val after = change.after
-                if (after != null) put(change.record, after)
-            }
-        }
-        for (change in changes.filter { it.after == null }) {
-            dao.deleteRecord(change.record.kind.name, change.record.id)
-        }
-        dao.putRecords(updated.rows())
         dao.insertRevisions(listOf(revision.row(Math.incrementExact(parent?.position ?: 0L))))
     }
 
@@ -180,6 +204,7 @@ class LedgerStore private constructor(
         val datasetId = localMetadata().datasetId
         val history = recordedRevisions()
         val archive = BackupArchive(BACKUP_FORMAT, datasetId, clock(), history.lastOrNull()?.id, history)
+        validateBackup(archive)
         return ledgerJson.encodeToString(archive)
     }
 
@@ -210,12 +235,6 @@ class LedgerStore private constructor(
                 writerId = if (rotateActor || actorUsed) newId() else installed,
             ),
         )
-        setProjection(backup.records)
-    }
-
-    private suspend fun setProjection(records: Map<RecordRef, JsonObject>) {
-        dao.deleteRecords()
-        dao.putRecords(records.rows())
     }
 
     private suspend fun identity(): String = withContext(Dispatchers.IO) {
@@ -227,7 +246,7 @@ class LedgerStore private constructor(
 
         fun open(context: Context): LedgerStore {
             val app = context.applicationContext
-            val database = Room.databaseBuilder(app, LedgerDatabase::class.java, "subtrace-ledger.db")
+            val database = Room.databaseBuilder(app, LedgerDatabase::class.java, "ledger.db")
                 .enableMultiInstanceInvalidation()
                 .build()
             return LedgerStore(database, { getInstallationId(app) }, System::currentTimeMillis)
@@ -256,8 +275,8 @@ private fun importKind(
     current: List<RecordedRevision>,
     archive: BackupArchive,
 ): ImportKind {
-    if (current.isEmpty()) return ImportKind.FRESH
     val incoming = archive.revisions
+    if (current.isEmpty() && currentDataset == null) return ImportKind.FRESH
     validateRevisionIdentities(current, incoming, currentDataset == archive.datasetId)
     if (currentDataset != archive.datasetId) return ImportKind.DIFFERENT
 
@@ -265,7 +284,11 @@ private fun importKind(
     if (current.take(commonLength) != incoming.take(commonLength)) return ImportKind.DIFFERENT
     return when {
         current.size < incoming.size -> ImportKind.NEWER
-        current.size > incoming.size -> ImportKind.OLDER
+        current.size > incoming.size -> {
+            val latest = current.last()
+            if (latest.action == RevisionAction.RESTORE_BACKUP && latest.restoredFrom == archive.headId) ImportKind.CURRENT
+            else ImportKind.OLDER
+        }
         else -> ImportKind.CURRENT
     }
 }
@@ -294,13 +317,14 @@ private fun restoreTarget(
     current: Map<RecordRef, JsonObject>,
 ): Map<RecordRef, JsonObject> {
     val historical = journal.recordsAt(revisionId)
-    val result = if (ref == null) historical else restoreRecord(journal, ref, current, historical)
+    val result = if (ref == null) historical else restoreRecord(journal, revisionId, ref, current, historical)
     Billing.validate(result.toState())
     return result
 }
 
 private fun restoreRecord(
     journal: List<RecordedRevision>,
+    revisionId: String,
     ref: RecordRef,
     current: Map<RecordRef, JsonObject>,
     historical: Map<RecordRef, JsonObject>,
@@ -309,10 +333,14 @@ private fun restoreRecord(
     val target = historical[ref]
     if (target == null) result.remove(ref) else result[ref] = target
     if (ref.kind == RecordKind.RATE) return result
+    if (ref.kind == RecordKind.FX_SETTINGS) {
+        result.keys.removeAll { it.kind == RecordKind.RATE }
+        result.putAll(historical.filterKeys { it.kind == RecordKind.RATE })
+        return result
+    }
 
     val today = current.toState()
     val earlier = historical.toState()
-    val reanchor = mutableSetOf<String>()
     when (ref.kind) {
         RecordKind.SUBSCRIPTION -> when {
             target == null -> {
@@ -320,61 +348,63 @@ private fun restoreRecord(
                 require(associated.none { it.bundleId != null }) { "请先在联合会员中处理这项订阅的分摊付费" }
                 for (payment in associated) result.remove(RecordRef(RecordKind.PAYMENT, payment.id))
             }
-            else -> {
-                if (ref in current) {
-                    if (today.payments.values.any { it.subscriptionId == ref.id }) reanchor += ref.id
-                } else {
-                    val recovered = coDeletedPayments(journal, ref)
-                    require(recovered.keys.none { it in result }) { "历史付费记录已关联其他订阅" }
-                    result.putAll(recovered)
-                    if (recovered.isNotEmpty()) reanchor += ref.id
-                }
+            ref !in current -> {
+                val recovered = coDeletedPayments(journal, revisionId, ref)
+                require(recovered.keys.none { it in result }) { "历史付费记录已关联其他订阅" }
+                result.putAll(recovered)
             }
+            else -> Unit
         }
         RecordKind.PAYMENT -> {
             val currentPayment = today.payments[ref.id]
             val historicalPayment = earlier.payments[ref.id]
-            require(currentPayment?.bundleId == null && historicalPayment?.bundleId == null) {
+            require(currentPayment?.bundleId == null && historicalPayment?.bundleId == null &&
+                today.bundleReceipts.values.none { ref.id in it.memberIds } &&
+                earlier.bundleReceipts.values.none { ref.id in it.memberIds }) {
                 "请从联合会员历史恢复分摊付费"
             }
-            reanchor.addAll(listOfNotNull(currentPayment?.subscriptionId, historicalPayment?.subscriptionId))
         }
-        RecordKind.BUNDLE -> {
-            if (target == null) return Billing.removeBundle(today, ref.id).toRecords()
-            for (payment in today.payments.values.filter { it.bundleId == ref.id }) {
+        RecordKind.BUNDLE, RecordKind.BUNDLE_RECEIPT -> {
+            val group = RecordRef(RecordKind.BUNDLE, ref.id)
+            val receipt = RecordRef(RecordKind.BUNDLE_RECEIPT, ref.id)
+            if (group !in historical && receipt !in historical) {
+                val removal = recordChanges(today.toRecords(), Billing.removeBundle(today, ref.id).toRecords())
+                return current.toMutableMap().also { it.applyChanges(removal) }
+            }
+            for (key in listOf(group, receipt)) {
+                result.remove(key)
+                historical[key]?.let { result[key] = it }
+            }
+            val detachedNow = today.bundleReceipts[ref.id]?.memberIds.orEmpty()
+            val detachedThen = earlier.bundleReceipts[ref.id]?.memberIds.orEmpty()
+            for (payment in today.payments.values.filter { it.bundleId == ref.id || it.id in detachedNow }) {
                 result.remove(RecordRef(RecordKind.PAYMENT, payment.id))
-                reanchor += payment.subscriptionId
             }
-            for (payment in earlier.payments.values.filter { it.bundleId == ref.id }) {
+            for (payment in earlier.payments.values.filter { it.bundleId == ref.id || it.id in detachedThen }) {
                 val key = RecordRef(RecordKind.PAYMENT, payment.id)
-                val existing = today.payments[payment.id]
-                require(key !in result || existing?.let {
-                    it.bundleId == null && it.source == PaymentSource.BUNDLE && it.subscriptionId == payment.subscriptionId
-                } == true) { "历史分摊付费已关联其他记录" }
+                require(payment.subscriptionId in today.subscriptions) { "请先找回这项分摊对应的订阅" }
+                require(key !in result) { "历史分摊付费已关联其他记录" }
                 result[key] = historical.getValue(key)
-                reanchor += payment.subscriptionId
             }
         }
-        RecordKind.RATE -> Unit
+        RecordKind.RATE, RecordKind.FX_SETTINGS -> Unit
     }
-    if (reanchor.isEmpty()) return result
     val targetState = result.toState()
-    val subscriptions = targetState.subscriptions.mapValues { (id, subscription) ->
-        if (id in reanchor) Billing.withPaymentAnchor(subscription, targetState.payments.values) else subscription
-    }
-    return targetState.copy(subscriptions = subscriptions).toRecords()
+    val normalized = Billing.retainReceiptFacts(targetState)
+    val normalizedChanges = recordChanges(targetState.toRecords(), normalized.toRecords())
+    result.applyChanges(normalizedChanges)
+    return result
 }
 
-private fun coDeletedPayments(journal: List<RecordedRevision>, subscription: RecordRef): Map<RecordRef, JsonObject> {
-    val deletionIndex = journal.indexOfLast { revision ->
+private fun coDeletedPayments(journal: List<RecordedRevision>, sourceId: String, subscription: RecordRef): Map<RecordRef, JsonObject> {
+    val sourceIndex = journal.indexOfFirst { it.id == sourceId }
+    val deletion = journal.asSequence().drop(sourceIndex + 1).first { revision ->
         revision.changes.any { it.record == subscription && it.after == null }
     }
-    check(deletionIndex > 0) { "找不到订阅的删除版本" }
-    val previewId = journal[deletionIndex - 1].id
-    val beforeDelete = journal.recordsAt(previewId)
+    val beforeDelete = journal.recordsAt(deletion.parents.single())
     val payments = beforeDelete.toState().payments
     return buildMap {
-        for (change in journal[deletionIndex].changes) {
+        for (change in deletion.changes) {
             val payment = payments[change.record.id]
             if (change.after == null && change.record.kind == RecordKind.PAYMENT && payment?.subscriptionId == subscription.id) {
                 put(change.record, beforeDelete.getValue(change.record))

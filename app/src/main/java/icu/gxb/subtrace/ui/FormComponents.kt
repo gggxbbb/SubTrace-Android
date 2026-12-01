@@ -30,17 +30,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.domain.CycleUnit
+import icu.gxb.subtrace.domain.currencyFractionDigits
+import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
+
+internal val LocalLedger = compositionLocalOf { LedgerState() }
 
 @Composable
 internal fun ScrollPage(content: @Composable ColumnScope.() -> Unit) {
@@ -78,10 +83,13 @@ internal fun TextField(
     onChange: (String) -> Unit,
     keyboard: KeyboardType = KeyboardType.Text,
     enabled: Boolean = true,
+    error: String? = null,
 ) {
     OutlinedTextField(
         value = value, onValueChange = onChange, label = { Text(label) },
         enabled = enabled, modifier = Modifier.fillMaxWidth(), singleLine = true,
+        isError = error != null,
+        supportingText = error?.let { message -> { Text(message) } },
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
     )
 }
@@ -114,7 +122,7 @@ internal fun DateField(label: String, day: Long?, change: (Long) -> Unit) {
         Text(if (day == null) "选择日期" else dateText(day))
     }
     if (picking) {
-        val picker = rememberDatePickerState(initialSelectedDateMillis = (day ?: Billing.today()) * MILLIS_PER_DAY)
+        val picker = rememberDatePickerState(initialSelectedDateMillis = (day ?: BeijingCalendar.today()) * MILLIS_PER_DAY)
         DatePickerDialog(onDismissRequest = { picking = false }, confirmButton = {
             TextButton(enabled = picker.selectedDateMillis != null, onClick = {
                 picker.selectedDateMillis?.let { change(Math.floorDiv(it, MILLIS_PER_DAY)) }
@@ -136,12 +144,23 @@ internal fun MoneyFields(
     base: String,
     setBase: (String) -> Unit,
     baseHint: String? = null,
+    error: String? = null,
+    currencyLabel: String = "币种",
+    conversionLabel: String? = null,
 ) {
-    TextField(label, amount, setAmount, KeyboardType.Decimal)
-    TextField("币种", currency, setCurrency)
-    if (!currency.trim().equals("CNY", ignoreCase = true)) {
-        TextField("折算人民币金额", base, setBase, KeyboardType.Decimal)
-        if (baseHint != null) Text(baseHint, style = MaterialTheme.typography.bodySmall)
+    val ledger = LocalLedger.current
+    val main = ledger.fx.baseCurrency
+    val code = currency.trim().uppercase(java.util.Locale.ROOT)
+    val rate = ledger.rates[code]
+    TextField(label, amount, setAmount, KeyboardType.Decimal, error = error)
+    TextField(currencyLabel, currency, setCurrency)
+    if (code.isNotEmpty() && code != main) {
+        TextField(conversionLabel ?: "折算金额（$main）", base, setBase, KeyboardType.Decimal)
+        val hint = if (rate != null) {
+            val exchangeRate = ledger.fx.display(rate.toBase.toBigDecimal())
+            "1 $code = ${exchangeRate.stripTrailingZeros().toPlainString()} $main"
+        } else baseHint
+        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -171,10 +190,19 @@ internal fun dateText(day: Long): String = LocalDate.ofEpochDay(day).toString()
 
 internal fun decimalText(value: BigDecimal): String = value.setScale(2, RoundingMode.HALF_UP).toPlainString()
 
+internal fun displayAmount(amount: BigDecimal, currency: String): String {
+    val value = amount.setScale(currencyFractionDigits(currency), RoundingMode.HALF_UP).toPlainString()
+    return when (currency) {
+        "CNY" -> "¥$value"
+        "USD" -> "US$$value"
+        else -> "$currency $value"
+    }
+}
+
 internal fun moneyText(value: Money?): String = when {
     value == null -> "金额待补录"
-    value.currency == "CNY" -> "¥${decimalText(value.base.toBigDecimal())}"
-    else -> "${value.currency} ${value.amount}（¥${decimalText(value.base.toBigDecimal())}）"
+    value.currency == value.entryCurrency -> displayAmount(value.entryBase.toBigDecimal(), value.entryCurrency)
+    else -> "${displayAmount(value.amount.toBigDecimal(), value.currency)}（${displayAmount(value.entryBase.toBigDecimal(), value.entryCurrency)}）"
 }
 
 internal fun cycleText(unit: CycleUnit): String = when (unit) {

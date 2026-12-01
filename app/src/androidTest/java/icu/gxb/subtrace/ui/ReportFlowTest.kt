@@ -1,16 +1,24 @@
 package icu.gxb.subtrace.ui
 
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.pressKey
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -18,30 +26,33 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
-import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
-import icu.gxb.subtrace.domain.newId
+import icu.gxb.subtrace.platform.newId
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
 class ReportFlowTest {
     @get:Rule val compose = createEmptyComposeRule()
 
+    @OptIn(ExperimentalTestApi::class)
     @Test
     fun switchesCalendarRangesAndShowsStoredReportData() {
-        val today = Billing.today()
+        val today = BeijingCalendar.today()
         val date = LocalDate.ofEpochDay(today)
         val id = newId()
         val suffix = id.take(8)
         val category = "报表分类 $suffix"
         val subscription = Subscription(id, "报表验证 $suffix", category = category, startDay = today, mode = TrackingMode.MANUAL)
-        val payment = Payment(newId(), id, today, today, today + 1, Money("77.00", "CNY", "77.00"))
+        val payment = Payment(newId(), id, today, today, today + 1, Money("77.00", "CNY"))
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         LedgerStore.open(context).use { store ->
@@ -54,7 +65,7 @@ class ReportFlowTest {
             try {
                 activity = ActivityScenario.launch(MainActivity::class.java)
                 compose.waitUntil(timeoutMillis = 30_000) {
-                    compose.onAllNodesWithText(subscription.name).fetchSemanticsNodes().isNotEmpty()
+                    compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty()
                 }
                 compose.onNodeWithText("报表").performClick()
                 compose.onNodeWithText("${date.year} 年 ${date.monthValue} 月").assertIsDisplayed()
@@ -64,6 +75,17 @@ class ReportFlowTest {
                 compose.onNodeWithContentDescription("下一月").performClick()
                 compose.onNodeWithText("按年").performClick()
                 compose.onNodeWithText("${date.year} 年").assertIsDisplayed()
+                compose.waitUntil(10_000) {
+                    compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty()
+                }
+                val trendLabel = "摊销成本和实付净额趋势"
+                compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(trendLabel))
+                val trend = compose.onNodeWithContentDescription(trendLabel)
+                trend.performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
+                trend.performSemanticsAction(SemanticsActions.RequestFocus)
+                trend.performKeyInput { pressKey(Key.DirectionRight) }
+                assertEquals(1f, trend.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
+                compose.onNode(hasScrollAction()).performScrollToNode(hasText("自定义"))
                 compose.onNodeWithText("自定义").performClick()
                 compose.onNodeWithText("结束日期（含当天）").assertIsDisplayed()
                 compose.waitUntil(timeoutMillis = 10_000) {
@@ -71,21 +93,22 @@ class ReportFlowTest {
                 }
                 compose.onNode(hasScrollAction()).performScrollToNode(hasText(category))
                 compose.onAllNodesWithText(category).onFirst().assertIsDisplayed()
-                val export = "导出实付流水 CSV"
-                compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(export))
-                compose.onNodeWithContentDescription(export).assertIsDisplayed().performClick()
-
                 val device = UiDevice.getInstance(instrumentation)
-                val fileName = requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 10_000)) {
-                    "系统文件选择器没有显示文件名输入框"
+                for ((kind, file) in listOf("实付流水" to "cash", "摊销明细" to "cost")) {
+                    val export = "导出${kind} CSV"
+                    compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(export))
+                    compose.onNodeWithContentDescription(export).assertIsDisplayed().performClick()
+                    val fileName = requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 20_000)) {
+                        val hierarchy = ByteArrayOutputStream().also(device::dumpWindowHierarchy)
+                        "${kind}导出的系统文件选择器缺少文件名输入框：${hierarchy.toString("UTF-8")}"
+                    }
+                    fileName.setText("SubTrace-report-test-$file-$suffix.csv")
+                    val save = By.text(Pattern.compile("(?iu)^(save|保存)$")).enabled(true).clickable(true)
+                    requireNotNull(device.wait(Until.findObject(save), 10_000)) { "系统文件选择器没有显示保存按钮" }.click()
+                    compose.waitUntil(timeoutMillis = 10_000) {
+                        compose.onAllNodesWithText("已导出$kind").fetchSemanticsNodes().isNotEmpty()
+                    }
                 }
-                fileName.setText("SubTrace-report-test-$suffix.csv")
-                val save = By.text(Pattern.compile("(?iu)^(save|保存)$")).enabled(true).clickable(true)
-                requireNotNull(device.wait(Until.findObject(save), 10_000)) { "系统文件选择器没有显示保存按钮" }.click()
-                compose.waitUntil(timeoutMillis = 10_000) {
-                    compose.onAllNodesWithText("已导出实付流水").fetchSemanticsNodes().isNotEmpty()
-                }
-                compose.onNodeWithText("已导出实付流水").assertIsDisplayed()
             } finally {
                 activity?.close()
                 runBlocking {

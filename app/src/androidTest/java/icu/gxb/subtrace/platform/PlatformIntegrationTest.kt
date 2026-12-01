@@ -13,11 +13,9 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
-import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
-import icu.gxb.subtrace.domain.newId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -89,7 +87,7 @@ class PlatformIntegrationTest {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
         val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
-        val today = Billing.today()
+        val today = BeijingCalendar.today()
         val id = newId()
         val subscription = Subscription(id = id, name = "通知验证", startDay = today - 20, mode = TrackingMode.MANUAL)
         val payment = Payment(newId(), id, today - 20, today - 20, today + 3, null)

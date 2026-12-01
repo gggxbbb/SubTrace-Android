@@ -1,0 +1,153 @@
+package icu.gxb.subtrace.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.PaymentSource
+import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.isBundleAllocation
+
+internal inline fun inputError(validate: () -> Unit): String? = try {
+    validate()
+    null
+} catch (error: IllegalArgumentException) {
+    error.message ?: "请检查输入内容"
+}
+
+@Composable
+internal fun SubscriptionFieldError(message: String) {
+    Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall)
+}
+
+internal data class ServiceBreak(val start: Long, val end: Long, val overlap: Boolean)
+
+internal fun serviceBreaks(payments: List<Payment>): List<ServiceBreak> {
+    val sorted = payments.sortedWith(compareBy(Payment::startDay, Payment::endDay, Payment::id))
+    var previousEnd = sorted.firstOrNull()?.endDay ?: return emptyList()
+    return buildList {
+        for (row in sorted.drop(1)) {
+            if (row.startDay > previousEnd) add(ServiceBreak(previousEnd, row.startDay, false))
+            if (row.startDay < previousEnd) add(ServiceBreak(row.startDay, minOf(previousEnd, row.endDay), true))
+            previousEnd = maxOf(previousEnd, row.endDay)
+        }
+    }
+}
+
+internal fun matchingPayments(
+    payments: List<Payment>, note: String, source: PaymentSource?, fromDay: Long?, untilDay: Long?,
+): List<Payment> = payments.filter {
+    it.note.contains(note.trim(), ignoreCase = true) && (source == null || source == it.source) &&
+        (fromDay == null || it.paidDay >= fromDay) && (untilDay == null || it.paidDay <= untilDay)
+}
+
+@Composable
+internal fun SubscriptionPayments(
+    state: LedgerState, subscription: Subscription, payments: List<Payment>, actions: LedgerActions,
+    today: Long, open: (String) -> Unit,
+) {
+    var showFilters by rememberSaveable(subscription.id) { mutableStateOf(false) }
+    var note by rememberSaveable(subscription.id) { mutableStateOf("") }
+    var source by rememberSaveable(subscription.id) { mutableStateOf<PaymentSource?>(null) }
+    var fromDay by rememberSaveable(subscription.id) { mutableStateOf<Long?>(null) }
+    var untilDay by rememberSaveable(subscription.id) { mutableStateOf<Long?>(null) }
+    var visibleCount by rememberSaveable(subscription.id, note, source, fromDay, untilDay) { mutableIntStateOf(20) }
+    val matches = remember(payments, note, source, fromDay, untilDay) { matchingPayments(payments, note, source, fromDay, untilDay) }
+    val breaks = remember(payments) { serviceBreaks(payments) }
+    var showBreaks by rememberSaveable(subscription.id) { mutableStateOf(false) }
+    var repairPreview by remember { mutableStateOf<LedgerState?>(null) }
+    if (breaks.isNotEmpty()) {
+        FilterChip(showBreaks, { showBreaks = !showBreaks }, label = { Text("核对服务区间（${breaks.size}）") })
+        if (showBreaks) {
+            breaks.forEach { DetailLine(if (it.overlap) "服务重叠" else "服务空档", "${dateText(it.start)} 至 ${dateText(it.end)}（${it.end - it.start} 天）") }
+            TextButton(onClick = { repairPreview = state }) { Text("调整后续服务区间") }
+        }
+    }
+    repairPreview?.let { preview ->
+        val sorted = preview.payments.values.filter { it.subscriptionId == subscription.id }.sortedWith(compareBy(Payment::startDay, Payment::endDay, Payment::id))
+        val repaired = Billing.rechain(preview, subscription.id, sorted.first().id)
+        val changed = sorted.filter { it != repaired.payments[it.id] }
+        val locked = changed.any { preview.isBundleAllocation(it) }
+        if (locked) {
+            androidx.compose.material3.AlertDialog(onDismissRequest = { repairPreview = null }, title = { Text("联合会员分摊") },
+                text = { Text("调整涉及联合会员的服务区间。请在联合会员中核对分摊记录。") },
+                confirmButton = { TextButton(onClick = { repairPreview = null }) { Text("关闭") } })
+        } else {
+            val text = changed.joinToString("\n") { prior ->
+                val next = repaired.payments.getValue(prior.id)
+                "${dateText(prior.startDay)} 至 ${dateText(prior.endDay)} → ${dateText(next.startDay)} 至 ${dateText(next.endDay)}"
+            }
+            ConfirmDialog("调整 ${changed.size} 笔服务区间", text, "调整", { repairPreview = null }) {
+                actions.update("调整后续服务区间 · ${subscription.name}") { current ->
+                    require(current.payments.values.filter { it.subscriptionId == subscription.id }.toSet() == sorted.toSet()) {
+                        "付费记录已更新，请重新核对"
+                    }
+                    require(changed.none(current::isBundleAllocation)) { "联合会员分摊已更新，请重新核对" }
+                    Billing.rechain(current, subscription.id, sorted.first().id)
+                }
+                repairPreview = null
+            }
+        }
+    }
+    if (payments.isNotEmpty()) {
+        FilterChip(showFilters, { showFilters = !showFilters }, label = { Text("筛选付费记录") })
+        if (showFilters) {
+            TextField("搜索备注", note, { note = it })
+            SelectField("付款来源", source, listOf(null) + PaymentSource.entries, { it?.let(::paymentSourceText) ?: "全部" }) { source = it }
+            DateField("付款起始日期", fromDay) { fromDay = it }
+            DateField("付款截止日期", untilDay) { untilDay = it }
+            if (fromDay != null && untilDay != null && fromDay!! > untilDay!!) SubscriptionFieldError("截止日期须在起始日期当天或之后")
+            TextButton(onClick = { note = ""; source = null; fromDay = null; untilDay = null }) { Text("清除付费筛选") }
+        }
+    }
+    if (matches.isEmpty()) Text(if (payments.isEmpty()) "暂无付费记录" else "没有符合条件的付费记录")
+    matches.take(visibleCount).forEach { payment ->
+        ListItem(
+            modifier = Modifier.clickable { open(payment.id) },
+            headlineContent = { Text(paymentAmountText(payment)) },
+            supportingContent = { Text("付款 ${dateText(payment.paidDay)}\n服务 ${dateText(payment.startDay)} 至 ${dateText(payment.endDay)}") },
+            trailingContent = { Text(paymentSourceText(payment.source)) },
+        )
+        HorizontalDivider()
+    }
+    if (matches.size > visibleCount) TextButton(onClick = { visibleCount += 20 }) { Text("更多付费记录") }
+    val lastEnd = payments.maxOfOrNull(Payment::endDay)
+    val beginning = lastEnd ?: subscription.anchorDay
+    val until = if (lastEnd == today) today else today + 1
+    if (subscription.mode == icu.gxb.subtrace.domain.TrackingMode.CYCLE && subscription.standardPrice != null && beginning < until) {
+        var expanded by rememberSaveable(subscription.id) { mutableStateOf(false) }
+        FilterChip(expanded, { expanded = !expanded }, label = { Text("按标准价推算的区间") })
+        if (expanded) {
+            val estimates = remember(subscription, payments, today) {
+                Billing.costSegments(subscription, payments, beginning, until).filter { it.estimated && it.startDay >= beginning }.asReversed()
+            }
+            if (estimates.isEmpty()) Text("暂无推算区间")
+            var shown by rememberSaveable(subscription.id) { mutableIntStateOf(12) }
+            estimates.take(shown).forEach { segment ->
+                DetailLine("${dateText(segment.startDay)} 至 ${dateText(segment.endDay)}", displayAmount(state.fx.display(segment.net), state.fx.baseCurrency))
+            }
+            if (shown < estimates.size) TextButton(onClick = { shown += 12 }) { Text("更早的推算区间") }
+        }
+    }
+}
+
+internal fun paymentAmountText(payment: Payment): String =
+    if (payment.amount == null && payment.source == PaymentSource.BUNDLE) "待分摊" else moneyText(payment.amount)

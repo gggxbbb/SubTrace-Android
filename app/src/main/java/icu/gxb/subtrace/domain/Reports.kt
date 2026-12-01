@@ -7,6 +7,11 @@ import java.math.MathContext
 import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.YearMonth
+import java.util.Currency
+
+private val currencyDigits = Currency.getAvailableCurrencies().associate { it.currencyCode to it.defaultFractionDigits }
+
+internal fun currencyFractionDigits(code: String): Int = currencyDigits[code]?.takeIf { it >= 0 } ?: 2
 
 data class Report(
     val startDay: Long,
@@ -19,6 +24,8 @@ data class Report(
     val items: List<ReportItem>,
     val payments: List<ReportPayment>,
     val days: List<ReportDay>,
+    val baseCurrency: String,
+    val unallocated: BigDecimal,
 )
 
 data class ReportDay(val day: Long, val amortized: BigDecimal, val paid: BigDecimal)
@@ -46,27 +53,45 @@ data class ReportPayment(
 
 object Reports {
     @Suppress("UNUSED_PARAMETER")
-    fun calculate(state: LedgerState, startDay: Long, endExclusive: Long, today: Long): Report {
+    fun calculate(input: LedgerState, startDay: Long, endExclusive: Long, today: Long): Report {
         require(endExclusive >= startDay) { "报表结束日期必须晚于开始日期" }
+        val state = Billing.retainReceiptFacts(input)
         val dayCount = Math.toIntExact(endExclusive - startDay)
         val activeSubscriptions = state.subscriptions.filterValues { it.status != SubscriptionStatus.ARCHIVED }
         val paymentsBySubscription = state.payments.values.groupBy(Payment::subscriptionId)
-        val groupedPaid = mutableMapOf<Long, BigDecimal>()
+        val groupedMembers = state.payments.values.filter { it.bundleId != null }.groupBy(Payment::bundleId)
+        var unallocated = BigDecimal.ZERO
         val payments = buildList {
             for (payment in state.payments.values) {
+                if (payment.source == PaymentSource.BUNDLE) continue
                 val subscription = activeSubscriptions[payment.subscriptionId] ?: continue
                 if (payment.paidDay !in startDay until endExclusive) continue
                 val net = Billing.paidNet(payment)
-                groupedPaid.merge(payment.paidDay, net, BigDecimal::add)
                 add(ReportPayment(
                     day = payment.paidDay,
                     name = subscription.name,
                     amount = payment.amount?.amount?.toBigDecimal(),
                     currency = payment.amount?.currency.orEmpty(),
-                    amountBase = net,
+                    amountBase = state.fx.display(net),
                 ))
             }
+            fun addPurchase(bundle: Bundle, refund: BigDecimal, pending: BigDecimal) {
+                unallocated += pending
+                add(ReportPayment(bundle.paidDay, bundle.name, bundle.total.amount.toBigDecimal(),
+                    bundle.total.currency, state.fx.display(bundle.total.base.toBigDecimal() - refund)))
+            }
+            for (bundle in state.bundles.values) {
+                if (bundle.paidDay !in startDay until endExclusive) continue
+                val members = groupedMembers[bundle.id].orEmpty()
+                addPurchase(bundle, members.sumOf { it.refundedBase.toBigDecimal() }, Billing.unallocated(bundle, members))
+            }
+            for (receipt in state.bundleReceipts.values) {
+                if (receipt.bundle.paidDay !in startDay until endExclusive) continue
+                val refund = receipt.members.values.sumOf { it.refundedBase.toBigDecimal() }
+                addPurchase(receipt.bundle, refund, Billing.receiptUnallocated(receipt))
+            }
         }.sortedWith(compareBy(ReportPayment::day, ReportPayment::name))
+        val groupedPaid = payments.groupBy(ReportPayment::day).mapValues { (_, rows) -> rows.sumOf(ReportPayment::amountBase) }
 
         val amortizedByDay = Array(dayCount) { BigDecimal.ZERO }
         val costsBySubscription = activeSubscriptions.values.mapNotNull { subscription ->
@@ -81,12 +106,13 @@ object Reports {
                 val from = maxOf(startDay, segment.startDay)
                 val to = minOf(endExclusive, segment.endDay)
                 if (to <= from || segment.net.signum() == 0) continue
-                val daily = segment.daily
-                val portion = if (from == segment.startDay && to == segment.endDay) {
+                val daily = state.fx.display(segment.daily)
+                val canonicalPortion = if (from == segment.startDay && to == segment.endDay) {
                     segment.net
                 } else {
-                    daily.multiply((to - from).toBigDecimal())
+                    segment.daily.multiply((to - from).toBigDecimal())
                 }
+                val portion = state.fx.display(canonicalPortion)
                 for (day in from until to - 1) {
                     val index = (day - startDay).toInt()
                     amortizedByDay[index] += daily
@@ -130,25 +156,28 @@ object Reports {
             items = items,
             payments = payments,
             days = days,
+            baseCurrency = state.fx.baseCurrency,
+            unallocated = state.fx.display(unallocated),
         )
     }
 
     fun itemsCsv(report: Report): String = csv(
-        listOf("名称", "类型", "分类", "摊销成本", "日均", "占比%"),
+        listOf("名称", "类型", "分类", "摊销成本（${report.baseCurrency}）", "日均（${report.baseCurrency}）", "占比%"),
         report.items.map { item ->
-            listOf(item.name, "订阅", item.category, item.cost.csvAmount(), item.daily.csvAmount(), item.share.movePointRight(2).csvAmount())
+            listOf(item.name, "订阅", item.category, item.cost.csvAmount(report.baseCurrency),
+                item.daily.csvAmount(report.baseCurrency), item.share.movePointRight(2).setScale(2, RoundingMode.HALF_UP).toPlainString())
         },
     )
 
     fun paymentsCsv(report: Report): String = csv(
-        listOf("日期", "名称", "原币金额", "币种", "折算主币金额"),
+        listOf("日期", "名称", "原币金额", "币种", "折算主币金额（${report.baseCurrency}）"),
         report.payments.map { payment ->
             listOf(
                 LocalDate.ofEpochDay(payment.day).toString(),
                 payment.name,
-                payment.amount?.csvAmount().orEmpty(),
+                payment.amount?.csvAmount(payment.currency).orEmpty(),
                 payment.currency,
-                payment.amountBase.csvAmount(),
+                payment.amountBase.csvAmount(report.baseCurrency),
             )
         },
     )
@@ -168,7 +197,7 @@ object Reports {
         return if (denominator.signum() == 0) BigDecimal.ZERO else numerator.divide(denominator, MathContext.DECIMAL128)
     }
 
-    private fun BigDecimal.csvAmount(): String = setScale(2, RoundingMode.HALF_UP).toPlainString()
+    private fun BigDecimal.csvAmount(currency: String): String = setScale(currencyFractionDigits(currency), RoundingMode.HALF_UP).toPlainString()
 
     private fun csv(headers: List<String>, rows: List<List<String>>): String = buildString {
         append('\uFEFF')

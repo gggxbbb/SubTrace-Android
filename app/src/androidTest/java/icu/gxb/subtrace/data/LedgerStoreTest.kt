@@ -4,17 +4,21 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.BookingTerms
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Rate
+import icu.gxb.subtrace.domain.Reports
 import icu.gxb.subtrace.domain.Subscription
-import icu.gxb.subtrace.domain.newId
+import icu.gxb.subtrace.domain.money
+import icu.gxb.subtrace.platform.newId
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -54,7 +58,7 @@ class LedgerStoreTest {
                 it.copy(payments = mapOf("first" to payment("first", "music"), "second" to payment("second", "music")))
             }
             store.update("编辑订阅") { state ->
-                val renamed = state.subscriptions.getValue("music").copy(name = "会员")
+                val renamed = state.subscriptions.getValue("music").copy(name = "会员", anchorDay = START + 3)
                 state.copy(subscriptions = mapOf(renamed.id to renamed))
             }
             val ref = RecordRef(RecordKind.SUBSCRIPTION, "music")
@@ -65,6 +69,7 @@ class LedgerStoreTest {
             store.restore(store.previewRestore(original.id, ref))
             val settings = store.snapshot.first()
             assertEquals("音乐", settings.state.subscriptions.getValue("music").name)
+            assertEquals(START, settings.state.subscriptions.getValue("music").anchorDay)
             assertEquals(setOf("second"), settings.state.payments.keys)
             assertEquals(original.id, settings.newestRevision?.restoredFrom)
 
@@ -80,13 +85,84 @@ class LedgerStoreTest {
     }
 
     @Test
+    fun recoveringEitherSubscriptionDeletionRestoresItsOwnPayments() = runBlocking {
+        store().use { store ->
+            val subscription = Subscription(newId(), "音乐", startDay = START)
+            val first = payment(newId(), subscription.id)
+            val second = payment(newId(), subscription.id)
+            val ref = RecordRef(RecordKind.SUBSCRIPTION, subscription.id)
+            store.update("登记订阅和首笔付款") {
+                it.copy(subscriptions = mapOf(subscription.id to subscription), payments = mapOf(first.id to first))
+            }
+            store.update("第一次删除订阅") { it.copy(subscriptions = emptyMap(), payments = emptyMap()) }
+            val firstDeletion = store.history.first().first()
+            store.restore(store.previewRestore(firstDeletion.id, ref))
+            store.update("替换付款记录") { it.copy(payments = mapOf(second.id to second)) }
+            store.update("第二次删除订阅") { it.copy(subscriptions = emptyMap(), payments = emptyMap()) }
+            val secondDeletion = store.history.first().first()
+            val recent = store.previewRestore(secondDeletion.id, ref)
+            assertEquals(secondDeletion.parents.single(), recent.revision.id)
+            assertEquals(setOf(ref, RecordRef(RecordKind.PAYMENT, second.id)), recent.changes.map { it.record }.toSet())
+            val earlier = store.previewRestore(firstDeletion.id, ref)
+            assertEquals(firstDeletion.parents.single(), earlier.revision.id)
+            store.restore(earlier)
+            assertEquals(mapOf(first.id to first), store.state.first().payments)
+            assertEquals(earlier.revision.id, store.history.first().first().restoredFrom)
+        }
+    }
+
+    @Test
+    fun bundleHistoryStoresPurchaseFactsAndRecomputesSharesWhenTheSubscriptionGetsAPrice() = runBlocking {
+        store().use { store ->
+            val purchase = Bundle("joint", "双会员", Money("100", "CNY", BookingTerms("CNY")), START, START, START + 30)
+            val fixed = Subscription("fixed", "固定分摊", startDay = START)
+            val pending = Subscription("pending", "待定分摊", startDay = START)
+            store.update("购买双会员") { ledger ->
+                Billing.saveBundle(ledger, purchase, listOf(
+                    BundlePart(fixed, START, START + 30, fixed = ledger.money("5", "USD", "30")),
+                    BundlePart(pending, START, START + 10),
+                ))
+            }
+            val original = store.parseBackup(store.exportBackup())
+            val payments = original.records.filterKeys { it.kind == RecordKind.PAYMENT }
+            assertEquals(2, payments.size)
+            assertTrue(payments.values.all { "amount" !in it && it.getValue("source").jsonPrimitive.content == "BUNDLE" })
+            val fixedInput = requireNotNull(original.records.toState().payments.values.single { it.subscriptionId == fixed.id }.bundleFixed)
+            assertEquals("USD", fixedInput.currency)
+            assertEquals("5", fixedInput.amount)
+            assertEquals("30", fixedInput.terms.settled)
+            assertEquals(0, Billing.unallocated(purchase, original.records.toState().payments.values).compareTo(70.toBigDecimal()))
+            store.update("补录子订阅标准价") { ledger ->
+                ledger.copy(subscriptions = ledger.subscriptions +
+                    (pending.id to pending.copy(standardPrice = ledger.money("40", "CNY", null))))
+            }
+            val priced = store.parseBackup(store.exportBackup())
+            assertEquals(setOf(RecordKind.SUBSCRIPTION), priced.archive.revisions.last().changes.map { it.record.kind }.toSet())
+            val assigned = priced.records.toState().payments.values.single { it.subscriptionId == pending.id }
+            assertEquals("70", assigned.amount?.base)
+            store.update("移除联合会员") { Billing.removeBundle(it, purchase.id) }
+            val detached = store.parseBackup(store.exportBackup())
+            val receipt = requireNotNull(detached.records[RecordRef(RecordKind.BUNDLE_RECEIPT, purchase.id)])
+            assertTrue("members" in receipt)
+            assertFalse("unallocated" in receipt || "allocations" in receipt)
+            assertTrue(detached.records.filterKeys { it.kind == RecordKind.PAYMENT }.values.all { "amount" !in it })
+            this@LedgerStoreTest.store().use { copy ->
+                copy.applyImport(copy.previewImport(copy.parseBackup(store.exportBackup())))
+                assertEquals(detached.records.toState(), copy.state.first())
+                copy.restore(copy.previewRestore(requireNotNull(priced.headId), RecordRef(RecordKind.BUNDLE, purchase.id)))
+                assertEquals(priced.records.toState(), copy.state.first())
+            }
+        }
+    }
+
+    @Test
     fun bundleRestoreRelinksTheRecordedSplitsAndKeepsRateEdits() = runBlocking {
         store().use { store ->
             store.addSubscription("music", "音乐")
             store.addSubscription("video", "视频")
-            val bundle = Bundle("bundle", "联合会员", Money("20", "CNY", "20"), START, START, START + 31)
+            val bundle = Bundle("bundle", "联合会员", Money("20", "CNY", BookingTerms("CNY")), START, START, START + 31)
             store.update("创建联合会员") { ledger ->
-                val parts = ledger.subscriptions.values.map { BundlePart(it, START, START + 31, weightBase = "1") }
+                val parts = ledger.subscriptions.values.map { BundlePart(it, START, START + 31, weight = ledger.money("1", "CNY", null)) }
                 Billing.saveBundle(ledger, bundle, parts)
             }
             val created = store.snapshot.first()
@@ -95,18 +171,50 @@ class LedgerStoreTest {
             expect<IllegalArgumentException> {
                 store.previewRestore(createdRevision, RecordRef(RecordKind.PAYMENT, payment.id))
             }
+            val group = RecordRef(RecordKind.BUNDLE, bundle.id)
+            store.update("登记成员退款") { state ->
+                val refunded = payment.copy(refund = state.money("2", "CNY", null))
+                state.copy(payments = state.payments + (payment.id to refunded))
+            }
+            val beforeDeletion = store.snapshot.first()
+            assertEquals(listOf(RecordRef(RecordKind.PAYMENT, payment.id)),
+                beforeDeletion.history.first().changesFor(group).map { it.record })
             store.update("删除联合会员") { Billing.removeBundle(it, bundle.id) }
+            val deletion = requireNotNull(store.snapshot.first().newestRevision).id
             store.update("保存汇率") { it.copy(rates = mapOf("USD" to Rate("USD", "7.2"))) }
             assertTrue(store.state.first().payments.values.all { it.bundleId == null })
 
-            val scoped = store.previewRestore(createdRevision, RecordRef(RecordKind.BUNDLE, bundle.id))
+            val scoped = store.previewRestore(deletion, group)
+            assertEquals(beforeDeletion.newestRevision?.id, scoped.revision.id)
             assertEquals(1, scoped.added)
             assertEquals(2, scoped.updated)
             store.restore(scoped)
             val recovered = store.state.first()
             assertEquals(created.state.bundles, recovered.bundles)
-            assertEquals(created.state.payments, recovered.payments)
+            assertEquals(beforeDeletion.state.payments, recovered.payments)
             assertEquals(mapOf("USD" to Rate("USD", "7.2")), recovered.rates)
+            assertTrue(recovered.bundleReceipts.isEmpty())
+
+            val receipt = RecordRef(RecordKind.BUNDLE_RECEIPT, bundle.id)
+            store.restore(store.previewRestore(deletion, receipt))
+            store.update("登记分摊退款") { ledger ->
+                val detached = ledger.payments.getValue(payment.id).copy(refund = ledger.money("3", "CNY", null))
+                ledger.copy(payments = ledger.payments + (detached.id to detached))
+            }
+            store.update("删除子订阅及其付费") { ledger ->
+                ledger.copy(subscriptions = ledger.subscriptions - payment.subscriptionId,
+                    payments = ledger.payments - payment.id)
+            }
+            val afterRemoval = store.state.first()
+            assertEquals("3", afterRemoval.bundleReceipts.getValue(bundle.id).members.getValue(payment.id).refundedBase)
+            val report = Reports.calculate(afterRemoval, START, START + 31, START + 31)
+            assertEquals(0, report.totalPaid.compareTo(17.toBigDecimal()))
+            assertEquals(1, report.payments.size)
+            expect<IllegalArgumentException> { store.previewRestore(createdRevision, RecordRef(RecordKind.BUNDLE, bundle.id)) }
+            store().use { imported ->
+                imported.applyImport(imported.previewImport(imported.parseBackup(store.exportBackup())))
+                assertEquals(afterRemoval, imported.state.first())
+            }
         }
     }
 
@@ -158,8 +266,50 @@ class LedgerStoreTest {
                 assertEquals(1L, newHead.sequence)
             }
             val prior = first.snapshot.first()
-            expect<IllegalArgumentException> { first.parseBackup(latest.replaceFirst("\"format\":1", "\"format\":9")) }
+            val serialized = ledgerJson.decodeFromString<BackupArchive>(latest)
+            expect<IllegalArgumentException> { first.parseBackup(ledgerJson.encodeToString(serialized.copy(format = BACKUP_FORMAT + 1))) }
             assertEquals(prior, first.snapshot.first())
+        }
+    }
+
+    @Test
+    fun independentDatabaseFilesReplayTheSameBackupAndCreateSiblingRevisions() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val original = store().use { source ->
+            source.addSubscription(newId(), "共同订阅")
+            source.exportBackup()
+        }
+        val names = List(2) { "ledger-${newId()}.db" }
+        val writers = List(2) { newId() }
+        try {
+            val branches = names.mapIndexed { index, name ->
+                fun open() = Room.databaseBuilder(context, LedgerDatabase::class.java, name).build()
+                val recorded = LedgerStore(open(), writers[index]).use { branch ->
+                    val backup = branch.parseBackup(original)
+                    branch.applyImport(branch.previewImport(backup))
+                    branch.addSubscription(newId(), "设备 ${index + 1}")
+                    branch.snapshot.first()
+                }
+                val reopened = open()
+                LedgerStore(reopened, writers[index]).use { branch ->
+                    assertEquals(recorded, branch.snapshot.first())
+                    val tables = reopened.openHelper.readableDatabase.query(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'ledger_%'"
+                    ).use { rows -> buildSet { while (rows.moveToNext()) add(rows.getString(0)) } }
+                    assertEquals(setOf("ledger_metadata", "ledger_revisions"), tables)
+                }
+                recorded
+            }
+            val first = branches[0].history.first()
+            val second = branches[1].history.first()
+            assertEquals(branches[0].history.last().id, first.parents.single())
+            assertEquals(first.parents, second.parents)
+            assertNotEquals(first.id, second.id)
+            assertNotEquals(first.actorId, second.actorId)
+            assertEquals(1L, first.sequence)
+            assertEquals(1L, second.sequence)
+        } finally {
+            names.forEach(context::deleteDatabase)
         }
     }
 
@@ -172,6 +322,10 @@ class LedgerStoreTest {
             val revision = archive.revisions.single()
             expect<IllegalArgumentException> {
                 store.parseBackup(ledgerJson.encodeToString(archive.copy(headId = null)))
+            }
+            expect<IllegalArgumentException> {
+                store.parseBackup(ledgerJson.encodeToString(archive.copy(revisions =
+                    listOf(revision.copy(version = REVISION_FORMAT + 1)))))
             }
 
             val differentContents = archive.copy(
@@ -211,7 +365,7 @@ class LedgerStoreTest {
     }
 
     private fun payment(id: String, subscriptionId: String) = Payment(
-        id, subscriptionId, START, START, START + 31, Money("12", "CNY", "12"),
+        id, subscriptionId, START, START, START + 31, Money("12", "CNY"),
     )
 
     companion object {

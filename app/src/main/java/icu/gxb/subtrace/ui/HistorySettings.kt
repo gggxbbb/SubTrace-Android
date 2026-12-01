@@ -30,7 +30,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icu.gxb.subtrace.data.ChangeKind
@@ -42,7 +41,10 @@ import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.RestorePreview
 import icu.gxb.subtrace.data.Revision
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.BundleReceipt
+import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
@@ -57,9 +59,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.time.Instant
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 @Composable
 internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
@@ -76,7 +76,9 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
     val selected = record ?: selectedKind?.let { RecordRef(RecordKind.valueOf(it), selectedId) }
     val names = remember(revisions) { historyNames(revisions) }
     val filtered = remember(revisions, selected) {
-        if (selected == null) revisions else revisions.filter { revision -> revision.changes.any { it.record == selected } }
+        revisions.mapNotNull { revision ->
+            revision.changesFor(selected).takeIf { it.isNotEmpty() || selected == null }?.let { revision to it }
+        }
     }
     if (filtered.isEmpty() && selected == null) {
         EmptyPage("暂无修改记录")
@@ -96,8 +98,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
             }
         }
         if (filtered.isEmpty()) item { Text("暂无修改记录", Modifier.padding(16.dp)) }
-        items(filtered, key = Revision::id) { revision ->
-            val differences = revision.changes.filter { selected == null || it.record == selected }
+        items(filtered, key = { it.first.id }) { (revision, differences) ->
             val expanded = expandedId == revision.id
             ListItem(
                 headlineContent = { Text(revision.description) },
@@ -106,12 +107,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
                 trailingContent = { Text(if (expanded) "收起" else "详情", style = MaterialTheme.typography.labelMedium) },
             )
             if (expanded) {
-                val deletedRecord = selected != null && differences.any { it.kind == ChangeKind.DELETED }
-                val restoreRevision = if (deletedRecord) {
-                    revisions.asSequence().dropWhile { it.id != revision.id }.drop(1).firstOrNull { earlier ->
-                        earlier.changes.any { it.record == selected && it.after != null }
-                    }
-                } else revision
+                val deletedRecord = differences.any { it.record == selected && it.kind == ChangeKind.DELETED }
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (difference in differences) {
                         HistoryDifference(difference, names)
@@ -120,8 +116,8 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
                             selectedId = difference.record.id
                         }) { Text("查看记录历史") }
                     }
-                    if (restoreRevision != null) TextButton(enabled = !actions.busy, onClick = {
-                        actions.run { restoration = actions.store.previewRestore(restoreRevision.id, selected) }
+                    TextButton(enabled = !actions.busy, onClick = {
+                        actions.run { restoration = actions.store.previewRestore(revision.id, selected) }
                     }) { Text(if (deletedRecord) "恢复删除前版本" else "恢复此版本") }
                 }
             }
@@ -172,8 +168,6 @@ private fun HistoryDifference(difference: RecordDiff, names: Map<RecordRef, Stri
 internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHistory: () -> Unit) {
     val context = LocalContext.current
     val resolver = context.contentResolver
-    var editingRate by rememberSaveable { mutableStateOf<String?>(null) }
-    var deletingRate by rememberSaveable { mutableStateOf<String?>(null) }
     var incoming by remember { mutableStateOf<ImportPreview?>(null) }
     var safetySaved by remember { mutableStateOf(false) }
 
@@ -207,41 +201,21 @@ internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHist
         Section("账本")
         SettingsAction("修改历史", enabled = !actions.busy, onClick = showHistory)
         SettingsAction("导出备份", enabled = !actions.busy) {
-            exportDocument.launch("SubTrace-备份-${dateText(Billing.today())}.json")
+            exportDocument.launch("SubTrace-备份-${dateText(BeijingCalendar.today())}.json")
         }
         SettingsAction("导入备份", enabled = !actions.busy) { importDocument.launch(arrayOf(JSON_MEDIA_TYPE, "text/plain")) }
+        HorizontalDivider()
+        ThemeSetting()
         HorizontalDivider()
         Section("通知")
         RenewalNotificationPermission()
         HorizontalDivider()
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Section("汇率")
-            TextButton(enabled = !actions.busy, onClick = { editingRate = "" }) { Text("添加汇率") }
-        }
-        for (rate in state.rates.values.sortedBy(Rate::currency)) {
-            ListItem(
-                headlineContent = { Text(rate.currency) },
-                supportingContent = { Text("1 ${rate.currency} = ${rate.toBase} 人民币") },
-                modifier = Modifier.clickable(enabled = !actions.busy) { editingRate = rate.currency },
-            )
-        }
+        ExchangeSettings(state, actions)
     }
 
-    editingRate?.let { code ->
-        val editing = state.rates[code]
-        RateDialog(editing, actions, dismiss = { editingRate = null }) {
-            editingRate = null
-            deletingRate = code
-        }
-    }
-    deletingRate?.let { code ->
-        ConfirmDialog("删除汇率", "移除 $code 的自动折算汇率。", "删除", { deletingRate = null }) {
-            actions.update("删除 $code 汇率", done = { deletingRate = null }) { it.copy(rates = it.rates - code) }
-        }
-    }
     incoming?.let { preview ->
         ImportDialog(preview, safetySaved, actions.busy, dismiss = { incoming = null },
-            exportSafety = { safetyDocument.launch("SubTrace-安全备份-${dateText(Billing.today())}.json") },
+            exportSafety = { safetyDocument.launch("SubTrace-安全备份-${dateText(BeijingCalendar.today())}.json") },
             apply = {
                 actions.run {
                     actions.store.applyImport(preview, safetySaved)
@@ -257,32 +231,6 @@ internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHist
 @Composable
 private fun SettingsAction(title: String, enabled: Boolean, onClick: () -> Unit) {
     ListItem(headlineContent = { Text(title) }, modifier = Modifier.clickable(enabled = enabled, onClick = onClick))
-}
-
-@Composable
-private fun RateDialog(rate: Rate?, actions: LedgerActions, dismiss: () -> Unit, delete: () -> Unit) {
-    var currency by rememberSaveable(rate?.currency) { mutableStateOf(rate?.currency.orEmpty()) }
-    var toBase by rememberSaveable(rate?.currency) { mutableStateOf(rate?.toBase.orEmpty()) }
-    AlertDialog(
-        onDismissRequest = { if (!actions.busy) dismiss() },
-        title = { Text(if (rate == null) "添加汇率" else "编辑汇率") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextField("币种代码", currency, { currency = it }, enabled = rate == null && !actions.busy)
-                TextField("每单位折合人民币", toBase, { toBase = it }, KeyboardType.Decimal, enabled = !actions.busy)
-                if (rate != null) TextButton(enabled = !actions.busy, onClick = delete) { Text("删除汇率") }
-            }
-        },
-        confirmButton = { TextButton(enabled = !actions.busy && currency.isNotBlank() && toBase.isNotBlank(), onClick = {
-            val code = currency.trim().uppercase(Locale.ROOT)
-            val value = toBase.trim()
-            actions.update("保存 $code 汇率", done = dismiss) { ledger ->
-                require(rate != null || code !in ledger.rates) { "此币种已有汇率" }
-                ledger.copy(rates = ledger.rates + (code to Rate(code, value)))
-            }
-        }) { Text("保存") } },
-        dismissButton = { TextButton(enabled = !actions.busy, onClick = dismiss) { Text("取消") } },
-    )
 }
 
 @Composable
@@ -338,6 +286,8 @@ private fun RecordKind.title(): String = when (this) {
     RecordKind.PAYMENT -> "付费记录"
     RecordKind.BUNDLE -> "联合会员"
     RecordKind.RATE -> "汇率"
+    RecordKind.FX_SETTINGS -> "主币与汇率设置"
+    RecordKind.BUNDLE_RECEIPT -> "联合会员付款凭证"
 }
 
 private fun summarize(changes: List<RecordDiff>): String = buildList {
@@ -352,7 +302,8 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
         when (difference.record.kind) {
             RecordKind.SUBSCRIPTION -> put(difference.record, Json.decodeFromString<Subscription>(payload).name)
             RecordKind.BUNDLE -> put(difference.record, Json.decodeFromString<Bundle>(payload).name)
-            RecordKind.PAYMENT, RecordKind.RATE -> Unit
+            RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
+            RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS -> Unit
         }
     }
 }
@@ -368,6 +319,8 @@ private fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): S
             listOfNotNull(subscription, dateText(payment.paidDay)).joinToString(" · ")
         }
         RecordKind.RATE -> Json.decodeFromString<Rate>(payload).currency
+        RecordKind.FX_SETTINGS -> Json.decodeFromString<FxSettings>(payload).baseCurrency
+        RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).bundle.name
     }
 }
 
@@ -378,6 +331,8 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>)
         RecordKind.SUBSCRIPTION, RecordKind.BUNDLE -> setOf("名称")
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
         RecordKind.RATE -> setOf("币种")
+        RecordKind.FX_SETTINGS -> emptySet()
+        RecordKind.BUNDLE_RECEIPT -> setOf("名称")
     }
     val labels = before.keys + after.keys
     return (if (difference.kind == ChangeKind.UPDATED) labels else labels - titleFields).mapNotNull { label ->
@@ -407,6 +362,7 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
                 SubscriptionStatus.CANCELLED -> "已停止续订"
                 SubscriptionStatus.ARCHIVED -> "已归档"
             },
+            "停止推算日期" to it.inactiveSinceDay?.let(::dateText).orEmpty(),
             "提醒天数" to it.remindDays.joinToString("、"),
             "关联应用" to it.linkedPackage.orEmpty(),
         )
@@ -417,8 +373,8 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
             "付款日" to dateText(it.paidDay),
             "服务起始日" to dateText(it.startDay),
             "服务到期日" to dateText(it.endDay),
-            "金额" to (it.amount?.let(::historyMoney) ?: "金额待补录"),
-            "退款人民币金额" to it.refundedBase,
+            "金额" to (it.amount?.let(::historyMoney) ?: if (it.source == PaymentSource.BUNDLE) "按联合会员分摊条件计算" else "金额待补录"),
+            "退款金额" to it.refund?.let(::historyMoney).orEmpty(),
             "来源" to when (it.source) {
                 PaymentSource.AUTO -> "周期续订"
                 PaymentSource.MANUAL -> "手动登记"
@@ -426,8 +382,8 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
                 PaymentSource.BUNDLE -> "联合会员分摊"
             },
             "联合会员" to it.bundleId?.let { id -> names[RecordRef(RecordKind.BUNDLE, id)] ?: "关联联合会员" }.orEmpty(),
-            "分摊权重" to it.bundleWeightBase.orEmpty(),
-            "手填分摊人民币金额" to it.bundleFixedBase.orEmpty(),
+            "分摊权重" to it.bundleWeight?.let(::historyMoney).orEmpty(),
+            "手填分摊金额" to it.bundleFixed?.let(::historyMoney).orEmpty(),
             "备注" to it.note,
         )
     }
@@ -442,17 +398,26 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
         )
     }
     RecordKind.RATE -> Json.decodeFromString<Rate>(payload).let {
-        mapOf("币种" to it.currency, "每单位折合人民币" to it.toBase)
+        mapOf("币种" to it.currency, "按建账时的人民币折算" to it.toBase, "更新方式" to if (it.automatic) "自动" else "手动")
+    }
+    RecordKind.FX_SETTINGS -> Json.decodeFromString<FxSettings>(payload).let {
+        mapOf("主币种" to it.baseCurrency, "按建账时的人民币折算" to it.anchorPerUnit, "汇率接口" to it.apiTemplate)
+    }
+    RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).let {
+        mapOf("名称" to it.bundle.name, "付款日" to dateText(it.bundle.paidDay), "总金额" to historyMoney(it.bundle.total),
+            "待分摊金额（建账时的人民币）" to Billing.receiptUnallocated(it).toPlainString(), "子订阅数" to it.memberIds.size.toString())
     }
 }
 
-private fun historyMoney(money: Money): String = if (money.currency == Billing.BASE_CURRENCY) {
-    "¥${money.amount}"
+private fun historyReceipt(payload: String): BundleReceipt = Json.decodeFromString(payload)
+
+private fun historyMoney(money: Money): String = if (money.currency == money.entryCurrency) {
+    "${money.currency} ${money.amount}"
 } else {
-    "${money.currency} ${money.amount}（¥${money.base}）"
+    "${money.currency} ${money.amount}（录入时 ${money.entryCurrency} ${money.entryBase}）"
 }
 
 private fun revisionTime(epochMillis: Long): String = HISTORY_TIME.format(Instant.ofEpochMilli(epochMillis))
 
-private val HISTORY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.of("Asia/Shanghai"))
+private val HISTORY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(BeijingCalendar.zone)
 private const val JSON_MEDIA_TYPE = "application/json"

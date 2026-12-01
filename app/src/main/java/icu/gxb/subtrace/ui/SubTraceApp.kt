@@ -1,6 +1,7 @@
 package icu.gxb.subtrace.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -24,7 +25,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,8 +36,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,6 +52,8 @@ import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.platform.RenewalReminders
+import icu.gxb.subtrace.platform.ExchangeUpdates
+import icu.gxb.subtrace.platform.rememberBusinessDay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -122,10 +129,11 @@ internal fun SubTraceApp(
 ) {
     val context = LocalContext.current.applicationContext
     val state by ledgerState.collectAsStateWithLifecycle()
+    val today = rememberBusinessDay()
     val stack = rememberNavBackStack(Screen(Page.SUBSCRIPTIONS))
     val screen = stack.last() as Screen
     val home = (stack.first() as Screen).page
-    val wide = LocalConfiguration.current.screenWidthDp >= 720
+    LaunchedEffect(state?.fx, state?.rates) { state?.let { ExchangeUpdates.schedule(context, it) } }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val actions = remember(store, scope, snackbar, context) {
@@ -147,6 +155,16 @@ internal fun SubTraceApp(
     val tab = { page: Page ->
         stack.clear()
         stack.add(Screen(page))
+    }
+    val size = LocalWindowInfo.current.containerSize
+    val window = with(LocalDensity.current) { androidx.compose.ui.unit.DpSize(size.width.toDp(), size.height.toDp()) }
+    val wide = window.width >= 600.dp && window.height >= 480.dp
+    val dual = window.width >= 840.dp && home == Page.SUBSCRIPTIONS &&
+        screen.page in setOf(Page.SUBSCRIPTIONS, Page.SUBSCRIPTION)
+    val openSubscription: (String) -> Unit = { id ->
+        if (dual && screen.page == Page.SUBSCRIPTION) {
+            stack[stack.lastIndex] = Screen(Page.SUBSCRIPTION, id)
+        } else navigate(Screen(Page.SUBSCRIPTION, id))
     }
     Row(Modifier.fillMaxSize()) {
         if (wide) {
@@ -205,32 +223,42 @@ internal fun SubTraceApp(
             },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
+            val currentLedger = state
+            if (currentLedger == null) {
+                Box(Modifier.fillMaxSize().padding(padding)) { LoadingLedger() }
+                return@Scaffold
+            }
+            Row(Modifier.fillMaxSize().padding(padding)) {
+                if (dual) {
+                    Box(Modifier.fillMaxHeight().weight(0.45f)) {
+                        CompositionLocalProvider(LocalLedger provides currentLedger) { SubscriptionList(currentLedger, today, openSubscription) }
+                    }
+                    VerticalDivider()
+                }
                 NavDisplay(
+                    modifier = Modifier.weight(if (dual) 0.55f else 1f),
                     backStack = stack,
                     onBack = back,
                     entryProvider = entryProvider {
                         entry<Screen> { route ->
-                            val ledger = state
-                            if (ledger == null) {
-                                LoadingLedger()
-                                return@entry
-                            }
-                            when (route.page) {
-                                Page.SUBSCRIPTIONS -> SubscriptionList(ledger) { navigate(Screen(Page.SUBSCRIPTION, it)) }
-                                Page.SUBSCRIPTION -> SubscriptionDetail(ledger, route.id, actions, navigate, back, showHistory)
-                                Page.EDIT_SUBSCRIPTION -> SubscriptionForm(ledger, route.id, actions, back)
-                                Page.PAYMENT -> PaymentDetail(ledger, route.id, actions, navigate, back, showHistory)
-                                Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back)
-                                Page.BUNDLES -> BundleList(ledger) { navigate(Screen(Page.BUNDLE, it)) }
-                                Page.BUNDLE -> BundleDetail(ledger, route.id, actions, navigate, back, showHistory)
-                                Page.EDIT_BUNDLE -> BundleForm(ledger, route.id, actions, back)
-                                Page.REPORTS -> ReportScreen(ledger, actions)
-                                Page.SETTINGS -> SettingsScreen(ledger, actions) { navigate(Screen(Page.HISTORY)) }
-                                Page.HISTORY -> HistoryScreen(
-                                    actions,
-                                    route.id.takeIf(String::isNotEmpty)?.let { RecordRef(RecordKind.valueOf(route.related), it) },
-                                )
+                            val ledger = currentLedger
+                            CompositionLocalProvider(LocalLedger provides ledger) {
+                                when (route.page) {
+                                    Page.SUBSCRIPTIONS -> if (dual) EmptyPage("选择订阅以查看详情")
+                                        else SubscriptionList(ledger, today, openSubscription)
+                                    Page.SUBSCRIPTION -> SubscriptionDetail(ledger, route.id, today, actions, navigate, back, showHistory)
+                                    Page.EDIT_SUBSCRIPTION -> SubscriptionForm(ledger, route.id, actions, back)
+                                    Page.PAYMENT -> PaymentDetail(ledger, route.id, actions, navigate, back, showHistory)
+                                    Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back)
+                                    Page.BUNDLES -> BundleList(ledger) { navigate(Screen(Page.BUNDLE, it)) }
+                                    Page.BUNDLE -> BundleDetail(ledger, route.id, actions, navigate, back, showHistory)
+                                    Page.EDIT_BUNDLE -> BundleForm(ledger, route.id, actions, back)
+                                    Page.REPORTS -> ReportScreen(ledger, actions, today) { navigate(Screen(Page.SUBSCRIPTION, it)) }
+                                    Page.SETTINGS -> SettingsScreen(ledger, actions) { navigate(Screen(Page.HISTORY)) }
+                                    Page.HISTORY -> HistoryScreen(
+                                        actions, route.id.takeIf(String::isNotEmpty)?.let { RecordRef(RecordKind.valueOf(route.related), it) },
+                                    )
+                                }
                             }
                         }
                     },

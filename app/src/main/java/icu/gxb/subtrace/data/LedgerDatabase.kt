@@ -11,13 +11,6 @@ import androidx.room.RoomDatabase
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "ledger_records", primaryKeys = ["kind", "recordId"])
-internal data class LedgerRecordRow(
-    val kind: String,
-    val recordId: String,
-    val payload: String,
-)
-
 @Entity(
     tableName = "ledger_revisions",
     indices = [Index("position", unique = true), Index("actorId", "sequence", unique = true)],
@@ -40,21 +33,6 @@ internal data class LedgerMetadataRow(
 
 @Dao
 internal interface LedgerDao {
-    @Query("SELECT * FROM ledger_records ORDER BY kind, recordId")
-    fun observeRecords(): Flow<List<LedgerRecordRow>>
-
-    @Query("SELECT * FROM ledger_records ORDER BY kind, recordId")
-    suspend fun records(): List<LedgerRecordRow>
-
-    @Upsert
-    suspend fun putRecords(records: List<LedgerRecordRow>)
-
-    @Query("DELETE FROM ledger_records WHERE kind = :kind AND recordId = :id")
-    suspend fun deleteRecord(kind: String, id: String)
-
-    @Query("DELETE FROM ledger_records")
-    suspend fun deleteRecords()
-
     @Query("SELECT * FROM ledger_revisions ORDER BY position")
     fun observeRevisions(): Flow<List<LedgerRevisionRow>>
 
@@ -63,6 +41,12 @@ internal interface LedgerDao {
 
     @Query("SELECT * FROM ledger_revisions ORDER BY position DESC LIMIT 1")
     suspend fun latestRevision(): LedgerRevisionRow?
+
+    @Query("SELECT id FROM ledger_revisions WHERE position = :position")
+    suspend fun revisionIdAt(position: Long): String?
+
+    @Query("SELECT * FROM ledger_revisions WHERE position > :position ORDER BY position")
+    suspend fun revisionsAfter(position: Long): List<LedgerRevisionRow>
 
     @Query("SELECT MAX(sequence) FROM ledger_revisions WHERE actorId = :actorId")
     suspend fun maxSequence(actorId: String): Long?
@@ -81,7 +65,7 @@ internal interface LedgerDao {
 }
 
 @Database(
-    entities = [LedgerRecordRow::class, LedgerRevisionRow::class, LedgerMetadataRow::class],
+    entities = [LedgerRevisionRow::class, LedgerMetadataRow::class],
     version = 1,
     exportSchema = true,
 )

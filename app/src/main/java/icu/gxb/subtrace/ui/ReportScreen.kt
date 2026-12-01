@@ -3,6 +3,8 @@ package icu.gxb.subtrace.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,12 +45,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
-import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Report
 import icu.gxb.subtrace.domain.ReportBucket
@@ -58,6 +67,7 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -72,18 +82,14 @@ private data class ReportRange(val start: Long, val endExclusive: Long, val labe
 private data class ReportPage(val report: Report, val difference: BigDecimal?)
 
 @Composable
-internal fun ReportScreen(state: LedgerState, actions: LedgerActions) {
+internal fun ReportScreen(state: LedgerState, actions: LedgerActions, today: Long, openSubscription: (String) -> Unit) {
     val context = LocalContext.current
-    var today by remember { mutableLongStateOf(Billing.today()) }
-    LifecycleResumeEffect(Unit) {
-        today = Billing.today()
-        onPauseOrDispose { }
-    }
+    fun currency(amount: BigDecimal) = displayAmount(amount, state.fx.baseCurrency)
     var period by rememberSaveable { mutableStateOf(ReportPeriod.MONTH) }
-    var anchor by rememberSaveable { mutableLongStateOf(today) }
+    var selectedAnchor by rememberSaveable { mutableStateOf<Long?>(null) }
     var customStart by rememberSaveable { mutableLongStateOf(LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()) }
     var customEnd by rememberSaveable { mutableLongStateOf(today) }
-    val range = reportRange(period, anchor, customStart, customEnd)
+    val range = reportRange(period, selectedAnchor ?: today, customStart, customEnd)
     val customError = when {
         period != ReportPeriod.CUSTOM -> null
         customStart > customEnd -> "结束日期必须在开始日期当天或之后"
@@ -156,8 +162,8 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions) {
                             onClick = {
                                 if (period != choice) {
                                     when (choice) {
-                                        ReportPeriod.MONTH -> anchor = today
-                                        ReportPeriod.YEAR -> anchor = range.start
+                                        ReportPeriod.MONTH -> selectedAnchor = null
+                                        ReportPeriod.YEAR -> if (period == ReportPeriod.CUSTOM) selectedAnchor = range.start
                                         ReportPeriod.CUSTOM -> {
                                             customStart = minOf(range.start, today)
                                             customEnd = minOf(range.endExclusive - 1, today)
@@ -184,8 +190,8 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions) {
                         label = range.label,
                         previousLabel = "上一${noun}",
                         nextLabel = "下一${noun}",
-                        onPrevious = { anchor = shiftPeriod(range.start, period, -1) },
-                        onNext = { anchor = shiftPeriod(range.start, period, 1) },
+                        onPrevious = { selectedAnchor = shiftPeriod(range.start, period, -1) },
+                        onNext = { selectedAnchor = shiftPeriod(range.start, period, 1) },
                     )
                 }
             }
@@ -200,6 +206,7 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             DetailLine("摊销成本", currency(report.totalAmortized))
                             DetailLine("实付净额", currency(report.totalPaid))
+                            if (report.unallocated.signum() > 0) DetailLine("其中待分摊", currency(report.unallocated))
                             DetailLine("日均摊销", currency(report.dailyAverage))
                             page.difference?.let { difference ->
                                 val sign = if (difference.signum() > 0) "+" else ""
@@ -211,7 +218,7 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions) {
                 if (report.trend.any { it.amortized.signum() != 0 || it.paid.signum() != 0 }) item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Section("支出趋势")
-                        ReportTrend(report.trend)
+                        ReportTrend(report.trend, report.baseCurrency)
                     }
                 }
                 if (report.categories.isNotEmpty()) {
@@ -232,7 +239,9 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions) {
                     if (report.items.isEmpty()) ReportEmpty("本区间没有摊销记录")
                 }
                 items(report.items, key = { "item:${it.id}" }) { item ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "查看订阅详情") {
+                        openSubscription(item.id)
+                    }.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         DetailLine(item.name, currency(item.cost))
                         DetailLine(item.category, "日均 ${currency(item.daily)} · ${percent(item.share)}")
                         HorizontalDivider()
@@ -246,8 +255,8 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         DetailLine(payment.name, if (payment.amount == null) "金额待补录" else currency(payment.amountBase))
                         Text(
-                            text = if (payment.amount != null && payment.currency != Billing.BASE_CURRENCY) {
-                                "${dateText(payment.day)} · ${payment.currency} ${decimalText(payment.amount)}"
+                            text = if (payment.amount != null && payment.currency != report.baseCurrency) {
+                                "${dateText(payment.day)} · ${displayAmount(payment.amount, payment.currency)}"
                             } else {
                                 dateText(payment.day)
                             },
@@ -295,7 +304,9 @@ private fun PeriodArrows(
 }
 
 @Composable
-private fun ReportTrend(trend: List<ReportBucket>) {
+internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String) {
+    if (trend.isEmpty()) return
+    fun currency(amount: BigDecimal) = displayAmount(amount, currencyCode)
     var selected by remember(trend) { mutableStateOf(trend.indexOfLast { it.amortized.signum() != 0 || it.paid.signum() != 0 }.coerceAtLeast(0)) }
     val costs = MaterialTheme.colorScheme.primary
     val paid = MaterialTheme.colorScheme.tertiary
@@ -304,13 +315,33 @@ private fun ReportTrend(trend: List<ReportBucket>) {
     val chart = remember(trend) {
         val minimum = trend.minOf { minOf(it.amortized, it.paid) }.min(BigDecimal.ZERO)
         val maximum = trend.maxOf { maxOf(it.amortized, it.paid) }.max(BigDecimal.ZERO)
-        val extent = maximum - minimum
+        val extent = (maximum - minimum).takeIf { it.signum() > 0 } ?: BigDecimal.ONE
         fun fraction(value: BigDecimal): Float = (maximum - value).divide(extent, MathContext.DECIMAL128).toFloat()
         ChartValues(fraction(BigDecimal.ZERO), trend.map { fraction(it.amortized) to fraction(it.paid) })
     }
+    val bucket = trend[selected]
     Canvas(
         Modifier.fillMaxWidth().height(124.dp)
-            .semantics { contentDescription = "摊销成本和实付净额趋势" }
+            .semantics {
+                contentDescription = "摊销成本和实付净额趋势"
+                stateDescription = "${bucket.label}，摊销 ${currency(bucket.amortized)}，实付 ${currency(bucket.paid)}"
+                if (trend.size > 1) {
+                    progressBarRangeInfo = ProgressBarRangeInfo(selected.toFloat(), 0f..trend.lastIndex.toFloat(), trend.size - 2)
+                    setProgress { target ->
+                        selected = target.roundToInt().coerceIn(trend.indices)
+                        true
+                    }
+                }
+            }.onKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val step = when (event.key) {
+                    Key.DirectionLeft -> -1
+                    Key.DirectionRight -> 1
+                    else -> return@onKeyEvent false
+                }
+                selected = (selected + step).coerceIn(trend.indices)
+                true
+            }.focusable()
             .pointerInput(trend) {
                 detectTapGestures { tap ->
                     selected = (tap.x / size.width * trend.size).toInt().coerceIn(trend.indices)
@@ -331,7 +362,6 @@ private fun ReportTrend(trend: List<ReportBucket>) {
             drawRect(paid, Offset(center, minOf(zero, paidY)), Size(barWidth, kotlin.math.abs(zero - paidY)))
         }
     }
-    val bucket = trend[selected]
     PeriodArrows(
         label = bucket.label,
         previousLabel = "上一个趋势时段",
@@ -377,7 +407,5 @@ private fun shiftPeriod(anchor: Long, period: ReportPeriod, amount: Long): Long 
         ReportPeriod.CUSTOM -> anchor
     }
 }
-
-private fun currency(value: BigDecimal): String = "¥${decimalText(value)}"
 
 private fun percent(value: BigDecimal): String = "${decimalText(value.movePointRight(2))}%"

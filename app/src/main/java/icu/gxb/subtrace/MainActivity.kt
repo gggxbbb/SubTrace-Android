@@ -14,10 +14,15 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.lifecycleScope
+import icu.gxb.subtrace.platform.ObserveInstalledApps
 import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.ui.SubTraceApp
+import icu.gxb.subtrace.ui.ThemeChoice
+import icu.gxb.subtrace.ui.themeChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -30,7 +35,17 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (savedInstanceState == null) requestedSubscription.value = subscriptionFrom(intent)
         setContent {
-            val dark = isSystemInDarkTheme()
+            val dark = when (themeChoice()) {
+                ThemeChoice.SYSTEM -> isSystemInDarkTheme()
+                ThemeChoice.LIGHT -> false
+                ThemeChoice.DARK -> true
+            }
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
             val colors = when {
                 Build.VERSION.SDK_INT >= 31 && dark -> dynamicDarkColorScheme(this)
                 Build.VERSION.SDK_INT >= 31 -> dynamicLightColorScheme(this)
@@ -38,7 +53,9 @@ class MainActivity : ComponentActivity() {
                 else -> lightColorScheme(primary = Color(0xff315da8))
             }
             MaterialTheme(colorScheme = colors) {
-                SubTraceApp(ledger.store, ledger.state, requestedSubscription.value) { requestedSubscription.value = null }
+                ObserveInstalledApps {
+                    SubTraceApp(ledger.store, ledger.state, requestedSubscription.value) { requestedSubscription.value = null }
+                }
             }
         }
         lifecycleScope.launch(Dispatchers.Default) { RenewalReminders.schedule(applicationContext) }

@@ -2,39 +2,8 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "fd71f2079df509be98ed74edda2ede00",
+    "identityHash": "7f59d05178b4500f9082858dcb30f103",
     "entities": [
-      {
-        "tableName": "ledger_records",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`kind` TEXT NOT NULL, `recordId` TEXT NOT NULL, `payload` TEXT NOT NULL, PRIMARY KEY(`kind`, `recordId`))",
-        "fields": [
-          {
-            "fieldPath": "kind",
-            "columnName": "kind",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "recordId",
-            "columnName": "recordId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "payload",
-            "columnName": "payload",
-            "affinity": "TEXT",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "kind",
-            "recordId"
-          ]
-        }
-      },
       {
         "tableName": "ledger_revisions",
         "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `position` INTEGER NOT NULL, `actorId` TEXT NOT NULL, `sequence` INTEGER NOT NULL, `payload` TEXT NOT NULL, PRIMARY KEY(`id`))",
@@ -137,7 +106,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'fd71f2079df509be98ed74edda2ede00')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '7f59d05178b4500f9082858dcb30f103')"
     ]
   }
 }

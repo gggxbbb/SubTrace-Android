@@ -42,7 +42,6 @@ import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import java.time.Duration
 import java.time.LocalDate
-import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +55,6 @@ object RenewalReminders {
     internal const val CHANNEL_ID = "subscription_renewals"
     internal const val DAILY = "daily"
     private const val IMMEDIATE_WORK = "subscription-renewals-scan"
-    private val zone = ZoneId.of("Asia/Shanghai")
 
     fun schedule(context: Context) {
         scheduleNextDay(context)
@@ -69,9 +67,9 @@ object RenewalReminders {
     }
 
     internal fun scheduleNextDay(context: Context) {
-        val now = ZonedDateTime.now(zone)
+        val now = ZonedDateTime.now(BeijingCalendar.zone)
         val nextDate = now.toLocalDate().plusDays(1)
-        val delay = Duration.between(now, nextDate.atStartOfDay(zone)).toMillis()
+        val delay = Duration.between(now, nextDate.atStartOfDay(BeijingCalendar.zone)).toMillis()
         val request = OneTimeWorkRequestBuilder<RenewalReminderWorker>()
             .setInitialDelay(delay, TimeUnit.MILLISECONDS)
             .setInputData(workDataOf(DAILY to true))
@@ -111,7 +109,7 @@ class RenewalReminderWorker(context: Context, params: WorkerParameters) : Corout
         deliveryLock.withLock {
             val store = LedgerStore.open(context)
             try {
-                publishRenewalNotifications(context, store.state.first(), Billing.today())
+                publishRenewalNotifications(context, store.state.first(), BeijingCalendar.today())
             } finally {
                 store.close()
             }

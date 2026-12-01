@@ -1,0 +1,103 @@
+package icu.gxb.subtrace.ui
+
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.platform.app.InstrumentationRegistry
+import icu.gxb.subtrace.MainActivity
+import icu.gxb.subtrace.data.LedgerStore
+import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.Reports
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import java.util.UUID
+
+class BundleFlowTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun createsUnallocatedBundleAndPreviewsAllocationBeforeSaving() {
+        val suffix = UUID.randomUUID().toString().take(8)
+        val name = "分摊验收 $suffix"
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val currency = runBlocking { LedgerStore.open(target).use { it.state.first().fx.baseCurrency } }
+        val total = displayAmount(100.toBigDecimal(), currency)
+        val zero = displayAmount(0.toBigDecimal(), currency)
+
+        click("联合会员")
+        find(hasContentDescription("新建联合会员")).performClick()
+        enter("联合会员名称", name)
+        enter("实付总额", "100")
+        click("新建子订阅")
+        enter("子订阅名称", "音乐 $suffix")
+        click("按天数")
+        enter("权益天数", "12")
+        find(hasText("待确定")).assertIsDisplayed()
+        find(hasText(total)).assertIsDisplayed()
+        click("保存")
+        click(name)
+        find(hasText("待分摊")).assertIsDisplayed()
+        checkLedger(name, "100", "0")
+
+        click("编辑")
+        enter("标准价（$currency）", "40")
+        find(hasText("分摊金额")).assertIsDisplayed()
+        find(hasText(total)).assertIsDisplayed()
+        find(hasText(zero)).assertIsDisplayed()
+        checkLedger(name, "100", "0")
+        click("保存")
+        find(hasText("修改历史") and hasClickAction()).assertIsDisplayed()
+        checkLedger(name, "0", "100")
+    }
+
+    private fun checkLedger(name: String, pending: String, assigned: String) = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            val ledger = store.state.first()
+            val bundle = ledger.bundles.values.single { it.name == name }
+            val members = ledger.payments.values.filter { it.bundleId == bundle.id }
+            val member = members.single()
+            assertEquals(12L, member.endDay - member.startDay)
+            assertEquals(0, ledger.fx.display(Billing.unallocated(bundle, members)).compareTo(pending.toBigDecimal()))
+            val cost = member.amount?.base?.toBigDecimal() ?: 0.toBigDecimal()
+            assertEquals(0, ledger.fx.display(cost).compareTo(assigned.toBigDecimal()))
+            val report = Reports.calculate(ledger, bundle.paidDay, bundle.paidDay + 1, bundle.paidDay)
+            val cash = report.payments.filter { it.name == name || it.name == ledger.subscriptions.getValue(member.subscriptionId).name }
+            assertEquals(name, cash.single().name)
+            assertEquals(0, cash.single().amountBase.compareTo(100.toBigDecimal()))
+        }
+    }
+
+    private fun enter(label: String, value: String) =
+        find(hasText(label) and hasSetTextAction()).performTextReplacement(value)
+
+    private fun click(label: String) = find(hasText(label) and hasClickAction()).performClick()
+
+    private fun find(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        var found: SemanticsNodeInteraction? = null
+        compose.waitUntil(timeoutMillis = 35_000) {
+            val matches = compose.onAllNodes(matcher)
+            found = matches.fetchSemanticsNodes().indices.map { matches[it] }.firstOrNull { it.isDisplayed() }
+            if (found == null) {
+                val scrollable = compose.onAllNodes(matcher and hasAnyAncestor(hasScrollAction()))
+                if (scrollable.fetchSemanticsNodes().isNotEmpty()) found = scrollable[0].performScrollTo()
+            }
+            found != null
+        }
+        return requireNotNull(found)
+    }
+}

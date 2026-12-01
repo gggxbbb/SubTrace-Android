@@ -2,8 +2,11 @@ package icu.gxb.subtrace.data
 
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.BundleReceipt
+import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.domain.Subscription
 import kotlinx.serialization.Serializable
@@ -16,7 +19,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Serializable
-enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE }
+enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT }
 
 @Serializable
 data class RecordRef(val kind: RecordKind, val id: String)
@@ -47,6 +50,26 @@ data class Revision(
     val added: Int get() = changes.count { it.kind == ChangeKind.ADDED }
     val updated: Int get() = changes.count { it.kind == ChangeKind.UPDATED }
     val deleted: Int get() = changes.count { it.kind == ChangeKind.DELETED }
+
+    internal fun changesFor(record: RecordRef?): List<RecordDiff> {
+        if (record == null) return changes
+        if (record.kind != RecordKind.BUNDLE && record.kind != RecordKind.BUNDLE_RECEIPT) {
+            return changes.filter { it.record == record }
+        }
+        val receipt = RecordRef(RecordKind.BUNDLE_RECEIPT, record.id)
+        val members = changes.filter { it.record == receipt }.flatMap { change ->
+            listOfNotNull(change.before, change.after).flatMap { ledgerJson.decodeFromString<BundleReceipt>(it).memberIds }
+        }.toSet()
+        return changes.filter { change ->
+            when (change.record.kind) {
+                RecordKind.BUNDLE, RecordKind.BUNDLE_RECEIPT -> change.record.id == record.id
+                RecordKind.PAYMENT -> change.record.id in members || listOfNotNull(change.before, change.after).any {
+                    ledgerJson.decodeFromString<Payment>(it).bundleId == record.id
+                }
+                else -> false
+            }
+        }
+    }
 }
 
 data class LedgerSnapshot(val state: LedgerState, val history: List<Revision>) {
@@ -96,6 +119,8 @@ class StalePreviewException : IllegalStateException("账本已更新，请重新
 internal const val BACKUP_FORMAT = 1
 internal const val REVISION_FORMAT = 1
 
+private const val FX_ID = "ledger-currency"
+
 internal val ledgerJson = Json { encodeDefaults = true }
 
 @Serializable
@@ -141,7 +166,8 @@ internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
     }
     payments.forEach { (id, value) ->
         require(id.isNotBlank() && id == value.id) { "付款标识与索引不一致" }
-        put(RecordRef(RecordKind.PAYMENT, id), ledgerJson.encodeToJsonElement(value).jsonObject)
+        val payload = ledgerJson.encodeToJsonElement(value).jsonObject
+        put(RecordRef(RecordKind.PAYMENT, id), if (value.source == PaymentSource.BUNDLE) JsonObject(payload - "amount") else payload)
     }
     bundles.forEach { (id, value) ->
         require(id.isNotBlank() && id == value.id) { "联合会员标识与索引不一致" }
@@ -151,6 +177,11 @@ internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
         require(id.isNotBlank() && id == value.currency) { "货币代码与汇率索引不一致" }
         put(RecordRef(RecordKind.RATE, id), ledgerJson.encodeToJsonElement(value).jsonObject)
     }
+    if (fx != FxSettings()) put(RecordRef(RecordKind.FX_SETTINGS, FX_ID), ledgerJson.encodeToJsonElement(fx).jsonObject)
+    bundleReceipts.forEach { (id, value) ->
+        require(id == value.bundle.id) { "联合会员付款凭证与索引不一致" }
+        put(RecordRef(RecordKind.BUNDLE_RECEIPT, id), ledgerJson.encodeToJsonElement(value).jsonObject)
+    }
 }
 
 internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
@@ -158,6 +189,8 @@ internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
     val payments = mutableMapOf<String, Payment>()
     val bundles = mutableMapOf<String, Bundle>()
     val rates = mutableMapOf<String, Rate>()
+    val receipts = mutableMapOf<String, BundleReceipt>()
+    var fx = FxSettings()
     for ((record, payload) in this) {
         val id = record.id
         require(id.isNotBlank()) { "记录缺少标识" }
@@ -170,6 +203,7 @@ internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
             RecordKind.PAYMENT -> {
                 val value = ledgerJson.decodeFromJsonElement<Payment>(payload)
                 require(value.id == id) { "付款标识与历史记录不一致" }
+                require(value.source != PaymentSource.BUNDLE || "amount" !in payload) { "分摊记录只能保存分摊依据" }
                 payments[id] = value
             }
             RecordKind.BUNDLE -> {
@@ -182,17 +216,19 @@ internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
                 require(value.currency == id) { "货币代码与历史记录不一致" }
                 rates[id] = value
             }
+            RecordKind.FX_SETTINGS -> {
+                require(id == FX_ID) { "主币设置标识无效" }
+                fx = ledgerJson.decodeFromJsonElement<FxSettings>(payload)
+            }
+            RecordKind.BUNDLE_RECEIPT -> {
+                val value = ledgerJson.decodeFromJsonElement<BundleReceipt>(payload)
+                require(id == value.bundle.id) { "联合会员付款凭证与历史标识不一致" }
+                receipts[id] = value
+            }
         }
     }
-    return LedgerState(subscriptions = subscriptions, payments = payments, bundles = bundles, rates = rates)
-}
-
-internal fun List<LedgerRecordRow>.toRecords(): Map<RecordRef, JsonObject> = associate { row ->
-    RecordRef(RecordKind.valueOf(row.kind), row.recordId) to ledgerJson.decodeFromString<JsonObject>(row.payload)
-}
-
-internal fun Map<RecordRef, JsonObject>.rows(): List<LedgerRecordRow> = map { (record, payload) ->
-    LedgerRecordRow(record.kind.name, record.id, payload.toString())
+    return Billing.deriveBundleShares(LedgerState(subscriptions = subscriptions, payments = payments,
+        bundles = bundles, rates = rates, fx = fx, bundleReceipts = receipts))
 }
 
 internal fun recordChanges(
@@ -225,60 +261,71 @@ internal fun RecordedRevision.publicRevision(diffs: List<RecordDiff>) = Revision
     id, description, occurredAt, actorId, sequence, parents, restoredFrom, diffs, action,
 )
 
-internal fun List<RecordedRevision>.history(): List<Revision> {
-    val records = mutableMapOf<RecordRef, JsonObject>()
-    return map { revision ->
-        val entry = revision.publicRevision(revision.changes.diffs(records))
-        records.applyChanges(revision.changes)
-        entry
-    }.asReversed()
-}
+internal data class ReplayedLedger(val records: Map<RecordRef, JsonObject>, val history: List<Revision>)
+
+internal fun List<RecordedRevision>.history(): List<Revision> = replay(includeHistory = true).history
 
 internal fun List<RecordedRevision>.recordsAt(revisionId: String): Map<RecordRef, JsonObject> {
-    val records = mutableMapOf<RecordRef, JsonObject>()
-    for (revision in this) {
-        records.applyChanges(revision.changes)
-        if (revision.id == revisionId) return records
-    }
-    throw IllegalArgumentException("找不到所选历史版本")
+    val index = indexOfFirst { it.id == revisionId }
+    require(index >= 0) { "找不到所选历史版本" }
+    return subList(0, index + 1).replay().records
 }
 
 internal fun validateBackup(archive: BackupArchive): LedgerBackup {
     require(archive.format == BACKUP_FORMAT) { "备份格式版本不受支持" }
     require(validUuid(archive.datasetId) && archive.exportedAt >= 0) { "备份标识或导出时间无效" }
     require(archive.headId == archive.revisions.lastOrNull()?.id) { "备份标记的最新版本与历史记录不一致" }
+    return LedgerBackup(archive, archive.revisions.replay(validate = true).records)
+}
+
+/** 每次调用只根据提供的版本序列还原记录。工作副本和差异列表都只在该次计算中使用。 */
+internal fun List<RecordedRevision>.replay(includeHistory: Boolean = false, validate: Boolean = false): ReplayedLedger {
+    val history = mutableListOf<Revision>()
     val revisions = mutableSetOf<String>()
     val sequences = mutableMapOf<String, Long>()
     val records = mutableMapOf<RecordRef, JsonObject>()
     var previous: String? = null
-    for (revision in archive.revisions) {
-        require(revision.version == REVISION_FORMAT) { "备份含有不受支持的历史版本格式" }
-        require(validUuid(revision.id) && revision.id !in revisions && validUuid(revision.actorId)) {
-            "历史版本标识无效或重复"
-        }
-        val expectedSequence = Math.incrementExact(sequences[revision.actorId] ?: 0L)
-        require(revision.sequence == expectedSequence && revision.parents == listOfNotNull(previous)) {
-            "历史版本的来源或顺序无效"
-        }
-        require(revision.restoredFrom == null || revision.restoredFrom in revisions) { "找不到恢复来源版本" }
-        require(revision.occurredAt >= 0 && revision.description.isNotBlank()) { "历史版本的时间或说明无效" }
-        val hasValidAction = when (revision.action) {
-            RevisionAction.UPDATE -> revision.restoredFrom == null && revision.changes.isNotEmpty()
-            RevisionAction.RESTORE -> revision.restoredFrom != null
-            RevisionAction.RESTORE_BACKUP -> true
-        }
-        require(hasValidAction) { "历史版本的操作类型或恢复来源无效" }
-        val changedRecords = mutableSetOf<RecordRef>()
-        for (change in revision.changes) {
-            require(changedRecords.add(change.record) && records[change.record] != change.after) {
-                "历史版本包含重复或无效的记录变更"
-            }
+    for (revision in this) {
+        if (includeHistory) history.add(revision.publicRevision(revision.changes.diffs(records)))
+        if (validate) {
+            validateRevision(revision, records, revisions, sequences, previous)
+            revisions += revision.id
+            sequences[revision.actorId] = revision.sequence
+            previous = revision.id
         }
         records.applyChanges(revision.changes)
-        Billing.validate(records.toState())
-        revisions += revision.id
-        sequences[revision.actorId] = revision.sequence
-        previous = revision.id
+        if (validate) Billing.validate(records.toState())
     }
-    return LedgerBackup(archive, records)
+    return ReplayedLedger(records, history.asReversed())
+}
+
+private fun validateRevision(
+    revision: RecordedRevision,
+    records: Map<RecordRef, JsonObject>,
+    revisions: Set<String>,
+    sequences: Map<String, Long>,
+    previous: String?,
+) {
+    require(revision.version == REVISION_FORMAT) { "备份含有不受支持的历史版本格式" }
+    require(validUuid(revision.id) && revision.id !in revisions && validUuid(revision.actorId)) {
+        "历史版本标识无效或重复"
+    }
+    val expectedSequence = Math.incrementExact(sequences[revision.actorId] ?: 0L)
+    require(revision.sequence == expectedSequence && revision.parents == listOfNotNull(previous)) {
+        "历史版本的来源或顺序无效"
+    }
+    require(revision.restoredFrom == null || revision.restoredFrom in revisions) { "找不到恢复来源版本" }
+    require(revision.occurredAt >= 0 && revision.description.isNotBlank()) { "历史版本的时间或说明无效" }
+    val hasValidAction = when (revision.action) {
+        RevisionAction.UPDATE -> revision.restoredFrom == null && revision.changes.isNotEmpty()
+        RevisionAction.RESTORE -> revision.restoredFrom != null
+        RevisionAction.RESTORE_BACKUP -> true
+    }
+    require(hasValidAction) { "历史版本的操作类型或恢复来源无效" }
+    val changedRecords = mutableSetOf<RecordRef>()
+    for (change in revision.changes) {
+        require(changedRecords.add(change.record) && records[change.record] != change.after) {
+            "历史版本包含重复或无效的记录变更"
+        }
+    }
 }

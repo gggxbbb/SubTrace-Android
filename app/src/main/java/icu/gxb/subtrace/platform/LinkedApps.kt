@@ -1,9 +1,11 @@
 package icu.gxb.subtrace.platform
 
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
@@ -31,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -38,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,8 +51,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import icu.gxb.subtrace.R
@@ -56,7 +62,11 @@ import java.io.File
 import java.text.Collator
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -66,6 +76,35 @@ internal data class LinkedApp(
     val icon: Bitmap?,
     val launcher: ComponentName?,
 )
+
+private val LocalPackageVersions = staticCompositionLocalOf<StateFlow<Map<String, Long>>> {
+    MutableStateFlow(emptyMap())
+}
+
+@Composable
+internal fun ObserveInstalledApps(content: @Composable () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val versions = remember(context) { MutableStateFlow(emptyMap<String, Long>()) }
+    LifecycleStartEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val changed = intent.data?.schemeSpecificPart ?: return
+                val before = versions.value
+                versions.value = before + (changed to (before.getOrDefault(changed, 0L) + 1L))
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        onStopOrDispose { context.unregisterReceiver(receiver) }
+    }
+    CompositionLocalProvider(LocalPackageVersions provides versions, content = content)
+}
 
 internal class LinkedAppDirectory(context: Context) {
     private val context = context.applicationContext
@@ -172,7 +211,17 @@ fun LinkedAppAvatar(
     fallbackText: String? = null,
 ) {
     val app = linkedAppInfo(rememberAppDirectory(), packageName)
-    AppAvatar(app?.icon, contentDescription, fallbackText ?: app?.label, modifier)
+    val brand = remember(fallbackText) { fallbackText?.let(BrandIcons::match) }
+    if (app?.icon == null && brand != null) {
+        val context = LocalContext.current
+        val image = remember(brand, context) { BrandIcons.image(context, brand).asImageBitmap() }
+        Surface(modifier.size(40.dp), shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+            Image(image, contentDescription, Modifier.padding(8.dp),
+                colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(MaterialTheme.colorScheme.onSecondaryContainer))
+        }
+    } else {
+        AppAvatar(app?.icon, contentDescription, fallbackText ?: app?.label, modifier)
+    }
 }
 
 @Composable
@@ -186,11 +235,12 @@ fun LinkedAppField(
     val directory = rememberAppDirectory()
     val app = linkedAppInfo(directory, packageName)
     var choosing by rememberSaveable { mutableStateOf(false) }
+    var savingSelection by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     Column(modifier) {
         ListItem(
-            headlineContent = { Text(stringResource(R.string.linked_app_title)) },
+            headlineContent = { Text(stringResource(if (packageName == null) R.string.linked_app_title else R.string.linked_app_change)) },
             supportingContent = {
                 Text(
                     when {
@@ -202,6 +252,9 @@ fun LinkedAppField(
                 )
             },
             leadingContent = { AppAvatar(app?.icon, null, app?.label) },
+            trailingContent = if (packageName == null) null else {
+                { TextButton(onClick = { onPackageChange(null) }) { Text(stringResource(R.string.linked_app_remove)) } }
+            },
             modifier = Modifier.clickable(role = Role.Button) { choosing = true },
         )
         if (showOpenButton) LinkedAppLaunchButton(directory, app?.launcher, Modifier.align(Alignment.End))
@@ -210,17 +263,19 @@ fun LinkedAppField(
     if (choosing) {
         LinkedAppPicker(
             directory = directory,
-            currentPackage = packageName,
-            onDismiss = { choosing = false },
+            onDismiss = { if (!savingSelection) choosing = false },
             onSelect = { selected ->
-                choosing = false
-                if (selected == null) {
-                    onPackageChange(null)
-                } else {
+                if (!savingSelection) {
+                    savingSelection = true
                     scope.launch {
-                        directory.remember(selected)
-                        onPackageChange(selected.packageName)
-                        onLabelSelected(selected.label)
+                        try {
+                            directory.remember(selected)
+                            onPackageChange(selected.packageName)
+                            onLabelSelected(selected.label)
+                            choosing = false
+                        } finally {
+                            savingSelection = false
+                        }
                     }
                 }
             },
@@ -259,16 +314,15 @@ private fun LinkedAppLaunchButton(directory: LinkedAppDirectory, launcher: Compo
 @Composable
 private fun LinkedAppPicker(
     directory: LinkedAppDirectory,
-    currentPackage: String?,
     onDismiss: () -> Unit,
-    onSelect: (LinkedApp?) -> Unit,
+    onSelect: (LinkedApp) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val apps by produceState<List<LinkedApp>?>(null, directory, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            value = directory.available()
-            awaitCancellation()
+    val versions = LocalPackageVersions.current
+    val apps by produceState<List<LinkedApp>?>(null, directory, lifecycle, versions) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            versions.collectLatest { value = directory.available() }
         }
     }
     val visible = remember(apps, query) {
@@ -312,11 +366,6 @@ private fun LinkedAppPicker(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
-        dismissButton = if (currentPackage != null) {
-            { TextButton(onClick = { onSelect(null) }) { Text(stringResource(R.string.linked_app_remove)) } }
-        } else {
-            null
-        },
     )
 }
 
@@ -348,12 +397,14 @@ private fun rememberAppDirectory(): LinkedAppDirectory {
 @Composable
 private fun linkedAppInfo(directory: LinkedAppDirectory, packageName: String?): LinkedApp? {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val linked by produceState<LinkedApp?>(null, packageName, directory, lifecycle) {
+    val versions = LocalPackageVersions.current
+    val linked by produceState<LinkedApp?>(null, packageName, directory, lifecycle, versions) {
         value = null
         if (packageName != null) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                value = directory.info(packageName)
-                awaitCancellation()
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                versions.map { it[packageName] }.distinctUntilChanged().collectLatest {
+                    value = directory.info(packageName)
+                }
             }
         }
     }

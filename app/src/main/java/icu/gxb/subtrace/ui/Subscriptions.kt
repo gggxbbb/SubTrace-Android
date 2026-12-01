@@ -2,31 +2,26 @@ package icu.gxb.subtrace.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.data.RecordKind
@@ -38,118 +33,60 @@ import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
-import icu.gxb.subtrace.domain.newId
+import icu.gxb.subtrace.platform.BeijingCalendar
+import icu.gxb.subtrace.platform.newId
+import icu.gxb.subtrace.domain.money
+import icu.gxb.subtrace.domain.saveSubscription
 import icu.gxb.subtrace.platform.LinkedAppAvatar
 import icu.gxb.subtrace.platform.LinkedAppField
 import icu.gxb.subtrace.platform.LinkedAppOpenButton
-
-private enum class SubscriptionFilter(val label: String) {
-    ACTIVE("进行中"), DUE("临期"), UNKNOWN("待补金额"), INACTIVE("已停用"),
-}
-
-private data class SubscriptionRow(val subscription: Subscription, val expiry: Long?, val unknown: Boolean)
-
-@Composable
-internal fun SubscriptionList(state: LedgerState, open: (String) -> Unit) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var category by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf(SubscriptionFilter.ACTIVE) }
-    val today = Billing.today()
-    val paymentGroups = state.payments.values.groupBy(Payment::subscriptionId)
-    val rows = state.subscriptions.values.map { subscription ->
-        val payments = paymentGroups[subscription.id].orEmpty()
-        SubscriptionRow(subscription, Billing.expiry(subscription, payments, today), payments.any { it.amount == null })
-    }
-    val activeRows = rows.filter { it.subscription.status == SubscriptionStatus.ACTIVE }
-    val dueRows = activeRows.filter { row -> row.expiry?.let { it in today..(today + 14) } == true }
-    val unknown = rows.count(SubscriptionRow::unknown)
-    val filtered = when (filter) {
-        SubscriptionFilter.ACTIVE -> activeRows
-        SubscriptionFilter.DUE -> dueRows
-        SubscriptionFilter.UNKNOWN -> rows.filter(SubscriptionRow::unknown)
-        SubscriptionFilter.INACTIVE -> rows.filter { it.subscription.status != SubscriptionStatus.ACTIVE }
-    }.filter {
-        (category.isEmpty() || it.subscription.category == category) &&
-            (it.subscription.name.contains(query.trim(), ignoreCase = true) ||
-                it.subscription.category.contains(query.trim(), ignoreCase = true))
-    }.sortedWith(compareBy<SubscriptionRow> { it.expiry ?: Long.MAX_VALUE }.thenBy { it.subscription.name })
-    val categories = rows.map { it.subscription.category }.filter(String::isNotBlank).distinct().sorted()
-
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp)) {
-        item {
-            Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                    Column(Modifier.weight(1f)) {
-                        Text("${dueRows.size}", style = MaterialTheme.typography.headlineMedium)
-                        Text("14 天内到期")
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text("$unknown", style = MaterialTheme.typography.headlineMedium)
-                        Text("待补金额")
-                    }
-                }
-            }
-        }
-        item { TextField("搜索订阅", query, { query = it }) }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SubscriptionFilter.entries.forEach { value ->
-                    FilterChip(filter == value, { filter = value }, label = { Text(value.label) })
-                }
-            }
-        }
-        if (categories.isNotEmpty()) {
-            item { SelectField("分类", category, listOf("") + categories, { it.ifEmpty { "全部" } }) { category = it } }
-        }
-        if (filtered.isEmpty()) item { Text("暂无订阅", Modifier.padding(vertical = 24.dp)) }
-        items(filtered, key = { it.subscription.id }) { row ->
-            val subscription = row.subscription
-            val status = when {
-                subscription.status != SubscriptionStatus.ACTIVE -> statusText(subscription.status)
-                row.expiry == null -> "待登记到期日"
-                row.expiry < today -> "已到期 · ${dateText(row.expiry)}"
-                row.expiry == today -> "今天到期"
-                else -> "${dateText(row.expiry)} 到期"
-            }
-            val subtitle = listOfNotNull(subscription.category.takeIf(String::isNotBlank), status, "待补金额".takeIf { row.unknown })
-            ListItem(
-                modifier = Modifier.clickable { open(subscription.id) },
-                headlineContent = { Text(subscription.name) },
-                supportingContent = { Text(subtitle.joinToString(" · ")) },
-                leadingContent = { LinkedAppAvatar(subscription.linkedPackage, fallbackText = subscription.name) },
-            )
-            HorizontalDivider()
-        }
-    }
-}
 
 @Composable
 internal fun SubscriptionDetail(
     state: LedgerState,
     id: String,
+    today: Long,
     actions: LedgerActions,
     navigate: (Screen) -> Unit,
     back: () -> Unit,
     history: (RecordKind, String) -> Unit,
 ) {
     val subscription = state.subscriptions[id] ?: return EmptyPage("找不到这笔订阅")
-    val payments = state.payments.values.filter { it.subscriptionId == id }.sortedByDescending { it.startDay }
-    val expiry = Billing.expiry(subscription, payments, Billing.today())
+    val payments = remember(state.payments, id) { state.payments.values.filter { it.subscriptionId == id }.sortedByDescending(Payment::paidDay) }
+    val expiry = Billing.expiry(subscription, payments, today)
+    val todayCost = Billing.costOn(subscription, payments, today)
+    val unknownCost = Billing.costUnknownOn(subscription, payments, today)
+    val unknownCount = payments.count { it.amount == null && it.source != PaymentSource.BUNDLE }
+    val lastEnd = payments.maxOfOrNull(Payment::endDay)
+    val estimatedToday = lastEnd != today && Billing.costSegments(subscription, payments, today, today + 1).any { it.estimated }
     var confirmingDelete by rememberSaveable { mutableStateOf(false) }
     ScrollPage {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             LinkedAppAvatar(subscription.linkedPackage, fallbackText = subscription.name)
             Column(Modifier.weight(1f)) {
                 Text(subscription.name, style = MaterialTheme.typography.headlineSmall)
-                Text(expiry?.let { "${dateText(it)} 到期" } ?: "待登记到期日")
+                if (expiry != null) {
+                    Text(if (payments.isEmpty()) "${dateText(expiry)} 预计到期" else "${dateText(expiry)} 到期")
+                } else if (subscription.status == SubscriptionStatus.ACTIVE) {
+                    Text("待登记到期日")
+                }
             }
             LinkedAppOpenButton(subscription.linkedPackage)
         }
-        DetailLine("状态", statusText(subscription.status))
+        DetailLine("状态", when {
+            subscription.status != SubscriptionStatus.ACTIVE -> statusText(subscription.status)
+            expiry != null && expiry <= today -> "已到期"
+            else -> "进行中"
+        })
+        DetailLine("当日日均成本", if (unknownCost) "含金额未知的服务区间" else displayAmount(state.fx.display(todayCost), state.fx.baseCurrency) +
+            if (estimatedToday) "（按标准价推算）" else "")
+        DetailLine("累计实付净额", displayAmount(state.fx.display(payments.sumOf(Billing::paidNet)), state.fx.baseCurrency))
+        if (unknownCount > 0) DetailLine("金额待补录", "$unknownCount 笔")
         if (subscription.category.isNotEmpty()) DetailLine("分类", subscription.category)
         DetailLine("开始日期", dateText(subscription.startDay))
         if (subscription.mode == TrackingMode.CYCLE) {
             DetailLine("计费周期", "每 ${subscription.cycleCount} ${cycleText(subscription.cycleUnit)}")
+            if (subscription.anchorDay != subscription.startDay) DetailLine("计费锚定日期", dateText(subscription.anchorDay))
             subscription.standardPrice?.let { DetailLine("标准价", moneyText(it)) }
             DetailLine("服务自动续费", if (subscription.autoRenew) "开启" else "关闭")
         }
@@ -163,16 +100,7 @@ internal fun SubscriptionDetail(
             Column(Modifier.weight(1f)) { Section("付费记录") }
             Button(onClick = { navigate(Screen(Page.EDIT_PAYMENT, related = id)) }) { Text("登记付费") }
         }
-        if (payments.isEmpty()) Text("暂无付费记录")
-        payments.forEach { payment ->
-            ListItem(
-                modifier = Modifier.clickable { navigate(Screen(Page.PAYMENT, payment.id)) },
-                headlineContent = { Text(moneyText(payment.amount)) },
-                supportingContent = { Text("${dateText(payment.startDay)} 至 ${dateText(payment.endDay)}") },
-                trailingContent = { Text(paymentSourceText(payment.source)) },
-            )
-            HorizontalDivider()
-        }
+        SubscriptionPayments(state, subscription, payments, actions, today) { navigate(Screen(Page.PAYMENT, it)) }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (subscription.status == SubscriptionStatus.ACTIVE) {
                 TextButton(onClick = { updateStatus(actions, id, SubscriptionStatus.CANCELLED) }) { Text("取消订阅") }
@@ -205,9 +133,11 @@ private fun updateStatus(actions: LedgerActions, id: String, status: Subscriptio
         SubscriptionStatus.CANCELLED -> "取消订阅"
         SubscriptionStatus.ARCHIVED -> "归档订阅"
     }
+    val changeDay = BeijingCalendar.today()
     actions.update(description) { state ->
         val row = requireNotNull(state.subscriptions[id]) { "找不到订阅" }
-        state.copy(subscriptions = state.subscriptions + (id to row.copy(status = status)))
+        val inactiveSince = if (status == SubscriptionStatus.ACTIVE) null else row.inactiveSinceDay ?: changeDay
+        state.copy(subscriptions = state.subscriptions + (id to row.copy(status = status, inactiveSinceDay = inactiveSince)))
     }
 }
 
@@ -215,11 +145,15 @@ private enum class Scenario(val label: String) {
     CYCLE("固定周期"), EXTEND("充值延长"), KNOWN_DATE("仅记录到期日"),
 }
 
+private enum class FirstAmount(val label: String) {
+    STANDARD("采用标准价"), ENTER("填写实付"), UNKNOWN("金额未知"),
+}
+
 @Composable
 internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerActions, back: () -> Unit) {
     val existing = state.subscriptions[id]
     if (id.isNotEmpty() && existing == null) return EmptyPage("找不到这笔订阅")
-    val today = Billing.today()
+    val today = BeijingCalendar.today()
     var name by rememberSaveable(id) { mutableStateOf(existing?.name.orEmpty()) }
     var category by rememberSaveable(id) { mutableStateOf(existing?.category.orEmpty()) }
     var linkedPackage by rememberSaveable(id) { mutableStateOf(existing?.linkedPackage) }
@@ -229,21 +163,50 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     var cycle by rememberSaveable(id) { mutableStateOf(existing?.cycleUnit ?: CycleUnit.MONTH) }
     var count by rememberSaveable(id) { mutableStateOf(existing?.cycleCount?.toString() ?: "1") }
     var amount by rememberSaveable(id) { mutableStateOf(existing?.standardPrice?.amount.orEmpty()) }
-    var currency by rememberSaveable(id) { mutableStateOf(existing?.standardPrice?.currency ?: "CNY") }
-    var base by rememberSaveable(id) { mutableStateOf(existing?.standardPrice?.base.orEmpty()) }
+    var currency by rememberSaveable(id) { mutableStateOf(existing?.standardPrice?.currency ?: state.fx.baseCurrency) }
+    var base by rememberSaveable(id) { mutableStateOf(existing?.standardPrice?.let(state.fx::inputBase).orEmpty()) }
     var autoRenew by rememberSaveable(id) { mutableStateOf(existing?.autoRenew ?: true) }
     var reminderDays by rememberSaveable(id) { mutableStateOf(existing?.remindDays?.joinToString(",") ?: "7,3,0") }
     var recordFirst by rememberSaveable(id) { mutableStateOf(false) }
     var firstPaidDay by rememberSaveable(id) { mutableStateOf(today) }
+    var firstStartOverride by rememberSaveable(id) { mutableStateOf<Long?>(null) }
+    val firstStart = firstStartOverride ?: start
+    var firstSource by rememberSaveable(id) { mutableStateOf(PaymentSource.MANUAL) }
+    var amountChoice by rememberSaveable(id) { mutableStateOf<FirstAmount?>(null) }
     var firstAmount by rememberSaveable(id) { mutableStateOf("") }
-    var firstCurrency by rememberSaveable(id) { mutableStateOf("CNY") }
+    var firstCurrency by rememberSaveable(id) { mutableStateOf(state.fx.baseCurrency) }
     var firstBase by rememberSaveable(id) { mutableStateOf("") }
     var end by rememberSaveable(id) { mutableStateOf<Long?>(null) }
     val newEntry = existing == null
     val showFirst = newEntry && (recordFirst || scenario != Scenario.CYCLE)
+    val cyclic = scenario == Scenario.CYCLE
+    val standardAvailable = cyclic && amount.isNotBlank()
+    val choices = FirstAmount.entries.filter { it != FirstAmount.STANDARD || standardAvailable }
+    val firstMode = amountChoice?.takeIf { it in choices } ?: if (standardAvailable) FirstAmount.STANDARD else FirstAmount.UNKNOWN
+    val length = count.trim().toIntOrNull()?.takeIf { it > 0 }
+    val dayError = if (cyclic && length != null) inputError {
+        Billing.advance(anchor, cycle, length)
+        if (showFirst) Billing.advance(firstStart, cycle, length)
+    } else null
+    val firstEnd = end ?: if (showFirst && cyclic && length != null && dayError == null) Billing.advance(firstStart, cycle, length) else null
+    var submitted by rememberSaveable(id) { mutableStateOf(false) }
+    val nameError = if (name.isBlank()) "请输入订阅名称" else null
+    val countError = if (cyclic && length == null) "周期长度须为正整数" else dayError
+    val standardError = if (standardAvailable) inputError { state.money(amount, currency, base, existing?.standardPrice) } else null
+    val firstMoneyError = if (showFirst && firstMode == FirstAmount.ENTER) inputError {
+        require(firstAmount.isNotBlank()) { "请输入首笔实付金额" }
+        state.money(firstAmount, firstCurrency, firstBase)
+    } else null
+    val periodError = when {
+        !showFirst -> null
+        firstEnd == null -> "请选择到期日"
+        firstEnd <= firstStart -> "到期日必须晚于服务开始日期"
+        else -> null
+    }
+    val reminderError = inputError { parseReminders(reminderDays) }
 
     ScrollPage {
-        TextField("订阅名称", name, { name = it })
+        TextField("订阅名称", name, { name = it }, error = nameError.takeIf { submitted })
         LinkedAppField(linkedPackage, { linkedPackage = it }, onLabelSelected = { if (name.isBlank()) name = it })
         TextField("分类", category, { category = it })
         SelectField("跟踪方式", scenario, if (newEntry) Scenario.entries else Scenario.entries.take(2), Scenario::label) { scenario = it }
@@ -253,50 +216,48 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         }
         if (scenario == Scenario.CYCLE) {
             SelectField("周期单位", cycle, CycleUnit.entries, ::cycleText) { cycle = it }
-            TextField("周期长度", count, { count = it }, KeyboardType.Number)
+            TextField("周期长度", count, { count = it }, KeyboardType.Number, error = countError.takeIf { submitted })
             DateField("计费锚定日期", anchor) { anchor = it }
-            MoneyFields("标准价（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" }, base, { base = it })
+            MoneyFields("标准价（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" }, base, { base = it }, error = standardError.takeIf { submitted })
             ToggleLine("服务自动续费", autoRenew) { autoRenew = it }
             if (newEntry) ToggleLine("同时登记首笔付费", recordFirst) { recordFirst = it }
         }
         if (showFirst) {
             Section(if (scenario == Scenario.KNOWN_DATE) "当前有效期" else "首笔付费")
-            val predictedDay = if (scenario == Scenario.CYCLE && (count.toIntOrNull() ?: 0) in 1..3660) {
-                Billing.advance(start, cycle, count.toInt())
-            } else null
-            DateField("到期日", end ?: predictedDay) { end = it }
-            if (scenario != Scenario.KNOWN_DATE) {
-                DateField("付款日期", firstPaidDay) { firstPaidDay = it }
-                MoneyFields("实付金额（可留空）", firstAmount, { firstAmount = it }, firstCurrency, { firstCurrency = it }, firstBase, { firstBase = it })
+            DateField("首笔服务开始日期", firstStart) { firstStartOverride = it }
+            DateField("到期日", firstEnd) { end = it }
+            if (submitted && periodError != null) SubscriptionFieldError(periodError)
+            DateField("付款日期", firstPaidDay) { firstPaidDay = it }
+            SelectField("付款来源", firstSource, listOf(PaymentSource.MANUAL, PaymentSource.AUTO, PaymentSource.PROMO), ::paymentSourceText) { firstSource = it }
+            SelectField("首笔金额", firstMode, choices, FirstAmount::label) { amountChoice = it }
+            if (firstMode == FirstAmount.ENTER) {
+                MoneyFields("首笔实付金额", firstAmount, { firstAmount = it; firstBase = "" }, firstCurrency, { firstCurrency = it; firstBase = "" },
+                    firstBase, { firstBase = it }, error = firstMoneyError.takeIf { submitted })
             }
         }
-        TextField("提前提醒天数", reminderDays, { reminderDays = it })
+        TextField("提前提醒天数", reminderDays, { reminderDays = it }, error = reminderError.takeIf { submitted })
         Text("用逗号分隔，0 表示到期当天。", style = MaterialTheme.typography.bodySmall)
         SaveButton(actions.busy) {
-            actions.update(if (newEntry) "新建订阅 ${name.trim()}" else "编辑订阅 ${name.trim()}", done = back) { current ->
-                val currentRecord = if (newEntry) null else requireNotNull(current.subscriptions[id]) { "找不到订阅" }
-                val nameValue = name.trim()
-                require(nameValue.isNotEmpty()) { "请输入订阅名称" }
-                val subscriptionId = currentRecord?.id ?: newId()
-                val cyclic = scenario == Scenario.CYCLE
-                val length = if (cyclic) requireNotNull(count.trim().toIntOrNull()?.takeIf { it > 0 }) { "周期长度须为正整数" } else 1
-                val subscription = Subscription(
-                    id = subscriptionId, name = nameValue, category = category.trim(), startDay = start,
-                    mode = if (cyclic) TrackingMode.CYCLE else TrackingMode.MANUAL,
-                    cycleUnit = cycle, cycleCount = length, anchorDay = anchor,
-                    standardPrice = amount.trim().takeIf { cyclic && it.isNotEmpty() }?.let { Billing.money(it, currency, base, current.rates) },
-                    autoRenew = cyclic && autoRenew, status = currentRecord?.status ?: SubscriptionStatus.ACTIVE,
-                    remindDays = parseReminders(reminderDays), linkedPackage = linkedPackage,
-                )
-                val payment = if (showFirst) {
-                    val endDay = end ?: if (cyclic) Billing.advance(start, cycle, length) else throw IllegalArgumentException("请选择到期日")
-                    Payment(newId(), subscriptionId, firstPaidDay, start, endDay,
-                        firstAmount.trim().takeIf { scenario != Scenario.KNOWN_DATE && it.isNotEmpty() }
-                            ?.let { Billing.money(it, firstCurrency, firstBase, current.rates) })
-                } else null
-                val payments = payment?.let { current.payments + (it.id to it) } ?: current.payments
-                val saved = if (payment == null) subscription else Billing.withPaymentAnchor(subscription, payments.values)
-                current.copy(subscriptions = current.subscriptions + (subscriptionId to saved), payments = payments)
+            submitted = true
+            if (listOfNotNull(nameError, countError, standardError, firstMoneyError, periodError, reminderError).isNotEmpty()) return@SaveButton
+            val subscription = Subscription(
+                id = existing?.id ?: newId(), name = name.trim(), category = category.trim(), startDay = start,
+                mode = if (cyclic) TrackingMode.CYCLE else TrackingMode.MANUAL,
+                cycleUnit = cycle, cycleCount = if (cyclic) requireNotNull(length) else 1, anchorDay = anchor,
+                standardPrice = if (standardAvailable) state.money(amount, currency, base, existing?.standardPrice) else null,
+                autoRenew = cyclic && autoRenew, status = existing?.status ?: SubscriptionStatus.ACTIVE,
+                remindDays = parseReminders(reminderDays), linkedPackage = linkedPackage, inactiveSinceDay = existing?.inactiveSinceDay,
+            )
+            val firstPayment = if (showFirst) {
+                val paid = when (firstMode) {
+                    FirstAmount.STANDARD -> requireNotNull(subscription.standardPrice)
+                    FirstAmount.ENTER -> state.money(firstAmount, firstCurrency, firstBase)
+                    FirstAmount.UNKNOWN -> null
+                }
+                Payment(newId(), subscription.id, firstPaidDay, firstStart, requireNotNull(firstEnd), paid, source = firstSource)
+            } else null
+            actions.update(if (newEntry) "新建订阅 ${subscription.name}" else "编辑订阅 ${subscription.name}", done = back) { current ->
+                current.saveSubscription(subscription, existing, firstPayment)
             }
         }
     }
@@ -304,9 +265,10 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
 
 @Composable
 private fun ToggleLine(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 

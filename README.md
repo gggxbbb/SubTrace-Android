@@ -1,16 +1,81 @@
 # SubTrace Android
 
-SubTrace 是个人订阅账本。可以直接填写订阅，也可以从已安装应用中选择，带入名称和系统图标。每笔订阅的应用关联都可以在编辑页更换或解除。
+SubTrace 是一款本地优先、零数据收集的个人订阅账本 Android 应用（包名：`icu.gxb.subtrace`），专注于清晰记录每一笔订阅付费、服务区间、联合会员分摊与真实日均摊销成本。
 
-每笔订阅可使用自动识别的图标、内置品牌、带配色的图形或自己选择的图片。自选图标随账本备份和历史版本保存。手机使用底部导航，宽窗口可以同时查看清单和详情。
+- 最低支持 **Android 8.0（API 26）**
+- 基于 **Jetpack Compose** 与 **Material 3** 构建，适配手机与平板/宽窗口
+- **完全本地存储、无账号、无追踪 SDK**，详见 [隐私政策 / Privacy Policy](PRIVACY.md)
+- 开源协议：[MIT License](LICENSE)
 
-每笔续费由用户登记付款日期、金额和服务区间。固定周期和标准价用于填写下一笔付款，单独填写到期日也可以收到提醒。首页大卡片显示北京时间当天的日均摊销和本月实付，支持查看到期清单和支出趋势。报表根据已登记的付款、退款、服务区间和联合会员分摊，按月、年或自选日期计算，支持导出 CSV。外币支持手动汇率、立即获取报价和每日更新。
+---
 
-本机 Room 数据库保存账本标识与版本历史。订阅列表、金额汇总和报表由原始记录计算。恢复历史会追加一个版本，完整备份保留原有标识和父版本。通知投递状态、应用图标缓存和外观偏好保存在各自的设备上。
+## 核心功能
 
-## 本地构建
+### 订阅管理与应用关联
+- 支持直接录入订阅，也可从已安装应用中选择并自动带入应用名称与系统图标；每笔订阅的应用关联均可随时更换或解除。
+- 图标支持自动识别、内置品牌图标、自定义配色图形或从系统相册选择本地图片，自选图标会随账本备份与历史版本一并保存。
 
-使用 JDK 17、Android SDK 37 和项目提供的 Gradle Wrapper。应用最低支持 Android 8.0。
+### 逐笔续费、服务区间与提醒
+- 每笔续费由用户登记付款日期、原币金额及覆盖的服务区间（以北京时间日期计算）。
+- 固定周期与标准价用于辅助填写下一笔付款；若仅需追踪续期，也可单独登记到期日。
+- 支持通过本地定时任务（WorkManager）发送订阅到期提醒，不依赖任何远程推送服务。
+
+### 联合会员与费用分摊
+- 支持为打包购买的联合会员在付款日一次记录实付总额，并分别登记各子订阅的服务区间与分摊金额。
+- 未完成分摊的余额将单独列示为待分摊金额；补齐分摊后，成本按各子订阅实际覆盖的服务日期自动计入对应月份。
+
+### 总览卡片与支出报表
+- 首页展示北京时间当天的日均摊销与本月实付，并可查看到期清单与支出趋势。
+- 报表基于已登记的付款、退款、服务区间与联合会员分摊计算，支持按月、按年或自定义日期范围统计，并可导出为 **CSV** 文件。
+
+### 多币种与汇率管理
+- 支持自定义账本主币种，切换主币种时按用户确认的换算汇率统一折算历史报表，同时完整保留每笔付款的原币金额与入账依据。
+- 外币支持手动输入汇率、直接填写实际结算金额、立即获取报价及每日自动更新。默认汇率来源为 [ExchangeRate-API](https://www.exchangerate-api.com)，并支持配置自定义 HTTPS 汇率接口。
+
+### 自适应界面与外观偏好
+- 手机端使用底部导航，宽窗口及平板设备可同时浏览订阅清单与详情。
+- 支持应用内外观主题偏好设置。
+
+---
+
+## 数据架构与隐私设计
+
+- **账本事实与版本历史**：本机 Room 数据库保存账本标识与版本历史，订阅列表、金额汇总、账本摘要和报表均由原始记录确定性重建。
+- **可追溯的恢复与备份**：恢复历史版本会追加一条新的版本记录，避免覆盖既有轨迹；完整 JSON 备份保留原有账本标识与父版本关系。
+- **设备私有状态分离**：通知投递状态、已关联应用图标与名称缓存、汇率刷新状态及外观偏好仅保存在各自设备的本地私有存储中。
+- **零数据收集与默认离线**：应用无账号系统、无广告与统计 SDK，默认禁用 Android 自动云备份与设备间自动数据迁移；仅在用户主动获取报价或开启外币每日自动更新时发起 HTTPS 汇率请求。完整说明请阅读 [PRIVACY.md](PRIVACY.md)。
+
+---
+
+## 技术栈与目录结构
+
+- **语言与界面**：Kotlin 2.2、Jetpack Compose、Material 3、Adaptive Navigation 3
+- **持久化与后台任务**：Room（含 Schema 导出）、WorkManager
+- **序列化与导出**：kotlinx.serialization（JSON）、Apache Commons CSV
+- **构建环境**：JDK 17、Android Gradle Plugin 9.1、KSP、`minSdk 26`、`targetSdk 36`、`compileSdk 37`
+
+```text
+SubTrace-Android/
+├── app/src/main/java/icu/gxb/subtrace/
+│   ├── domain/      # 领域模型、计费/摊销、多币种汇率、报表与汇总计算
+│   ├── data/        # Room 数据库、版本历史与账本存储
+│   ├── platform/    # 本地提醒、汇率拉取、已安装应用读取与图标处理
+│   └── ui/          # Compose 页面、主题与自适应导航
+├── docs/
+│   ├── adr/         # 架构决策记录（ADR）
+│   └── agents/      # 协作与文档约定
+├── GLOSSARY.md      # 领域术语表
+├── PRIVACY.md       # 中英双语隐私政策
+└── LICENSE          # MIT License
+```
+
+---
+
+## 本地构建与测试
+
+构建项目需要 **JDK 17**、**Android SDK 37** 以及仓库提供的 Gradle Wrapper。
+
+在 Windows（PowerShell）下运行：
 
 ```powershell
 .\gradlew.bat :app:assembleDebug
@@ -18,15 +83,40 @@ SubTrace 是个人订阅账本。可以直接填写订阅，也可以从已安�
 .\gradlew.bat :app:connectedDebugAndroidTest
 ```
 
-发布构建从 `.secrets/signing.properties` 或对应的环境变量读取 `ANDROID_KEYSTORE_PATH`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。GitHub Actions 中的 `ANDROID_KEYSTORE_BASE64` 可解码为密钥文件，并将其路径传入构建。
+在 macOS / Linux 下可将 `.\gradlew.bat` 替换为 `./gradlew`。
 
-## 版本规则
+### 发布签名
 
-应用包名为 `icu.gxb.subtrace`，版本从 `0.0.1` 开始，遵循 [SemVer 2.0.0](https://semver.org/)。面向用户的操作约定、Android 账本备份和 CSV 导出格式属于公开兼容范围。
+发布构建会优先从环境变量读取以下配置，若未设置则回退读取 `.secrets/signing.properties`：
 
-- 主版本号用于破坏公开兼容性的变更。
-- 次版本号用于向后兼容的新功能，也用于标记公开功能弃用。
-- 修订号用于向后兼容的错误修复。
-- 预发布版本可使用 `0.1.0-rc.1`。发布标签使用 `v` 加版本号，例如 `v0.0.1`，每个已发布标签对应固定的构建内容。
+- `ANDROID_KEYSTORE_PATH`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
 
-`gradle.properties` 中的 `subtrace.versionName` 是应用显示版本，构建会校验其格式。每次发布递增 `subtrace.versionCode`，供 Android 判断 APK 的升级顺序。数据库表结构、账目版本记录和备份文件各自维护格式版本。
+在 GitHub Actions 等 CI 环境中，可将 `ANDROID_KEYSTORE_BASE64` 解码为密钥库文件并将其路径传入 `ANDROID_KEYSTORE_PATH`。
+
+---
+
+## 版本与兼容性规则
+
+应用包名为 `icu.gxb.subtrace`，版本从 `0.0.1` 开始，遵循 [SemVer 2.0.0](https://semver.org/)。面向用户的操作约定、Android 账本备份格式和 CSV 导出格式属于公开兼容范围：
+
+- **主版本号（MAJOR）**：破坏公开兼容性的变更。
+- **次版本号（MINOR）**：向后兼容的新功能，或标记公开功能弃用。
+- **修订号（PATCH）**：向后兼容的问题修复。
+- **预发布与标签**：预发布版本可使用如 `0.1.0-rc.1`；发布标签采用 `v` 加版本号（如 `v0.0.1`），每个已发布标签对应固定的构建内容。
+
+`gradle.properties` 中的 `subtrace.versionName` 为应用显示版本，构建脚本会自动校验其 SemVer 格式；每次发布需递增 `subtrace.versionCode`，供 Android 系统判断升级顺序。数据库表结构、账目版本记录与完整备份文件各自独立维护格式版本号。
+
+---
+
+## 相关文档
+
+- [隐私政策 / Privacy Policy](PRIVACY.md)
+- [领域术语表（GLOSSARY）](GLOSSARY.md)
+- [架构决策记录（ADR）](docs/adr/)
+  - [0001：联合会员在购买时记录实付](docs/adr/0001-bundle-payment-and-allocation.md)
+  - [0002：主币种切换采用确认时的汇率](docs/adr/0002-reporting-currency.md)
+  - [0003：从账本事实重建界面](docs/adr/0003-ledger-facts.md)
+- [MIT License](LICENSE)

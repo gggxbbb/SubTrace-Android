@@ -25,11 +25,11 @@ require(appVersionCode in 1..2_100_000_000) { "subtrace.versionCode is outside t
 version = appVersionName
 
 android {
-    namespace = "com.gggxbbb.subtrace"
+    namespace = "icu.gxb.subtrace"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.gggxbbb.subtrace"
+        applicationId = "icu.gxb.subtrace"
         minSdk = 26
         targetSdk = 36
         versionCode = appVersionCode

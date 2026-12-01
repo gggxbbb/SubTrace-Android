@@ -1,5 +1,7 @@
 package icu.gxb.subtrace.ui
 
+import android.os.Environment
+import android.os.ParcelFileDescriptor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -36,9 +38,11 @@ import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.platform.newId
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.time.LocalDate
 import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
+import org.apache.commons.csv.CSVFormat
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -117,14 +121,42 @@ class ReportFlowTest {
                         "${kind}导出的系统文件选择器缺少文件名输入框：${hierarchy.toString("UTF-8")}"
                     }
                     val pickerPackage = requireNotNull(fileName.applicationPackage)
-                    fileName.setText("SubTrace-report-test-$file-$suffix.csv")
+                    val downloads = Pattern.compile("(?iu)^(downloads|下载|下载内容)$")
+                    val toolbar = requireNotNull(device.findObject(By.res(pickerPackage, "toolbar")))
+                    if (!toolbar.hasObject(By.text(downloads))) {
+                        requireNotNull(toolbar.findObject(By.clazz("android.widget.ImageButton").clickable(true))).click()
+                        requireNotNull(device.wait(Until.findObject(By.text(downloads)), 5_000)).click()
+                        check(device.wait(Until.hasObject(By.res(pickerPackage, "toolbar").hasDescendant(By.text(downloads))), 5_000))
+                    }
+                    val outputName = "SubTrace-report-test-$file-$suffix.csv"
+                    requireNotNull(device.findObject(By.clazz("android.widget.EditText"))).setText(outputName)
                     val save = By.text(Pattern.compile("(?iu)^(save|保存)$")).enabled(true).clickable(true)
                     requireNotNull(device.wait(Until.findObject(save), 10_000)) { "系统文件选择器没有显示保存按钮" }.click()
-                    check(device.wait(Until.gone(By.pkg(pickerPackage)), 20_000)) { "系统文件选择器仍在前台" }
-                    compose.waitUntil(timeoutMillis = 10_000) {
-                        compose.onAllNodesWithText("已导出$kind").fetchSemanticsNodes().isNotEmpty()
+                    check(device.wait(Until.hasObject(By.pkg(context.packageName)), 20_000)) { "系统文件选择器尚未返回报表" }
+                    val output = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), outputName)
+                    val path = output.absolutePath
+                    compose.waitUntil(timeoutMillis = 15_000) {
+                        device.executeShellCommand("stat -c %s $path").trim().toLongOrNull()?.let { it > 0 } == true
                     }
-                    device.waitForIdle()
+                    val descriptor = instrumentation.uiAutomation.executeShellCommand("cat $path")
+                    val csv = ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader(Charsets.UTF_8)
+                        .use { it.readText().removePrefix("\uFEFF") }
+                    val format = CSVFormat.RFC4180.builder().setHeader().setSkipHeaderRecord(true).build()
+                    format.parse(csv.reader()).use { parser ->
+                        val record = parser.single { it["名称"] == subscription.name }
+                        if (file == "cash") {
+                            assertEquals("CNY", record["币种"])
+                            assertEquals("77.00", record["原币金额"])
+                            assertEquals("77.00", record["折算主币金额（CNY）"])
+                        } else {
+                            assertEquals(category, record["分类"])
+                            assertEquals("77.00", record["摊销成本（CNY）"])
+                        }
+                    }
+                    device.executeShellCommand("rm -- $path")
+                    compose.waitUntil(timeoutMillis = 20_000) {
+                        compose.onAllNodesWithText("已导出$kind").fetchSemanticsNodes().isEmpty()
+                    }
                 }
             } finally {
                 activity?.close()

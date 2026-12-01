@@ -1,0 +1,3 @@
+[submodule ".agents/skills/material-design-3"]
+	path = .agents/skills/material-design-3
+	url = https://github.com/gdlbo/material-skill.git

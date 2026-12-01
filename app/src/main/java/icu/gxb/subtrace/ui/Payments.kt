@@ -1,8 +1,14 @@
 package icu.gxb.subtrace.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -10,17 +16,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
-import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.domain.isBundleAllocation
 import icu.gxb.subtrace.domain.savePayment
 import icu.gxb.subtrace.platform.BeijingCalendar
+import icu.gxb.subtrace.platform.SubscriptionAvatar
 import icu.gxb.subtrace.platform.newId
 
 private enum class PaymentConfirmation { DELETE, RECHAIN }
@@ -38,19 +46,29 @@ internal fun PaymentDetail(
     val subscription = requireNotNull(state.subscriptions[payment.subscriptionId])
     var confirmation by rememberSaveable { mutableStateOf<PaymentConfirmation?>(null) }
     ScrollPage {
-        DetailLine("订阅", subscription.name)
-        DetailLine("实付金额", paymentAmountText(payment))
-        payment.refund?.let { DetailLine("退款金额", moneyText(it)) }
-        DetailLine("付款日期", dateText(payment.paidDay))
-        DetailLine("服务开始日期", dateText(payment.startDay))
-        DetailLine("到期日", dateText(payment.endDay))
-        DetailLine("付款来源", paymentSourceText(payment.source))
-        if (payment.note.isNotEmpty()) DetailLine("备注", payment.note)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { navigate(Screen(Page.EDIT_PAYMENT, payment.id, subscription.id)) }) {
+        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SubscriptionAvatar(subscription)
+                    Text(subscription.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                }
+                AmountFigure("实付金额", paymentAmountText(payment))
+                payment.refund?.let { DetailLine("退款金额", moneyText(it)) }
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { navigate(Screen(Page.EDIT_PAYMENT, payment.id, subscription.id)) }) {
                 Text(if (payment.amount == null && !state.isBundleAllocation(payment)) "补录金额" else "编辑付费")
             }
             TextButton(onClick = { history(RecordKind.PAYMENT, id) }) { Text("修改历史") }
+        }
+        FormGroup {
+            DetailLine("付款日期", dateText(payment.paidDay))
+            DetailLine("服务开始日期", dateText(payment.startDay))
+            DetailLine("到期日", dateText(payment.endDay))
+            DetailLine("付款来源", paymentSourceText(payment.source))
+            if (payment.note.isNotEmpty()) DetailLine("备注", payment.note)
         }
         val bundleId = payment.bundleId
         val receipt = state.bundleReceipts.values.firstOrNull { payment.id in it.memberIds }
@@ -61,7 +79,7 @@ internal fun PaymentDetail(
             TextButton(onClick = { history(RecordKind.BUNDLE, receipt.bundle.id) }) { Text("联合会员历史") }
         } else {
             TextButton(onClick = { confirmation = PaymentConfirmation.RECHAIN }) { Text("顺延后续服务区间") }
-            TextButton(onClick = { confirmation = PaymentConfirmation.DELETE }) { Text("删除付费记录") }
+            TextButton(onClick = { confirmation = PaymentConfirmation.DELETE }) { Text("删除付费记录", color = MaterialTheme.colorScheme.error) }
         }
     }
     when (confirmation) {
@@ -97,7 +115,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val subscription = state.subscriptions[payment?.subscriptionId ?: subscriptionId] ?: return EmptyPage("找不到这笔订阅")
     val related = state.payments.values.filter { it.subscriptionId == subscription.id }
     val today = BeijingCalendar.today()
-    val defaultStart = Billing.nextPaymentStart(subscription, related, today)
+    val defaultStart = Billing.nextPaymentStart(subscription, related)
     val defaultPrice = if (payment == null) subscription.standardPrice else payment.amount
     var amount by rememberSaveable(id) { mutableStateOf(defaultPrice?.amount.orEmpty()) }
     var currency by rememberSaveable(id) { mutableStateOf(defaultPrice?.currency ?: state.fx.baseCurrency) }
@@ -113,11 +131,11 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     var note by rememberSaveable(id) { mutableStateOf(payment?.note.orEmpty()) }
     val linkedBundle = payment != null && state.isBundleAllocation(payment)
     var submitted by rememberSaveable(id) { mutableStateOf(false) }
-    val predicted = if (subscription.mode == TrackingMode.CYCLE) {
-        Billing.advance(start, subscription.cycleUnit, subscription.cycleCount)
-    } else null
-    val selectedEnd = end ?: predicted
+    var suggestedEnd: Long? = null
+    val suggestionError = if (end == null) inputError { suggestedEnd = Billing.suggestedEnd(subscription, start) } else null
+    val selectedEnd = end ?: suggestedEnd
     val endError = when {
+        suggestionError != null -> suggestionError
         selectedEnd == null -> "请选择到期日"
         selectedEnd <= start -> "到期日必须晚于服务开始日期"
         else -> null
@@ -129,22 +147,33 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     }
 
     ScrollPage {
-        Section(subscription.name)
-        if (linkedBundle) {
-            DetailLine("联合会员分摊", paymentAmountText(requireNotNull(payment)))
-            DetailLine("服务区间", "${dateText(start)} 至 ${dateText(requireNotNull(end))}")
-        } else {
-            DateField("付款日期", paidDay) { paidDay = it }
-            DateField("服务开始日期", start) { start = it }
-            DateField("到期日", selectedEnd) { end = it }
-            if (submitted && endError != null) SubscriptionFieldError(endError)
-            MoneyFields("实付金额（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" }, base, { base = it }, error = moneyError.takeIf { submitted })
-            SelectField("付款来源", source, PaymentSource.entries.filter { it != PaymentSource.BUNDLE || source == it }, ::paymentSourceText) { source = it }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SubscriptionAvatar(subscription)
+            Section(subscription.name)
         }
-        MoneyFields("退款金额", refund, { refund = it; refundBase = "" }, refundCurrency, { refundCurrency = it; refundBase = "" },
-            refundBase, { refundBase = it }, error = refundError.takeIf { submitted }, currencyLabel = "退款币种",
-            conversionLabel = "退款折算金额（${state.fx.baseCurrency}）")
-        TextField("备注", note, { note = it })
+        if (linkedBundle) {
+            FormGroup {
+                DetailLine("联合会员分摊", paymentAmountText(requireNotNull(payment)))
+                DetailLine("服务区间", "${dateText(start)} 至 ${dateText(requireNotNull(end))}")
+            }
+        } else {
+            FormGroup("付费信息") {
+                MoneyFields("实付金额（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" }, base, { base = it }, error = moneyError.takeIf { submitted })
+                DateField("付款日期", paidDay) { paidDay = it }
+                SelectField("付款来源", source, listOf(PaymentSource.MANUAL, PaymentSource.PROMO), ::paymentSourceText) { source = it }
+            }
+            FormGroup("服务区间") {
+                DateField("服务开始日期", start) { start = it }
+                DateField("到期日", selectedEnd) { end = it }
+                if (submitted && endError != null) SubscriptionFieldError(endError)
+            }
+        }
+        FormGroup {
+            MoneyFields("退款金额", refund, { refund = it; refundBase = "" }, refundCurrency, { refundCurrency = it; refundBase = "" },
+                refundBase, { refundBase = it }, error = refundError.takeIf { submitted }, currencyLabel = "退款币种",
+                conversionLabel = "退款折算金额（${state.fx.baseCurrency}）")
+            TextField("备注", note, { note = it })
+        }
         SaveButton(actions.busy) {
             submitted = true
             if (refundError != null || moneyError != null || endError != null) return@SaveButton

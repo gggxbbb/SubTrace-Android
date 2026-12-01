@@ -2,11 +2,9 @@ package icu.gxb.subtrace.domain
 
 import java.math.BigDecimal
 import java.math.MathContext
-import java.math.RoundingMode
 import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
-import java.util.Locale
 import java.util.UUID
 
 data class BundlePart(
@@ -25,7 +23,6 @@ internal data class CostSegment(
     val startDay: Long,
     val endDay: Long,
     val net: BigDecimal,
-    val estimated: Boolean = false,
 ) {
     val daily: BigDecimal get() = net.divide((endDay - startDay).toBigDecimal(), MathContext.DECIMAL128)
 }
@@ -52,23 +49,31 @@ object Billing {
         }
     }
 
-    fun expiry(subscription: Subscription, payments: Collection<Payment>, today: Long): Long? {
+    fun expiry(subscription: Subscription, payments: Collection<Payment>): Long? {
         val lastEnd = payments.filter { it.subscriptionId == subscription.id }.maxOfOrNull(Payment::endDay)
-        if (lastEnd != null) return lastEnd
-        if (subscription.mode == TrackingMode.MANUAL) return null
-        if (subscription.status != SubscriptionStatus.ACTIVE && today >= (subscription.inactiveSinceDay ?: subscription.startDay)) return null
-
-        val anchor = subscription.anchorDay
-        val unit = subscription.cycleUnit
-        val count = subscription.cycleCount
-        val completed = maxOf(0, cycleAtOrBefore(anchor, unit, count, today))
-        val boundary = advance(anchor, unit, count, completed)
-        return if (completed > 0 && boundary == today) boundary else advance(anchor, unit, count, completed + 1)
+        val entered = subscription.expiryDay ?: return lastEnd
+        return if (lastEnd == null) entered else maxOf(entered, lastEnd)
     }
 
-    fun nextPaymentStart(subscription: Subscription, payments: Collection<Payment>, today: Long): Long {
-        return payments.filter { it.subscriptionId == subscription.id }.maxOfOrNull(Payment::endDay)
-            ?: if (subscription.mode == TrackingMode.CYCLE) subscription.anchorDay else minOf(today, subscription.startDay)
+    fun nextPaymentStart(subscription: Subscription, payments: Collection<Payment>): Long =
+        expiry(subscription, payments) ?: subscription.startDay
+
+    fun suggestedEnd(subscription: Subscription, startDay: Long): Long? {
+        if (subscription.mode != TrackingMode.CYCLE) return null
+        return suggestedEnd(subscription.startDay, subscription.cycleUnit, subscription.cycleCount, startDay)
+    }
+
+    fun suggestedEnd(cycleStartDay: Long, unit: CycleUnit, count: Int, startDay: Long): Long {
+        val directEnd = advance(startDay, unit, count)
+        if (startDay <= cycleStartDay || (unit != CycleUnit.MONTH && unit != CycleUnit.YEAR)) return directEnd
+        val firstMonth = LocalDate.ofEpochDay(cycleStartDay).withDayOfMonth(1)
+        val enteredMonth = LocalDate.ofEpochDay(startDay).withDayOfMonth(1)
+        val elapsedMonths = ChronoUnit.MONTHS.between(firstMonth, enteredMonth)
+        val cycleMonths = count.toLong() * if (unit == CycleUnit.YEAR) 12 else 1
+        if (elapsedMonths % cycleMonths != 0L) return directEnd
+        val completed = elapsedMonths / cycleMonths
+        if (advance(cycleStartDay, unit, count, completed) != startDay) return directEnd
+        return advance(cycleStartDay, unit, count, completed + 1)
     }
 
     fun rechain(state: LedgerState, subscriptionId: String, paymentId: String): LedgerState {
@@ -231,9 +236,12 @@ object Billing {
                 "提醒天数必须是不同的非负整数"
             }
             validDay(subscription.startDay)
-            validDay(subscription.anchorDay)
+            require((subscription.mode == TrackingMode.DATE_ONLY) == (subscription.expiryDay != null)) {
+                "仅记录到期日的订阅需要填写到期日"
+            }
+            subscription.expiryDay?.let(::validDay)
             if (subscription.mode == TrackingMode.CYCLE) {
-                advance(subscription.anchorDay, subscription.cycleUnit, subscription.cycleCount)
+                advance(subscription.startDay, subscription.cycleUnit, subscription.cycleCount)
             }
             subscription.standardPrice?.let(::validateMoney)
         }
@@ -307,9 +315,7 @@ object Billing {
     }
 
     fun costOn(subscription: Subscription, payments: Collection<Payment>, day: Long): BigDecimal {
-        val lastEnd = payments.filter { it.subscriptionId == subscription.id }.maxOfOrNull(Payment::endDay)
-        return if (lastEnd == day) BigDecimal.ZERO else costSegments(subscription, payments, day, day + 1)
-            .sumOf(CostSegment::daily)
+        return costSegments(subscription, payments, day, day + 1).sumOf(CostSegment::daily)
     }
 
     fun costUnknownOn(subscription: Subscription, payments: Collection<Payment>, day: Long): Boolean {
@@ -322,23 +328,9 @@ object Billing {
         startDay: Long,
         endDay: Long,
     ): List<CostSegment> {
-        val records = payments.filter { it.subscriptionId == subscription.id }
-        val actual = records.filter { it.startDay < endDay && startDay < it.endDay }.map {
-            CostSegment(it.startDay, it.endDay, paidNet(it))
-        }
-        val standard = subscription.standardPrice?.base?.toBigDecimal()
-        if (subscription.mode == TrackingMode.MANUAL || standard == null) return actual
-        val cutoff = if (subscription.status == SubscriptionStatus.ACTIVE) null else
-            subscription.inactiveSinceDay ?: records.maxOfOrNull(Payment::endDay) ?: subscription.startDay
-        val estimates = buildList {
-            val first = records.minOfOrNull(Payment::startDay)
-            if (first != null) {
-                addAll(estimatedSegments(subscription, subscription.startDay, startDay, endDay, standard, minOf(first, cutoff ?: first)))
-            }
-            val tailAnchor = records.maxOfOrNull(Payment::endDay) ?: subscription.anchorDay
-            addAll(estimatedSegments(subscription, tailAnchor, startDay, endDay, standard, cutoff))
-        }
-        return actual + estimates
+        return payments.filter { it.subscriptionId == subscription.id && it.amount != null &&
+            it.startDay < endDay && startDay < it.endDay
+        }.map { CostSegment(it.startDay, it.endDay, paidNet(it)) }
     }
 
     internal fun paidNet(payment: Payment): BigDecimal {
@@ -428,44 +420,4 @@ object Billing {
         }
     }
 
-    private fun estimatedSegments(
-        subscription: Subscription,
-        anchor: Long,
-        from: Long,
-        until: Long,
-        standard: BigDecimal,
-        serviceEnd: Long? = null,
-    ): List<CostSegment> {
-        val lastDay = minOf(until, serviceEnd ?: until)
-        if (lastDay <= from || lastDay <= anchor) return emptyList()
-        val unit = subscription.cycleUnit
-        val count = subscription.cycleCount
-        var steps = maxOf(0, cycleAtOrBefore(anchor, unit, count, from))
-        var start = advance(anchor, unit, count, steps)
-        return buildList {
-            while (start < lastDay) {
-                val next = advance(anchor, unit, count, ++steps)
-                val end = minOf(next, serviceEnd ?: next)
-                val net = if (end == next) standard else standard.multiply((end - start).toBigDecimal())
-                    .divide((next - start).toBigDecimal(), MathContext.DECIMAL128)
-                add(CostSegment(start, end, net, estimated = true))
-                start = next
-            }
-        }
-    }
-
-    private fun cycleAtOrBefore(anchor: Long, unit: CycleUnit, count: Int, target: Long): Long {
-        require(count > 0) { "计费周期必须大于零" }
-        if (target <= anchor) return 0
-        val reference = LocalDate.ofEpochDay(anchor)
-        val day = LocalDate.ofEpochDay(target)
-        val units = when (unit) {
-            CycleUnit.DAY, CycleUnit.FIXED_DAYS -> target - anchor
-            CycleUnit.WEEK -> Math.floorDiv(target - anchor, 7L)
-            CycleUnit.MONTH -> ChronoUnit.MONTHS.between(reference.withDayOfMonth(1), day.withDayOfMonth(1))
-            CycleUnit.YEAR -> (day.year - reference.year).toLong()
-        }
-        val steps = Math.floorDiv(units, count.toLong())
-        return if (advance(anchor, unit, count, steps) > target) steps - 1 else steps
-    }
 }

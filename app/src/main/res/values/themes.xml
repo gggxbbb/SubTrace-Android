@@ -1,0 +1,24 @@
+<resources>
+    <color name="subtrace_brand">#006B60</color>
+    <color name="subtrace_launch_surface">#F4FBF8</color>
+    <color name="subtrace_accent">@color/subtrace_brand</color>
+    <bool name="subtrace_light_system_bars">true</bool>
+
+    <style name="Theme.SubTrace.Platform" parent="android:style/Theme.Material.Light.NoActionBar" />
+
+    <style name="Theme.SubTrace" parent="Theme.SubTrace.Platform">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">@color/subtrace_launch_surface</item>
+        <item name="android:windowLightStatusBar">@bool/subtrace_light_system_bars</item>
+        <item name="android:statusBarColor">@color/subtrace_launch_surface</item>
+        <item name="android:colorAccent">@color/subtrace_accent</item>
+    </style>
+
+    <style name="Theme.SubTrace.Starting" parent="Theme.SplashScreen.IconBackground">
+        <item name="windowSplashScreenBackground">@color/subtrace_launch_surface</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_subtrace_foreground</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/subtrace_brand</item>
+        <item name="postSplashScreenTheme">@style/Theme.SubTrace</item>
+        <item name="android:windowLightStatusBar">@bool/subtrace_light_system_bars</item>
+    </style>
+</resources>

@@ -1,46 +1,72 @@
 package icu.gxb.subtrace.ui
 
 import android.content.Context
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.ElevatedCard
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.Overview
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
-import icu.gxb.subtrace.platform.LinkedAppAvatar
+import icu.gxb.subtrace.domain.ledgerOverview
+import icu.gxb.subtrace.platform.SubscriptionAvatar
 import java.math.BigDecimal
 import java.text.Collator
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal enum class SubscriptionFilter(val label: String) {
     ALL("全部"), ACTIVE("进行中"), DUE("临期"), EXPIRED("已到期"), UNKNOWN("待补金额"),
@@ -48,26 +74,43 @@ internal enum class SubscriptionFilter(val label: String) {
 }
 
 internal enum class SubscriptionSort(val label: String) {
-    EXPIRY("到期日"), NAME("名称"), DAILY("日均成本"), MONTHLY("月均成本"),
+    EXPIRY("到期日"), NAME("名称"), DAILY("今日摊销"), MONTHLY("本月摊销"),
 }
 
 internal data class SubscriptionRow(
     val subscription: Subscription,
     val expiry: Long?,
     val daily: BigDecimal?,
+    val monthly: BigDecimal?,
     val unknownPayments: Int,
+    val activeToday: Boolean,
 ) {
-    val monthly: BigDecimal? get() = daily?.multiply(BigDecimal("30.4"))
-
     fun matches(filter: SubscriptionFilter, today: Long): Boolean = when (filter) {
         SubscriptionFilter.ALL -> subscription.status != SubscriptionStatus.ARCHIVED
-        SubscriptionFilter.ACTIVE -> subscription.status == SubscriptionStatus.ACTIVE && (expiry == null || expiry > today)
-        SubscriptionFilter.DUE -> subscription.status == SubscriptionStatus.ACTIVE && expiry != null && expiry in today..today + 14
+        SubscriptionFilter.ACTIVE -> activeToday
+        SubscriptionFilter.DUE -> subscription.status == SubscriptionStatus.ACTIVE && expiry != null && expiry in (today + 1)..(today + 14)
         SubscriptionFilter.EXPIRED -> subscription.status == SubscriptionStatus.ACTIVE && expiry != null && expiry <= today
         SubscriptionFilter.UNKNOWN -> subscription.status != SubscriptionStatus.ARCHIVED && unknownPayments > 0
         SubscriptionFilter.CANCELLED -> subscription.status == SubscriptionStatus.CANCELLED
         SubscriptionFilter.ARCHIVED -> subscription.status == SubscriptionStatus.ARCHIVED
     }
+}
+
+internal data class DirectoryContent(val overview: Overview, val rows: List<SubscriptionRow>)
+
+internal fun directoryContent(state: LedgerState, today: Long): DirectoryContent {
+    val overview = ledgerOverview(state, today)
+    val payments = state.payments.values.groupBy(Payment::subscriptionId)
+    val monthly = overview.month.items.associate { it.id to it.cost }
+    val rows = state.subscriptions.values.map { subscription ->
+        val records = payments[subscription.id].orEmpty()
+        val daily = if (Billing.costUnknownOn(subscription, records, today)) null else state.fx.display(Billing.costOn(subscription, records, today))
+        val monthUnknown = records.any { it.amount == null && it.startDay <= today && it.endDay > overview.month.startDay }
+        SubscriptionRow(subscription, Billing.expiry(subscription, records), daily,
+            if (monthUnknown || subscription.status == SubscriptionStatus.ARCHIVED) null else monthly[subscription.id] ?: BigDecimal.ZERO,
+            records.count { it.amount == null && it.source != PaymentSource.BUNDLE }, subscription.id in overview.activeIds)
+    }
+    return DirectoryContent(overview, rows)
 }
 
 internal fun subscriptionOrder(sort: SubscriptionSort, ascending: Boolean): Comparator<SubscriptionRow> {
@@ -89,8 +132,9 @@ internal fun subscriptionOrder(sort: SubscriptionSort, ascending: Boolean): Comp
     }.thenBy(names) { it.subscription.name }.thenBy { it.subscription.id }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SubscriptionList(state: LedgerState, today: Long, open: (String) -> Unit) {
+internal fun SubscriptionList(state: LedgerState, today: Long, selectedId: String? = null, open: (String) -> Unit) {
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("subscription-list", Context.MODE_PRIVATE) }
     var cards by remember { mutableStateOf(preferences.getBoolean("cards", false)) }
@@ -100,15 +144,11 @@ internal fun SubscriptionList(state: LedgerState, today: Long, open: (String) ->
     var sort by rememberSaveable { mutableStateOf(SubscriptionSort.EXPIRY) }
     var ascending by rememberSaveable { mutableStateOf(true) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
-    val rows = remember(state, today) {
-        val payments = state.payments.values.groupBy(Payment::subscriptionId)
-        state.subscriptions.values.map { subscription ->
-            val records = payments[subscription.id].orEmpty()
-            val daily = if (Billing.costUnknownOn(subscription, records, today)) null else Billing.costOn(subscription, records, today)
-            SubscriptionRow(subscription, Billing.expiry(subscription, records, today), daily,
-                records.count { it.amount == null && it.source != PaymentSource.BUNDLE })
-        }
+    val content by produceState<DirectoryContent?>(null, state, today) {
+        value = withContext(Dispatchers.Default) { directoryContent(state, today) }
     }
+    val directory = content ?: return LoadingLedger()
+    val rows = directory.rows
     val categories = remember(rows) { rows.map { it.subscription.category }.filter(String::isNotBlank).distinct().sorted() }
     val dueCount = rows.count { it.matches(SubscriptionFilter.DUE, today) }
     val unknownCount = rows.filter { it.matches(SubscriptionFilter.UNKNOWN, today) }.sumOf(SubscriptionRow::unknownPayments)
@@ -118,13 +158,25 @@ internal fun SubscriptionList(state: LedgerState, today: Long, open: (String) ->
                 (it.subscription.name.contains(query.trim(), true) || it.subscription.category.contains(query.trim(), true))
         }.sortedWith(subscriptionOrder(sort, ascending))
     }
-    LazyColumn(
-        Modifier.fillMaxSize().testTag("subscription-directory"), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item { LedgerOverview(state, today, open) }
-        item {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val fontScale = LocalDensity.current.fontScale
+    val filtering = filter !in setOf(SubscriptionFilter.ALL, SubscriptionFilter.DUE, SubscriptionFilter.UNKNOWN) ||
+        category.isNotEmpty() || sort != SubscriptionSort.EXPIRY || !ascending
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+      LazyVerticalGrid(
+        columns = if (cards) GridCells.Adaptive(248.dp * fontScale.coerceAtLeast(1f)) else GridCells.Fixed(1),
+        modifier = Modifier.widthIn(max = 840.dp).fillMaxSize().testTag("subscription-directory"),
+        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 104.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (cards) 8.dp else 2.dp),
+      ) {
+        item(key = "overview", span = { GridItemSpan(maxLineSpan) }) { LedgerOverview(directory.overview, today, open) }
+        if (rows.isEmpty()) {
+            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { EmptyPage("暂无订阅", Icons.Default.DateRange) }
+            return@LazyVerticalGrid
+        }
+        item(key = "tools", span = { GridItemSpan(maxLineSpan) }) {
+          Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(filter == SubscriptionFilter.DUE, {
                     filter = if (filter == SubscriptionFilter.DUE) SubscriptionFilter.ALL else SubscriptionFilter.DUE
                     query = ""; category = ""
@@ -134,68 +186,93 @@ internal fun SubscriptionList(state: LedgerState, today: Long, open: (String) ->
                     query = ""; category = ""
                 }, label = { Text("待补金额 $unknownCount 笔") })
             }
-        }
-        item { TextField("搜索订阅", query, { query = it }) }
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(showFilters, { showFilters = !showFilters }, label = { Text("筛选与排序") })
+            androidx.compose.material3.TextField(
+                value = query, onValueChange = { query = it }, singleLine = true,
+                label = { Text("搜索订阅") }, leadingIcon = { Icon(Icons.Default.Search, null) },
+                trailingIcon = if (query.isEmpty()) null else {
+                    { IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "清除搜索") } }
+                },
+                modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                ),
+            )
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                FilterChip(filtering, { showFilters = true }, label = { Text("筛选与排序") })
                 TextButton(onClick = {
                     cards = !cards
                     preferences.edit().putBoolean("cards", cards).apply()
                 }) { Text(if (cards) "切换为清单" else "切换为卡片") }
             }
+          }
         }
-        if (showFilters) item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SelectField("状态", filter, SubscriptionFilter.entries, SubscriptionFilter::label) { filter = it }
-                if (categories.isNotEmpty()) {
-                    SelectField("分类", category, listOf("") + categories, { it.ifEmpty { "全部" } }) { category = it }
-                }
-                SelectField("排序字段", sort, SubscriptionSort.entries, SubscriptionSort::label) { sort = it }
-                SelectField("顺序", ascending, listOf(true, false), { if (it) "升序" else "降序" }) { ascending = it }
+        if (filtered.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("没有符合条件的订阅", style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { category = ""; query = ""; filter = SubscriptionFilter.ALL }) { Text("清除筛选") }
             }
         }
-        if (filtered.isEmpty()) item {
-            Text(if (rows.isEmpty()) "暂无订阅" else "没有符合条件的订阅", Modifier.padding(vertical = 12.dp))
-            if (rows.isNotEmpty()) TextButton(onClick = { category = ""; query = ""; filter = SubscriptionFilter.ALL }) {
-                Text("清除筛选")
-            }
-        }
-        items(filtered, key = { it.subscription.id }) { row ->
+        itemsIndexed(filtered, key = { _, row -> row.subscription.id }) { index, row ->
             val subscription = row.subscription
             val status = when {
                 subscription.status == SubscriptionStatus.CANCELLED -> "已取消"
                 subscription.status == SubscriptionStatus.ARCHIVED -> "已归档"
                 row.expiry == null -> "待登记到期日"
                 row.expiry < today -> "已到期 · ${dateText(row.expiry)}"
-                row.expiry == today -> "今天到期"
+                row.expiry == today -> "今天已到期"
                 else -> "${dateText(row.expiry)} 到期"
             }
             val summary = listOfNotNull(subscription.category.takeIf(String::isNotBlank), status,
                 "待补金额".takeIf { row.unknownPayments > 0 }).joinToString(" · ")
-            val daily = row.daily?.let { displayAmount(state.fx.display(it), state.fx.baseCurrency) } ?: "金额未知"
-            val monthly = row.monthly?.let { displayAmount(state.fx.display(it), state.fx.baseCurrency) } ?: "金额未知"
-            if (cards) {
-                ElevatedCard(onClick = { open(subscription.id) }, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            LinkedAppAvatar(subscription.linkedPackage, fallbackText = subscription.name)
-                            Text(subscription.name, style = MaterialTheme.typography.titleMedium)
-                        }
-                        Text(summary, style = MaterialTheme.typography.bodyMedium)
-                        Text("日均 $daily · 月均 $monthly", style = MaterialTheme.typography.labelLarge)
+            val daily = row.daily?.let { displayAmount(it, directory.overview.currency) } ?: "金额未知"
+            val monthly = if (subscription.status == SubscriptionStatus.ARCHIVED) "本月未计入报表" else
+                "本月摊销 " + (row.monthly?.let { displayAmount(it, directory.overview.currency) } ?: "金额未知")
+            val active = subscription.id == selectedId
+            if (cards) Surface(
+                onClick = { open(subscription.id) },
+                modifier = Modifier.fillMaxWidth().animateItem().semantics { if (selectedId != null) selected = active },
+                shape = MaterialTheme.shapes.large,
+                color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        SubscriptionAvatar(subscription, size = 48.dp)
+                        if (active) Icon(Icons.Default.Check, null)
                     }
+                    Text(subscription.name, style = MaterialTheme.typography.titleLarge)
+                    Text(summary, style = MaterialTheme.typography.bodyMedium)
+                    Text("今日摊销 $daily · $monthly", style = MaterialTheme.typography.labelLarge)
                 }
-            } else {
-                ListItem(
-                    modifier = Modifier.clickable { open(subscription.id) },
-                    headlineContent = { Text(subscription.name) },
-                    supportingContent = { Text(summary) },
-                    leadingContent = { LinkedAppAvatar(subscription.linkedPackage, fallbackText = subscription.name) },
-                    trailingContent = { Text(if (sort == SubscriptionSort.MONTHLY) "月均 $monthly" else "日均 $daily") },
-                )
-                HorizontalDivider()
-            }
+            } else SegmentedListItem(
+                selected = active, onClick = { open(subscription.id) },
+                shapes = ListItemDefaults.segmentedShapes(index, filtered.size),
+                modifier = Modifier.animateItem(),
+                leadingContent = { SubscriptionAvatar(subscription) },
+                trailingContent = if (active) ({ Icon(Icons.Default.Check, null) }) else null,
+                supportingContent = {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(summary, style = MaterialTheme.typography.bodyMedium)
+                        Text(if (sort == SubscriptionSort.MONTHLY) monthly else "今日摊销 $daily",
+                            style = MaterialTheme.typography.labelMedium)
+                    }
+                },
+            ) { Text(subscription.name, style = MaterialTheme.typography.titleMedium) }
+        }
+      }
+    }
+    if (showFilters) ModalBottomSheet(onDismissRequest = { showFilters = false },
+        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("筛选与排序", style = MaterialTheme.typography.headlineSmall)
+            SelectField("状态", filter, SubscriptionFilter.entries, SubscriptionFilter::label) { filter = it }
+            if (categories.isNotEmpty()) SelectField("分类", category, listOf("") + categories, { it.ifEmpty { "全部" } }) { category = it }
+            SelectField("排序字段", sort, SubscriptionSort.entries, SubscriptionSort::label) { sort = it }
+            SelectField("顺序", ascending, listOf(true, false), { if (it) "升序" else "降序" }) { ascending = it }
+            Button(onClick = { showFilters = false }, modifier = Modifier.align(Alignment.End)) { Text("完成") }
         }
     }
 }

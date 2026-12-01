@@ -3,7 +3,7 @@ package icu.gxb.subtrace.domain
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class TrackingMode { CYCLE, MANUAL }
+enum class TrackingMode { CYCLE, MANUAL, DATE_ONLY }
 
 @Serializable
 enum class CycleUnit { DAY, WEEK, MONTH, YEAR, FIXED_DAYS }
@@ -42,13 +42,12 @@ data class Subscription(
     val mode: TrackingMode = TrackingMode.CYCLE,
     val cycleUnit: CycleUnit = CycleUnit.MONTH,
     val cycleCount: Int = 1,
-    val anchorDay: Long = startDay,
     val standardPrice: Money? = null,
-    val autoRenew: Boolean = true,
     val status: SubscriptionStatus = SubscriptionStatus.ACTIVE,
     val remindDays: List<Int> = listOf(7, 3, 0),
     val linkedPackage: String? = null,
-    val inactiveSinceDay: Long? = null,
+    val icon: SubscriptionIcon? = null,
+    val expiryDay: Long? = null,
 )
 
 @Serializable

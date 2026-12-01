@@ -30,13 +30,34 @@ class BillingTest {
         assertEquals(february, Billing.advance(january, CycleUnit.MONTH, 1))
         assertEquals(march, Billing.advance(january, CycleUnit.MONTH, 1, 2))
         assertEquals(day("2028-02-29"), Billing.advance(day("2024-02-29"), CycleUnit.YEAR, 1, 4))
-        assertEquals(february, Billing.expiry(subscription, emptyList(), february))
-        assertEquals(march, Billing.expiry(subscription, emptyList(), february + 1))
+        assertNull(Billing.expiry(subscription, emptyList()))
+        assertEquals(february, Billing.suggestedEnd(subscription, january))
+        assertEquals(march, Billing.suggestedEnd(subscription, february))
+        assertEquals(day("2025-03-12"), Billing.suggestedEnd(subscription, day("2025-02-12")))
+        val leapYear = subscription.copy(startDay = day("2024-02-29"), cycleUnit = CycleUnit.YEAR)
+        assertEquals(day("2028-02-29"), Billing.suggestedEnd(leapYear, day("2027-02-28")))
 
         val long = Payment("long", "sub", january, january, march, null)
         val short = Payment("short", "sub", february, february, february + 2, null)
-        assertEquals(march, Billing.expiry(subscription, listOf(long, short), march + 1))
-        assertEquals(march, Billing.nextPaymentStart(subscription, listOf(long, short), march + 1))
+        assertEquals(march, Billing.expiry(subscription, listOf(long, short)))
+        assertEquals(march, Billing.nextPaymentStart(subscription, listOf(long, short)))
+    }
+
+    @Test
+    fun dateOnlyUsesTheEnteredEndAndLaterRegisteredService() {
+        val enteredEnd = day("2025-04-01")
+        val sub = Subscription("sub", "通行证", startDay = enteredEnd, mode = TrackingMode.DATE_ONLY, expiryDay = enteredEnd)
+        Billing.validate(LedgerState(subscriptions = mapOf(sub.id to sub)))
+        assertNull(Billing.suggestedEnd(sub, enteredEnd))
+        assertEquals(enteredEnd, Billing.expiry(sub, emptyList()))
+        assertEquals(enteredEnd, Billing.nextPaymentStart(sub, emptyList()))
+        val older = Payment("old", sub.id, enteredEnd - 10, enteredEnd - 10, enteredEnd - 5, cny("5"))
+        val extension = Payment("new", sub.id, enteredEnd, enteredEnd, enteredEnd + 20, cny("9"))
+        assertEquals(enteredEnd, Billing.expiry(sub, listOf(older, extension.copy(subscriptionId = "other"))))
+        assertEquals(enteredEnd + 20, Billing.expiry(sub, listOf(older, extension)))
+        assertThrows(IllegalArgumentException::class.java) {
+            Billing.validate(LedgerState(subscriptions = mapOf(sub.id to sub.copy(expiryDay = null))))
+        }
     }
 
     @Test
@@ -51,9 +72,9 @@ class BillingTest {
         assertFalse(Billing.costUnknownOn(subscription, payments, start + 5))
         assertEquals(0, Billing.costOn(subscription, payments, start + 4).signum())
         assertEquals(0, Billing.costOn(subscription, payments, start + 5).compareTo(BigDecimal("15")))
-        assertEquals(start + 10, Billing.expiry(subscription, payments, start + 10))
+        assertEquals(start + 10, Billing.expiry(subscription, payments))
         assertEquals(0, Billing.costOn(subscription, payments, start + 10).signum())
-        assertTrue(Billing.costOn(subscription, payments, start + 11).signum() > 0)
+        assertEquals(0, Billing.costOn(subscription, payments, start + 11).signum())
     }
 
     @Test
@@ -73,8 +94,8 @@ class BillingTest {
         assertEquals(first, updated.payments[first.id])
         assertEquals(second.copy(startDay = start + 5, endDay = start + 14), updated.payments[second.id])
         assertEquals(third.copy(startDay = start + 14, endDay = start + 18), updated.payments[third.id])
-        assertEquals(subscription.anchorDay, updated.subscriptions.getValue(subscription.id).anchorDay)
-        assertEquals(start + 18, Billing.nextPaymentStart(subscription, updated.payments.values, start))
+        assertEquals(subscription, updated.subscriptions.getValue(subscription.id))
+        assertEquals(start + 18, Billing.nextPaymentStart(subscription, updated.payments.values))
     }
 
     @Test

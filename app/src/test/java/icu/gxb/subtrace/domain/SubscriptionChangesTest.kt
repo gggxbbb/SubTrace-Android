@@ -9,26 +9,26 @@ import org.junit.Test
 class SubscriptionChangesTest {
     @Test
     fun capturedEntriesProduceTheSameLedgerAndRetriesDoNotDuplicatePayments() {
-        val subscription = Subscription("video", "视频", startDay = 10, anchorDay = 15)
+        val subscription = Subscription("video", "视频", startDay = 10)
         val empty = LedgerState()
         val first = Payment("initial-payment", subscription.id, 11, 10, 40, Money("19", "CNY"))
         val opened = empty.saveSubscription(subscription, null, first)
         assertEquals(opened, empty.saveSubscription(subscription, null, first))
         assertSame(opened, opened.saveSubscription(subscription, null, first))
-        assertEquals(subscription.anchorDay, opened.subscriptions.getValue(subscription.id).anchorDay)
-        assertEquals(40L, Billing.nextPaymentStart(subscription, opened.payments.values, 10))
+        assertEquals(subscription, opened.subscriptions.getValue(subscription.id))
+        assertEquals(40L, Billing.nextPaymentStart(subscription, opened.payments.values))
 
         val renewal = Payment("renewal", subscription.id, 41, 40, 70, null)
         val renewed = opened.savePayment(renewal, null)
         assertEquals(renewed, opened.savePayment(renewal, null))
         assertSame(renewed, renewed.savePayment(renewal, null))
-        assertEquals(subscription.anchorDay, renewed.subscriptions.getValue(subscription.id).anchorDay)
-        assertEquals(70L, Billing.nextPaymentStart(subscription, renewed.payments.values, 10))
+        assertEquals(subscription, renewed.subscriptions.getValue(subscription.id))
+        assertEquals(70L, Billing.nextPaymentStart(subscription, renewed.payments.values))
         val corrected = renewal.copy(amount = Money("22", "CNY"))
         val known = renewed.savePayment(corrected, renewal)
         assertEquals(2, known.payments.size)
         assertEquals(1, opened.payments.size)
-        assertEquals(15L, Billing.nextPaymentStart(subscription, emptyList(), 71))
+        assertEquals(10L, Billing.nextPaymentStart(subscription, emptyList()))
         assertThrows(IllegalArgumentException::class.java) {
             known.savePayment(renewal.copy(note = "旧表单"), renewal)
         }

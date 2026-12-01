@@ -30,7 +30,15 @@ data class Report(
 
 data class ReportDay(val day: Long, val amortized: BigDecimal, val paid: BigDecimal)
 
-data class ReportBucket(val label: String, val amortized: BigDecimal, val paid: BigDecimal)
+data class ReportBucket(
+    val startDay: Long,
+    val endExclusive: Long,
+    val label: String,
+    val amortized: BigDecimal,
+    val paid: BigDecimal,
+) {
+    val hasAmounts: Boolean get() = amortized.signum() != 0 || paid.signum() != 0
+}
 
 data class ReportCategory(val name: String, val cost: BigDecimal, val share: BigDecimal)
 
@@ -52,8 +60,7 @@ data class ReportPayment(
 )
 
 object Reports {
-    @Suppress("UNUSED_PARAMETER")
-    fun calculate(input: LedgerState, startDay: Long, endExclusive: Long, today: Long): Report {
+    fun calculate(input: LedgerState, startDay: Long, endExclusive: Long): Report {
         require(endExclusive >= startDay) { "报表结束日期必须晚于开始日期" }
         val state = Billing.retainReceiptFacts(input)
         val dayCount = Math.toIntExact(endExclusive - startDay)
@@ -189,7 +196,8 @@ object Reports {
             else -> days.groupBy { YearMonth.from(LocalDate.ofEpochDay(it.day)).toString() }
         }
         return grouped.map { (label, bucket) ->
-            ReportBucket(label, bucket.sumOf(ReportDay::amortized), bucket.sumOf(ReportDay::paid))
+            ReportBucket(bucket.first().day, bucket.last().day + 1, label,
+                bucket.sumOf(ReportDay::amortized), bucket.sumOf(ReportDay::paid))
         }
     }
 

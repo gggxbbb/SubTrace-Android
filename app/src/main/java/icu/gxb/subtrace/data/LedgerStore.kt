@@ -40,16 +40,18 @@ class LedgerStore private constructor(
 
     private val dao = database.ledgerDao()
 
-    val state: Flow<LedgerState> = dao.observeRevisions()
-        .map { it.map(LedgerRevisionRow::recorded).replay().records.toState() }
+    private val journal = dao.observeRevisionParts(0).map { it.recorded() }
+
+    val state: Flow<LedgerState> = journal
+        .map { it.replay().records.toState() }
         .flowOn(Dispatchers.Default)
 
-    val history: Flow<List<Revision>> = dao.observeRevisions()
-        .map { it.map(LedgerRevisionRow::recorded).history() }
+    val history: Flow<List<Revision>> = journal
+        .map { it.history() }
         .flowOn(Dispatchers.Default)
 
-    val snapshot: Flow<LedgerSnapshot> = dao.observeRevisions().map { rows ->
-        val result = rows.map(LedgerRevisionRow::recorded).replay(includeHistory = true)
+    val snapshot: Flow<LedgerSnapshot> = journal.map { revisions ->
+        val result = revisions.replay(includeHistory = true)
         LedgerSnapshot(result.records.toState(), result.history)
     }.flowOn(Dispatchers.Default)
 
@@ -74,7 +76,7 @@ class LedgerStore private constructor(
         database.withTransaction {
             if (dao.metadata()?.datasetId != request.datasetId || dao.revisionIdAt(request.position) != request.head)
                 return@withTransaction emptySet()
-            val touched = dao.revisionsAfter(request.position).flatMap { row -> row.recorded().changes.map { it.record } }.toSet()
+            val touched = dao.revisionPartsAfter(request.position).recorded().flatMap { revision -> revision.changes.map { it.record } }.toSet()
             if (touched.any { it.kind == RecordKind.FX_SETTINGS }) return@withTransaction emptySet()
             val eligible = request.rates.keys.filterTo(mutableSetOf()) { RecordRef(RecordKind.RATE, it) !in touched }
             if (eligible.isNotEmpty()) update("刷新自动汇率") { current ->
@@ -208,7 +210,7 @@ class LedgerStore private constructor(
         return ledgerJson.encodeToString(archive)
     }
 
-    private suspend fun recordedRevisions(): List<RecordedRevision> = dao.revisions().map(LedgerRevisionRow::recorded)
+    private suspend fun recordedRevisions(): List<RecordedRevision> = dao.revisionPartsAfter(0).recorded()
 
     private suspend fun localMetadata(): LedgerMetadataRow {
         val installed = identity()

@@ -81,10 +81,19 @@ class ReportFlowTest {
                 val trendLabel = "摊销成本和实付净额趋势"
                 compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(trendLabel))
                 val trend = compose.onNodeWithContentDescription(trendLabel)
-                trend.performSemanticsAction(SemanticsActions.SetProgress) { it(0f) }
+                assertEquals((date.monthValue - 1).toFloat(), trend.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
+                val chosenIndex = if (date.monthValue == 2) 2f else 1f
+                trend.performSemanticsAction(SemanticsActions.SetProgress) { it(chosenIndex - 1f) }
                 trend.performSemanticsAction(SemanticsActions.RequestFocus)
                 trend.performKeyInput { pressKey(Key.DirectionRight) }
-                assertEquals(1f, trend.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
+                assertEquals(chosenIndex, trend.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
+                activity.recreate()
+                compose.waitUntil(15_000) {
+                    compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty() ||
+                        compose.onAllNodes(hasContentDescription(trendLabel)).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(trendLabel))
+                assertEquals(chosenIndex, trend.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
                 compose.onNode(hasScrollAction()).performScrollToNode(hasText("自定义"))
                 compose.onNodeWithText("自定义").performClick()
                 compose.onNodeWithText("结束日期（含当天）").assertIsDisplayed()

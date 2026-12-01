@@ -3,33 +3,36 @@ package icu.gxb.subtrace.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material3.Card
+import androidx.compose.material3.Surface
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.Key
@@ -51,6 +55,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -62,6 +68,7 @@ import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Report
 import icu.gxb.subtrace.domain.ReportBucket
 import icu.gxb.subtrace.domain.Reports
+import icu.gxb.subtrace.platform.SubscriptionAvatar
 import java.io.IOException
 import java.math.BigDecimal
 import java.math.MathContext
@@ -90,6 +97,7 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions, today: Lon
     var customStart by rememberSaveable { mutableLongStateOf(LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()) }
     var customEnd by rememberSaveable { mutableLongStateOf(today) }
     val range = reportRange(period, selectedAnchor ?: today, customStart, customEnd)
+    var trendDay by rememberSaveable(range.start, range.endExclusive) { mutableStateOf<Long?>(null) }
     val customError = when {
         period != ReportPeriod.CUSTOM -> null
         customStart > customEnd -> "结束日期必须在开始日期当天或之后"
@@ -100,9 +108,9 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions, today: Lon
         value = null
         if (customError == null) {
             value = withContext(Dispatchers.Default) {
-                val report = Reports.calculate(state, range.start, range.endExclusive, today)
+                val report = Reports.calculate(state, range.start, range.endExclusive)
                 val previous = previousRange(period, range)
-                val previousTotal = Reports.calculate(state, previous.start, previous.endExclusive, today).totalAmortized
+                val previousTotal = Reports.calculate(state, previous.start, previous.endExclusive).totalAmortized
                 val difference = if (previousTotal.signum() > 0) {
                     (report.totalAmortized - previousTotal).divide(previousTotal, MathContext.DECIMAL128)
                 } else {
@@ -126,7 +134,7 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions, today: Lon
             actions.run {
                 val content = withContext(Dispatchers.Default) {
                     val report = page?.report?.takeIf { it.startDay == start && it.endExclusive == stop }
-                        ?: Reports.calculate(state, start, stop, today)
+                        ?: Reports.calculate(state, start, stop)
                     when (kind) {
                         ReportExport.ITEMS -> Reports.itemsCsv(report)
                         ReportExport.PAYMENTS -> Reports.paymentsCsv(report)
@@ -148,33 +156,24 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions, today: Lon
         createFile.launch("SubTrace-${kind.title}-${dateText(range.start)}_${dateText(range.endExclusive - 1)}.csv")
     }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val wide = maxWidth >= 840.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
         LazyColumn(
-            modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+            modifier = Modifier.widthIn(max = if (wide) 1080.dp else 720.dp).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = if (wide) 28.dp else 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    ReportPeriod.entries.forEachIndexed { index, choice ->
-                        SegmentedButton(
-                            selected = period == choice,
-                            onClick = {
-                                if (period != choice) {
-                                    when (choice) {
-                                        ReportPeriod.MONTH -> selectedAnchor = null
-                                        ReportPeriod.YEAR -> if (period == ReportPeriod.CUSTOM) selectedAnchor = range.start
-                                        ReportPeriod.CUSTOM -> {
-                                            customStart = minOf(range.start, today)
-                                            customEnd = minOf(range.endExclusive - 1, today)
-                                        }
-                                    }
-                                    period = choice
-                                }
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index, ReportPeriod.entries.size),
-                        ) { Text(choice.label) }
+                ConnectedChoices(ReportPeriod.entries, period, ReportPeriod::label) { choice ->
+                    when (choice) {
+                        ReportPeriod.MONTH -> selectedAnchor = null
+                        ReportPeriod.YEAR -> if (period == ReportPeriod.CUSTOM) selectedAnchor = range.start
+                        ReportPeriod.CUSTOM -> {
+                            customStart = minOf(range.start, today)
+                            customEnd = minOf(range.endExclusive - 1, today)
+                        }
                     }
+                    period = choice
                 }
             }
             item {
@@ -201,25 +200,17 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions, today: Lon
             }
             if (page != null && customError == null) {
                 val report = page.report
-                item {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DetailLine("摊销成本", currency(report.totalAmortized))
-                            DetailLine("实付净额", currency(report.totalPaid))
-                            if (report.unallocated.signum() > 0) DetailLine("其中待分摊", currency(report.unallocated))
-                            DetailLine("日均摊销", currency(report.dailyAverage))
-                            page.difference?.let { difference ->
-                                val sign = if (difference.signum() > 0) "+" else ""
-                                DetailLine("较上期", "$sign${percent(difference)}")
-                            }
+                val hasTrend = report.trend.any(ReportBucket::hasAmounts)
+                if (wide && hasTrend) {
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            ReportTotals(page, Modifier.weight(0.9f))
+                            ReportChart(report, Modifier.weight(1.1f), today, trendDay) { trendDay = it }
                         }
                     }
-                }
-                if (report.trend.any { it.amortized.signum() != 0 || it.paid.signum() != 0 }) item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Section("支出趋势")
-                        ReportTrend(report.trend, report.baseCurrency)
-                    }
+                } else {
+                    item { ReportTotals(page, Modifier.fillMaxWidth()) }
+                    if (hasTrend) item { ReportChart(report, Modifier.fillMaxWidth(), today, trendDay) { trendDay = it } }
                 }
                 if (report.categories.isNotEmpty()) {
                     item { Section("分类占比") }
@@ -239,12 +230,14 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions, today: Lon
                     if (report.items.isEmpty()) ReportEmpty("本区间没有摊销记录")
                 }
                 items(report.items, key = { "item:${it.id}" }) { item ->
-                    Column(modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "查看订阅详情") {
+                    Row(modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "查看订阅详情") {
                         openSubscription(item.id)
-                    }.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        DetailLine(item.name, currency(item.cost))
-                        DetailLine(item.category, "日均 ${currency(item.daily)} · ${percent(item.share)}")
-                        HorizontalDivider()
+                    }.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        state.subscriptions[item.id]?.let { SubscriptionAvatar(it) }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            DetailLine(item.name, currency(item.cost))
+                            DetailLine(item.category, "日均 ${currency(item.daily)} · ${percent(item.share)}")
+                        }
                     }
                 }
                 item {
@@ -267,6 +260,34 @@ internal fun ReportScreen(state: LedgerState, actions: LedgerActions, today: Lon
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReportTotals(page: ReportPage, modifier: Modifier) {
+    val report = page.report
+    fun currency(amount: BigDecimal) = displayAmount(amount, report.baseCurrency)
+    Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AmountFigure("摊销成本", currency(report.totalAmortized))
+            page.difference?.let { difference ->
+                DetailLine("较上期", (if (difference.signum() > 0) "+" else "") + percent(difference))
+            }
+            DetailLine("实付净额", currency(report.totalPaid))
+            if (report.unallocated.signum() > 0) DetailLine("其中待分摊", currency(report.unallocated))
+            DetailLine("日均摊销", currency(report.dailyAverage))
+        }
+    }
+}
+
+@Composable
+private fun ReportChart(report: Report, modifier: Modifier, today: Long, selectedDay: Long?, onSelect: (Long) -> Unit) {
+    Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Section("支出趋势")
+            ReportTrend(report.trend, report.baseCurrency, today, selectedDay, onSelect)
         }
     }
 }
@@ -298,16 +319,25 @@ private fun PeriodArrows(
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         IconButton(onClick = onPrevious, enabled = previousEnabled) { Icon(Icons.AutoMirrored.Filled.ArrowBack, previousLabel) }
-        Text(label, style = MaterialTheme.typography.titleMedium)
+        Text(label, Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
         IconButton(onClick = onNext, enabled = nextEnabled) { Icon(Icons.AutoMirrored.Filled.ArrowForward, nextLabel) }
     }
 }
 
+internal fun trendIndex(trend: List<ReportBucket>, today: Long, selectedDay: Long?): Int {
+    val range = trend.first().startDay until trend.last().endExclusive
+    val day = selectedDay?.takeIf { it in range } ?: today
+    if (day in range) return trend.indexOfFirst { day < it.endExclusive }
+    if (day < range.first) return trend.indexOfFirst(ReportBucket::hasAmounts).coerceAtLeast(0)
+    return trend.indexOfLast(ReportBucket::hasAmounts).takeIf { it >= 0 } ?: trend.lastIndex
+}
+
 @Composable
-internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String) {
+internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String, today: Long, selectedDay: Long?, onSelect: (Long) -> Unit) {
     if (trend.isEmpty()) return
     fun currency(amount: BigDecimal) = displayAmount(amount, currencyCode)
-    var selected by remember(trend) { mutableStateOf(trend.indexOfLast { it.amortized.signum() != 0 || it.paid.signum() != 0 }.coerceAtLeast(0)) }
+    val selected = trendIndex(trend, today, selectedDay)
+    fun select(index: Int) = onSelect(trend[index].startDay)
     val costs = MaterialTheme.colorScheme.primary
     val paid = MaterialTheme.colorScheme.tertiary
     val grid = MaterialTheme.colorScheme.outlineVariant
@@ -328,7 +358,7 @@ internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String) {
                 if (trend.size > 1) {
                     progressBarRangeInfo = ProgressBarRangeInfo(selected.toFloat(), 0f..trend.lastIndex.toFloat(), trend.size - 2)
                     setProgress { target ->
-                        selected = target.roundToInt().coerceIn(trend.indices)
+                        select(target.roundToInt().coerceIn(trend.indices))
                         true
                     }
                 }
@@ -339,41 +369,54 @@ internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String) {
                     Key.DirectionRight -> 1
                     else -> return@onKeyEvent false
                 }
-                selected = (selected + step).coerceIn(trend.indices)
+                select((selected + step).coerceIn(trend.indices))
                 true
             }.focusable()
             .pointerInput(trend) {
                 detectTapGestures { tap ->
-                    selected = (tap.x / size.width * trend.size).toInt().coerceIn(trend.indices)
+                    select((tap.x / size.width * trend.size).toInt().coerceIn(trend.indices))
                 }
             },
     ) {
         val step = size.width / trend.size
         val gap = minOf(step * 0.12f, 3.dp.toPx())
         val barWidth = minOf((step - gap * 2) / 2, 16.dp.toPx())
-        val zero = chart.zero * size.height
-        drawRect(selectedBackground, Offset(selected * step, 0f), Size(step, size.height))
+        val inset = 4.dp.toPx()
+        val plotHeight = size.height - inset * 2
+        val zero = inset + chart.zero * plotHeight
+        drawRoundRect(selectedBackground, Offset(selected * step, 0f), Size(step, size.height), CornerRadius(minOf(step / 2, 8.dp.toPx())))
         drawLine(grid, Offset(0f, zero), Offset(size.width, zero), 1.dp.toPx())
         chart.values.forEachIndexed { index, (amortized, actual) ->
             val center = index * step + step / 2
-            val amortizedY = amortized * size.height
-            val paidY = actual * size.height
-            drawRect(costs, Offset(center - barWidth, minOf(zero, amortizedY)), Size(barWidth, kotlin.math.abs(zero - amortizedY)))
-            drawRect(paid, Offset(center, minOf(zero, paidY)), Size(barWidth, kotlin.math.abs(zero - paidY)))
+            val amortizedY = inset + amortized * plotHeight
+            val paidY = inset + actual * plotHeight
+            drawRoundRect(costs, Offset(center - barWidth, minOf(zero, amortizedY)), Size(barWidth, kotlin.math.abs(zero - amortizedY)),
+                CornerRadius(barWidth * 0.25f))
+            if (paidY != zero) {
+                val x = center + barWidth / 2
+                drawLine(paid, Offset(x, zero), Offset(x, paidY), minOf(barWidth / 2, 2.dp.toPx()))
+                drawCircle(paid, minOf(barWidth / 2, 4.dp.toPx()), Offset(x, paidY))
+            }
         }
     }
     PeriodArrows(
         label = bucket.label,
         previousLabel = "上一个趋势时段",
         nextLabel = "下一个趋势时段",
-        onPrevious = { selected-- },
-        onNext = { selected++ },
+        onPrevious = { select(selected - 1) },
+        onNext = { select(selected + 1) },
         previousEnabled = selected > 0,
         nextEnabled = selected < trend.lastIndex,
     )
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("摊销 ${currency(bucket.amortized)}", color = costs, style = MaterialTheme.typography.bodyMedium)
-        Text("实付 ${currency(bucket.paid)}", color = paid, style = MaterialTheme.typography.bodyMedium)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(width = 8.dp, height = 14.dp).background(costs, RoundedCornerShape(2.dp)))
+            Text("摊销 ${currency(bucket.amortized)}", style = MaterialTheme.typography.bodyMedium)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(10.dp).background(paid, CircleShape))
+            Text("实付 ${currency(bucket.paid)}", style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }
 

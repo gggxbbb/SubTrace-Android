@@ -10,6 +10,28 @@ import java.time.LocalDate
 
 class ReportsTest {
     @Test
+    fun reportUsesRegisteredServiceAndKeepsEmptyDaysZero() {
+        val start = day("2025-04-01")
+        val subscription = Subscription("music", "音乐会员", startDay = start, standardPrice = cny("36"))
+        val dateOnly = Subscription("pass", "通行证", startDay = start, mode = TrackingMode.DATE_ONLY, expiryDay = start + 30)
+        val unknown = Payment("pending", subscription.id, start + 6, start + 6, start + 8)
+        val recorded = Payment("recorded", subscription.id, start + 12, start + 10, start + 15, cny("30"), refund = cny("5"))
+        val state = LedgerState(listOf(subscription, dateOnly).associateBy(Subscription::id),
+            listOf(unknown, recorded).associateBy(Payment::id))
+
+        val report = Reports.calculate(state, start, start + 40)
+        assertAmount("25", report.totalPaid)
+        assertAmount("25", report.totalAmortized)
+        assertEquals(subscription.id, report.items.single().id)
+        for (entry in report.days) {
+            assertAmount(if (entry.day in recorded.startDay until recorded.endDay) "5" else "0", entry.amortized)
+        }
+        val later = Reports.calculate(state, start + 40, start + 100)
+        assertAmount("0", later.totalAmortized)
+        assertAmount("0", later.totalPaid)
+    }
+
+    @Test
     fun chartsAndDetailsReconcileByServiceDateAndPaymentsUsePaidDate() {
         val day = day("2025-03-01")
         val subscription = Subscription("sub", "健身订阅", "运动", day - 4, TrackingMode.MANUAL)
@@ -22,7 +44,7 @@ class ReportsTest {
             payments = listOf(prior, current, hidden).associateBy(Payment::id),
         )
 
-        val report = Reports.calculate(state, day, day + 7, day + 7)
+        val report = Reports.calculate(state, day, day + 7)
 
         assertAmount("125", report.totalAmortized)
         assertAmount("40", report.totalPaid)
@@ -42,7 +64,7 @@ class ReportsTest {
         val payment = Payment("pay", sub.id, day, day, day + 3, cny("10"))
         val state = LedgerState(mapOf(sub.id to sub), mapOf(payment.id to payment))
 
-        val report = Reports.calculate(state, day, day + 3, day + 5)
+        val report = Reports.calculate(state, day, day + 3)
 
         assertAmount("10", report.totalAmortized)
         assertAmount("10", report.trend.sumOf(ReportBucket::amortized))
@@ -52,11 +74,17 @@ class ReportsTest {
     fun trendUsesDayWeekOrMonthAtTheReportBoundaries() {
         val start = day("2025-01-01")
         val empty = LedgerState()
-        assertEquals(62, Reports.calculate(empty, start, start + 62, start + 212).trend.size)
-        assertEquals(9, Reports.calculate(empty, start, start + 63, start + 212).trend.size)
-        assertEquals("2025-01-08", Reports.calculate(empty, start, start + 63, start + 212).trend[1].label)
-        assertEquals(30, Reports.calculate(empty, start, start + 210, start + 212).trend.size)
-        assertEquals("2025-02", Reports.calculate(empty, start, start + 211, start + 212).trend[1].label)
+        assertEquals(62, Reports.calculate(empty, start, start + 62).trend.size)
+        assertEquals(9, Reports.calculate(empty, start, start + 63).trend.size)
+        val week = Reports.calculate(empty, start, start + 63).trend[1]
+        assertEquals("2025-01-08", week.label)
+        assertEquals(start + 7, week.startDay)
+        assertEquals(start + 14, week.endExclusive)
+        assertEquals(30, Reports.calculate(empty, start, start + 210).trend.size)
+        val monthly = Reports.calculate(empty, start, start + 211).trend
+        assertEquals("2025-02", monthly[1].label)
+        assertEquals(day("2025-03-01"), monthly[1].endExclusive)
+        assertEquals(start + 211, monthly.last().endExclusive)
     }
 
     @Test
@@ -67,7 +95,7 @@ class ReportsTest {
         val known = Payment("known", sub.id, day, day, day + 6, cny("1234.5"))
         val unknown = Payment("unknown", sub.id, day + 1, day + 6, day + 8, null)
         val state = LedgerState(mapOf(sub.id to sub), listOf(known, unknown).associateBy(Payment::id))
-        val report = Reports.calculate(state, day, day + 8, day + 8)
+        val report = Reports.calculate(state, day, day + 8)
 
         val items = Reports.itemsCsv(report)
         val payments = Reports.paymentsCsv(report)
@@ -84,7 +112,7 @@ class ReportsTest {
 
         val kwd = state.switchBase("KWD", "20")
         val yen = known.copy(amount = kwd.money("123", "JPY", "1.234"))
-        val foreign = Reports.calculate(kwd.copy(payments = mapOf(yen.id to yen)), day, day + 8, day + 8)
+        val foreign = Reports.calculate(kwd.copy(payments = mapOf(yen.id to yen)), day, day + 8)
         val row = CSVFormat.RFC4180.parse(StringReader(Reports.paymentsCsv(foreign).drop(1))).use { it.records[1] }
         assertEquals(listOf("123", "JPY", "1.234"), row.toList().takeLast(3))
         val cost = CSVFormat.RFC4180.parse(StringReader(Reports.itemsCsv(foreign).drop(1))).use { it.records[1] }
@@ -107,7 +135,7 @@ class ReportsTest {
         val music = initial.payments.values.single { it.subscriptionId == sub.id }
         val state = initial.copy(payments = initial.payments + (music.id to music.copy(refund = cny("7"))))
 
-        val purchase = Reports.calculate(state, day, day + 7, day + 30)
+        val purchase = Reports.calculate(state, day, day + 7)
         assertAmount("63", purchase.totalPaid)
         assertAmount("14", purchase.totalAmortized)
         assertAmount("49", purchase.unallocated)
@@ -116,19 +144,19 @@ class ReportsTest {
         assertEquals(2, CSVFormat.RFC4180.parse(StringReader(Reports.paymentsCsv(purchase).drop(1))).use { it.records.size })
         val detached = Billing.removeBundle(state, bundle.id)
         Billing.validate(detached)
-        assertEquals(purchase, Reports.calculate(detached, day, day + 7, day + 30))
+        assertEquals(purchase, Reports.calculate(detached, day, day + 7))
 
         val complete = Billing.saveBundle(state, bundle, listOf(parts.first(), parts.last().copy(weight = cny("25"))))
-        val serviceOnly = Reports.calculate(complete, day + 7, day + 14, day + 30)
+        val serviceOnly = Reports.calculate(complete, day + 7, day + 14)
         assertAmount("0", serviceOnly.totalPaid)
         assertAmount("49", serviceOnly.totalAmortized)
-        val after = Reports.calculate(complete, day, day + 14, day + 30)
+        val after = Reports.calculate(complete, day, day + 14)
         assertAmount("63", after.totalPaid)
         assertAmount("63", after.totalAmortized)
         assertAmount("0", after.unallocated)
-        assertEquals(after, Reports.calculate(Billing.removeBundle(complete, bundle.id), day, day + 14, day + 30))
+        assertEquals(after, Reports.calculate(Billing.removeBundle(complete, bundle.id), day, day + 14))
 
-        val dollars = Reports.calculate(state.switchBase("USD", "7"), day, day + 7, day + 30)
+        val dollars = Reports.calculate(state.switchBase("USD", "7"), day, day + 7)
         assertEquals("USD", dollars.baseCurrency)
         assertAmount("9", dollars.totalPaid)
         assertAmount("7", dollars.unallocated)

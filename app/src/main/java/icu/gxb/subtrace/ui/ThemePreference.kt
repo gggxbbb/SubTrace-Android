@@ -33,7 +33,11 @@ internal fun themeChoice(): ThemeChoice {
 @Composable
 internal fun ThemeSetting() {
     val prefs = LocalContext.current.appearance()
-    SelectField("外观", themeChoice(), ThemeChoice.entries, ThemeChoice::title) {
+    val selected = themeChoice()
+    val choose: (ThemeChoice) -> Unit = {
         prefs.edit().putString(THEME, it.name).apply()
+    }
+    SettingsGroup("外观") {
+        ConnectedChoices(ThemeChoice.entries, selected, ThemeChoice::title, choose)
     }
 }

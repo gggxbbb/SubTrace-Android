@@ -30,14 +30,15 @@ class BusinessDayUiTest {
     @Test
     fun directoryAndSummaryUpdateWhileTheSamePageIsOpen() {
         val day = mutableLongStateOf(december31)
-        val sub = Subscription("video", "视频会员", startDay = december31, autoRenew = false)
+        val sub = Subscription("video", "视频会员", startDay = december31)
         val payment = Payment("paid", sub.id, december31, december31, december31 + 1, Money("10", "CNY"))
         val state = LedgerState(subscriptions = mapOf(sub.id to sub), payments = mapOf(payment.id to payment))
         compose.setContent { SubscriptionList(state, day.longValue) {} }
-        awaitText("视频会员明天到期，需手动续费")
+        awaitText("视频会员明天到期，续费后请登记")
         compose.runOnIdle { day.longValue = december31 + 1 }
-        awaitText("视频会员今天到期，需手动续费")
+        awaitText("视频会员今天已到期，续费后请登记")
         compose.runOnIdle { day.longValue = december31 + 2 }
+        awaitText("视频会员已于 2027-01-01 到期，续费后请登记")
         awaitText("14 天内到期 0")
     }
 

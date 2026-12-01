@@ -19,6 +19,9 @@ import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Reports
+import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.TrackingMode
+import icu.gxb.subtrace.platform.BeijingCalendar
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -28,6 +31,35 @@ import java.util.UUID
 
 class BundleFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun searchesExistingMembersByCategoryAndRetainsSelectionOnRecreation() {
+        val id = UUID.randomUUID().toString()
+        val category = "影音验收 ${id.take(8)}"
+        val name = "音乐会员 ${id.take(8)}"
+        val subscription = Subscription(id, name, category, BeijingCalendar.today(), TrackingMode.MANUAL)
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(target).use { store ->
+            runBlocking {
+                store.update("添加音乐会员") { it.copy(subscriptions = it.subscriptions + (id to subscription)) }
+            }
+            try {
+                click("联合会员")
+                find(hasContentDescription("新建联合会员")).performClick()
+                click("关联已有订阅")
+                enter("搜索名称或分类", "无此订阅 $id")
+                find(hasText("没有匹配的订阅")).assertIsDisplayed()
+                enter("搜索名称或分类", category)
+                click(name)
+                compose.activityRule.scenario.recreate()
+                find(hasText(name) and hasClickAction()).assertIsDisplayed()
+            } finally {
+                runBlocking {
+                    store.update("移除音乐会员验收记录") { it.copy(subscriptions = it.subscriptions - id) }
+                }
+            }
+        }
+    }
 
     @Test
     fun createsUnallocatedBundleAndPreviewsAllocationBeforeSaving() {
@@ -75,7 +107,7 @@ class BundleFlowTest {
             assertEquals(0, ledger.fx.display(Billing.unallocated(bundle, members)).compareTo(pending.toBigDecimal()))
             val cost = member.amount?.base?.toBigDecimal() ?: 0.toBigDecimal()
             assertEquals(0, ledger.fx.display(cost).compareTo(assigned.toBigDecimal()))
-            val report = Reports.calculate(ledger, bundle.paidDay, bundle.paidDay + 1, bundle.paidDay)
+            val report = Reports.calculate(ledger, bundle.paidDay, bundle.paidDay + 1)
             val cash = report.payments.filter { it.name == name || it.name == ledger.subscriptions.getValue(member.subscriptionId).name }
             assertEquals(name, cash.single().name)
             assertEquals(0, cash.single().amountBase.compareTo(100.toBigDecimal()))

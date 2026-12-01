@@ -116,12 +116,20 @@ class ImportPreview internal constructor(
 
 class StalePreviewException : IllegalStateException("账本已更新，请重新预览")
 
-internal const val BACKUP_FORMAT = 1
-internal const val REVISION_FORMAT = 1
+internal const val BACKUP_FORMAT = 2
+internal const val REVISION_FORMAT = 2
 
 private const val FX_ID = "ledger-currency"
 
 internal val ledgerJson = Json { encodeDefaults = true }
+
+internal fun subscriptionRecord(payload: String): Subscription =
+    subscriptionRecord(ledgerJson.parseToJsonElement(payload).jsonObject)
+
+private fun subscriptionRecord(payload: JsonObject): Subscription {
+    val fields = payload - setOf("anchorDay", "autoRenew", "inactiveSinceDay")
+    return ledgerJson.decodeFromJsonElement<Subscription>(JsonObject(fields))
+}
 
 @Serializable
 internal data class BackupArchive(
@@ -154,7 +162,14 @@ internal data class RecordedChange(
     val after: JsonObject?,
 )
 
-internal fun LedgerRevisionRow.recorded(): RecordedRevision = ledgerJson.decodeFromString(payload)
+internal fun List<RevisionPart>.recorded(): List<RecordedRevision> = groupBy(RevisionPart::position).values.map { parts ->
+    val bytes = if (parts.size == 1) parts.first().bytes else {
+        val collected = java.io.ByteArrayOutputStream(parts.sumOf { it.bytes.size })
+        for (part in parts) collected.write(part.bytes)
+        collected.toByteArray()
+    }
+    ledgerJson.decodeFromString(bytes.toString(Charsets.UTF_8))
+}
 
 internal fun validUuid(value: String): Boolean =
     value.length == 36 && runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
@@ -196,7 +211,7 @@ internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
         require(id.isNotBlank()) { "记录缺少标识" }
         when (record.kind) {
             RecordKind.SUBSCRIPTION -> {
-                val value = ledgerJson.decodeFromJsonElement<Subscription>(payload)
+                val value = subscriptionRecord(payload)
                 require(value.id == id) { "订阅标识与历史记录不一致" }
                 subscriptions[id] = value
             }
@@ -272,7 +287,7 @@ internal fun List<RecordedRevision>.recordsAt(revisionId: String): Map<RecordRef
 }
 
 internal fun validateBackup(archive: BackupArchive): LedgerBackup {
-    require(archive.format == BACKUP_FORMAT) { "备份格式版本不受支持" }
+    require(archive.format in 1..BACKUP_FORMAT) { "备份格式版本不受支持" }
     require(validUuid(archive.datasetId) && archive.exportedAt >= 0) { "备份标识或导出时间无效" }
     require(archive.headId == archive.revisions.lastOrNull()?.id) { "备份标记的最新版本与历史记录不一致" }
     return LedgerBackup(archive, archive.revisions.replay(validate = true).records)
@@ -306,7 +321,7 @@ private fun validateRevision(
     sequences: Map<String, Long>,
     previous: String?,
 ) {
-    require(revision.version == REVISION_FORMAT) { "备份含有不受支持的历史版本格式" }
+    require(revision.version in 1..REVISION_FORMAT) { "备份含有不受支持的历史版本格式" }
     require(validUuid(revision.id) && revision.id !in revisions && validUuid(revision.actorId)) {
         "历史版本标识无效或重复"
     }

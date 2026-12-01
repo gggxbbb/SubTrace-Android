@@ -1,31 +1,45 @@
 package icu.gxb.subtrace.ui
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.annotation.DrawableRes
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumFlexibleTopAppBar
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.WideNavigationRail
+import androidx.compose.material3.WideNavigationRailDefaults
+import androidx.compose.material3.WideNavigationRailItem
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
+import androidx.compose.material3.adaptive.navigation3.ListDetailSceneStrategy
+import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneStrategy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -33,9 +47,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -46,7 +69,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
-import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.NavEntry
+import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
@@ -111,15 +135,15 @@ internal class LedgerActions(
     }
 }
 
-private data class Destination(val page: Page, val icon: ImageVector)
+private data class Destination(val page: Page, @param:DrawableRes val outline: Int, @param:DrawableRes val filled: Int)
 
 private val destinations = listOf(
-    Destination(Page.SUBSCRIPTIONS, Icons.AutoMirrored.Filled.List),
-    Destination(Page.BUNDLES, Icons.Default.ShoppingCart),
-    Destination(Page.REPORTS, Icons.Default.DateRange),
+    Destination(Page.SUBSCRIPTIONS, R.drawable.ic_subscriptions, R.drawable.ic_subscriptions_selected),
+    Destination(Page.BUNDLES, R.drawable.ic_layers, R.drawable.ic_layers_selected),
+    Destination(Page.REPORTS, R.drawable.ic_assessment, R.drawable.ic_assessment_selected),
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 internal fun SubTraceApp(
     store: LedgerStore,
@@ -130,9 +154,17 @@ internal fun SubTraceApp(
     val context = LocalContext.current.applicationContext
     val state by ledgerState.collectAsStateWithLifecycle()
     val today = rememberBusinessDay()
-    val stack = rememberNavBackStack(Screen(Page.SUBSCRIPTIONS))
+    val subscriptions = rememberNavBackStack(Screen(Page.SUBSCRIPTIONS))
+    val bundles = rememberNavBackStack(Screen(Page.BUNDLES))
+    val reports = rememberNavBackStack(Screen(Page.REPORTS))
+    var home by rememberSaveable { mutableStateOf(Page.SUBSCRIPTIONS) }
+    val stack = when (home) {
+        Page.BUNDLES -> bundles
+        Page.REPORTS -> reports
+        else -> subscriptions
+    }
+    val tabStates = rememberSaveableStateHolder()
     val screen = stack.last() as Screen
-    val home = (stack.first() as Screen).page
     LaunchedEffect(state?.fx, state?.rates) { state?.let { ExchangeUpdates.schedule(context, it) } }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -148,112 +180,149 @@ internal fun SubTraceApp(
     }
     LaunchedEffect(requestedSubscription) {
         if (requestedSubscription != null) {
-            navigate(Screen(Page.SUBSCRIPTION, requestedSubscription))
+            home = Page.SUBSCRIPTIONS
+            val destination = Screen(Page.SUBSCRIPTION, requestedSubscription)
+            if (subscriptions.last() != destination) {
+                while (subscriptions.size > 1) subscriptions.removeAt(subscriptions.lastIndex)
+                subscriptions.add(destination)
+            }
             requestHandled()
         }
     }
     val tab = { page: Page ->
-        stack.clear()
-        stack.add(Screen(page))
+        if (page == home) {
+            while (stack.size > 1) stack.removeAt(stack.lastIndex)
+        } else home = page
     }
     val size = LocalWindowInfo.current.containerSize
     val window = with(LocalDensity.current) { androidx.compose.ui.unit.DpSize(size.width.toDp(), size.height.toDp()) }
-    val wide = window.width >= 600.dp && window.height >= 480.dp
-    val dual = window.width >= 840.dp && home == Page.SUBSCRIPTIONS &&
-        screen.page in setOf(Page.SUBSCRIPTIONS, Page.SUBSCRIPTION)
-    val openSubscription: (String) -> Unit = { id ->
-        if (dual && screen.page == Page.SUBSCRIPTION) {
-            stack[stack.lastIndex] = Screen(Page.SUBSCRIPTION, id)
-        } else navigate(Screen(Page.SUBSCRIPTION, id))
+    val wide = window.width >= 600.dp
+    val adaptiveInfo = currentWindowAdaptiveInfoV2()
+    val directive = remember(adaptiveInfo) { calculatePaneScaffoldDirective(adaptiveInfo) }
+    val scene = rememberListDetailSceneStrategy<NavKey>(directive = directive)
+    val dual = directive.maxHorizontalPartitions > 1 && when (home) {
+        Page.SUBSCRIPTIONS -> screen.page == Page.SUBSCRIPTION
+        Page.BUNDLES -> screen.page == Page.BUNDLE
+        else -> false
+    }
+    val selectDetail: (Page, String) -> Unit = { page, id ->
+        val detail = Screen(page, id)
+        if (dual && screen.page == page) stack[stack.lastIndex] = detail else navigate(detail)
+    }
+    val selectedId by rememberUpdatedState(screen.id.takeIf { dual })
+    val openDetail by rememberUpdatedState(selectDetail)
+    val businessDay by rememberUpdatedState(today)
+    val overview = stack.size == 1 || dual
+    val create = when {
+        overview && home == Page.SUBSCRIPTIONS -> Screen(Page.EDIT_SUBSCRIPTION) to "新建订阅"
+        overview && home == Page.BUNDLES -> Screen(Page.EDIT_BUNDLE) to "新建联合会员"
+        else -> null
+    }
+    val scroll = key(home, screen.page) { TopAppBarDefaults.exitUntilCollapsedScrollBehavior() }
+    val largeTitle = !wide && overview && window.height >= 520.dp
+    val title: @Composable () -> Unit = {
+        Text(if (dual) home.title else screenTitle(screen), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    val settings: @Composable () -> Unit = {
+        if (overview) ActionHint("设置") {
+            IconButton(onClick = { navigate(Screen(Page.SETTINGS)) }) { Icon(Icons.Default.Settings, "设置") }
+        }
     }
     Row(Modifier.fillMaxSize()) {
         if (wide) {
-            NavigationRail {
+            WideNavigationRail(colors = WideNavigationRailDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), header = {
+                Box(Modifier.size(width = 96.dp, height = 56.dp), contentAlignment = Alignment.Center) {
+                    if (create != null) ActionHint(create.second) {
+                        FloatingActionButton(onClick = { navigate(create.first) },
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer) { Icon(Icons.Default.Add, create.second) }
+                    }
+                }
+            }) {
                 destinations.forEach { destination ->
-                    NavigationRailItem(
+                    WideNavigationRailItem(
+                        railExpanded = false,
                         selected = home == destination.page,
                         onClick = { tab(destination.page) },
-                        icon = { Icon(destination.icon, null) },
+                        icon = { DestinationIcon(destination, home) },
                         label = { Text(destination.page.title) },
                     )
                 }
             }
         }
         Scaffold(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).then(if (largeTitle) Modifier.nestedScroll(scroll.nestedScrollConnection) else Modifier),
             topBar = {
-                TopAppBar(
-                    title = { Text(screenTitle(screen, state)) },
+                if (largeTitle) MediumFlexibleTopAppBar(title = title, actions = { settings() }, scrollBehavior = scroll)
+                else TopAppBar(
+                    title = title,
                     navigationIcon = {
-                        if (stack.size > 1) IconButton(onClick = back) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                        if (stack.size > 1) ActionHint("返回") {
+                            IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
                         }
                     },
-                    actions = {
-                        if (stack.size == 1) IconButton(onClick = { navigate(Screen(Page.SETTINGS)) }) {
-                            Icon(Icons.Default.Settings, "设置")
-                        }
-                    },
+                    actions = { settings() },
                 )
             },
             bottomBar = {
-                if (!wide && stack.size == 1) NavigationBar {
+                if (!wide && stack.size == 1) ShortNavigationBar {
                     destinations.forEach { destination ->
-                        NavigationBarItem(
+                        ShortNavigationBarItem(
                             selected = home == destination.page,
                             onClick = { tab(destination.page) },
-                            icon = { Icon(destination.icon, null) },
+                            icon = { DestinationIcon(destination, home) },
                             label = { Text(destination.page.title) },
                         )
                     }
                 }
             },
             floatingActionButton = {
-                val create = when (screen.page) {
-                    Page.SUBSCRIPTIONS -> Screen(Page.EDIT_SUBSCRIPTION) to "新建订阅"
-                    Page.BUNDLES -> Screen(Page.EDIT_BUNDLE) to "新建联合会员"
-                    else -> null
-                }
-                if (create != null) ExtendedFloatingActionButton(
+                if (!wide && create != null) ExtendedFloatingActionButton(
                     modifier = Modifier.semantics { contentDescription = create.second },
                     onClick = { navigate(create.first) },
+                    expanded = LocalDensity.current.fontScale < 1.4f && scroll.state.collapsedFraction < 0.65f,
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     icon = { Icon(Icons.Default.Add, null) },
                     text = { Text(create.second) },
                 )
             },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { padding ->
-            val currentLedger = state
-            if (currentLedger == null) {
+            if (state == null) {
                 Box(Modifier.fillMaxSize().padding(padding)) { LoadingLedger() }
                 return@Scaffold
             }
-            Row(Modifier.fillMaxSize().padding(padding)) {
-                if (dual) {
-                    Box(Modifier.fillMaxHeight().weight(0.45f)) {
-                        CompositionLocalProvider(LocalLedger provides currentLedger) { SubscriptionList(currentLedger, today, openSubscription) }
-                    }
-                    VerticalDivider()
-                }
+            tabStates.SaveableStateProvider(home.name) {
                 NavDisplay(
-                    modifier = Modifier.weight(if (dual) 0.55f else 1f),
+                    modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),
                     backStack = stack,
                     onBack = back,
-                    entryProvider = entryProvider {
-                        entry<Screen> { route ->
-                            val ledger = currentLedger
+                    sceneStrategies = listOf(scene),
+                    entryProvider = { navKey ->
+                        val route = navKey as Screen
+                        val metadata = when {
+                            route.page == Page.SUBSCRIPTIONS -> ListDetailSceneStrategy.listPane(home.name) {
+                                EmptyPage("选择订阅以查看详情", ImageVector.vectorResource(R.drawable.ic_subscriptions))
+                            }
+                            route.page == Page.BUNDLES -> ListDetailSceneStrategy.listPane(home.name) {
+                                EmptyPage("选择联合会员以查看详情", ImageVector.vectorResource(R.drawable.ic_layers))
+                            }
+                            route.page == Page.SUBSCRIPTION && home == Page.SUBSCRIPTIONS ||
+                                route.page == Page.BUNDLE && home == Page.BUNDLES -> ListDetailSceneStrategy.detailPane(home.name)
+                            else -> emptyMap()
+                        }
+                        NavEntry(navKey, metadata = metadata) {
+                            val ledger = state ?: return@NavEntry
                             CompositionLocalProvider(LocalLedger provides ledger) {
                                 when (route.page) {
-                                    Page.SUBSCRIPTIONS -> if (dual) EmptyPage("选择订阅以查看详情")
-                                        else SubscriptionList(ledger, today, openSubscription)
-                                    Page.SUBSCRIPTION -> SubscriptionDetail(ledger, route.id, today, actions, navigate, back, showHistory)
+                                    Page.SUBSCRIPTIONS -> SubscriptionList(ledger, businessDay, selectedId) { openDetail(Page.SUBSCRIPTION, it) }
+                                    Page.SUBSCRIPTION -> SubscriptionDetail(ledger, route.id, businessDay, actions, navigate, back, showHistory)
                                     Page.EDIT_SUBSCRIPTION -> SubscriptionForm(ledger, route.id, actions, back)
                                     Page.PAYMENT -> PaymentDetail(ledger, route.id, actions, navigate, back, showHistory)
                                     Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back)
-                                    Page.BUNDLES -> BundleList(ledger) { navigate(Screen(Page.BUNDLE, it)) }
+                                    Page.BUNDLES -> BundleList(ledger, selectedId) { openDetail(Page.BUNDLE, it) }
                                     Page.BUNDLE -> BundleDetail(ledger, route.id, actions, navigate, back, showHistory)
                                     Page.EDIT_BUNDLE -> BundleForm(ledger, route.id, actions, back)
-                                    Page.REPORTS -> ReportScreen(ledger, actions, today) { navigate(Screen(Page.SUBSCRIPTION, it)) }
+                                    Page.REPORTS -> ReportScreen(ledger, actions, businessDay) { navigate(Screen(Page.SUBSCRIPTION, it)) }
                                     Page.SETTINGS -> SettingsScreen(ledger, actions) { navigate(Screen(Page.HISTORY)) }
                                     Page.HISTORY -> HistoryScreen(
                                         actions, route.id.takeIf(String::isNotEmpty)?.let { RecordRef(RecordKind.valueOf(route.related), it) },
@@ -268,11 +337,21 @@ internal fun SubTraceApp(
     }
 }
 
-private fun screenTitle(screen: Screen, state: LedgerState?): String = when (screen.page) {
-    Page.SUBSCRIPTION -> state?.subscriptions?.get(screen.id)?.name ?: screen.page.title
-    Page.BUNDLE -> state?.bundles?.get(screen.id)?.name ?: screen.page.title
+private fun screenTitle(screen: Screen): String = when (screen.page) {
     Page.EDIT_SUBSCRIPTION -> if (screen.id.isEmpty()) "新建订阅" else screen.page.title
     Page.EDIT_PAYMENT -> if (screen.id.isEmpty()) "登记付费" else screen.page.title
     Page.EDIT_BUNDLE -> if (screen.id.isEmpty()) "新建联合会员" else screen.page.title
     else -> screen.page.title
+}
+
+@Composable
+private fun DestinationIcon(destination: Destination, home: Page) {
+    Icon(painterResource(if (home == destination.page) destination.filled else destination.outline), null)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActionHint(label: String, content: @Composable () -> Unit) {
+    TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+        tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState(), content = content)
 }

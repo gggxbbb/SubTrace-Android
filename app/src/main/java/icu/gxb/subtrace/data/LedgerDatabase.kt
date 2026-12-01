@@ -33,20 +33,17 @@ internal data class LedgerMetadataRow(
 
 @Dao
 internal interface LedgerDao {
-    @Query("SELECT * FROM ledger_revisions ORDER BY position")
-    fun observeRevisions(): Flow<List<LedgerRevisionRow>>
+    @Query(REVISION_PARTS)
+    fun observeRevisionParts(position: Long): Flow<List<RevisionPart>>
 
-    @Query("SELECT * FROM ledger_revisions ORDER BY position")
-    suspend fun revisions(): List<LedgerRevisionRow>
+    @Query(REVISION_PARTS)
+    suspend fun revisionPartsAfter(position: Long): List<RevisionPart>
 
-    @Query("SELECT * FROM ledger_revisions ORDER BY position DESC LIMIT 1")
-    suspend fun latestRevision(): LedgerRevisionRow?
+    @Query("SELECT id, position FROM ledger_revisions ORDER BY position DESC LIMIT 1")
+    suspend fun latestRevision(): RevisionHead?
 
     @Query("SELECT id FROM ledger_revisions WHERE position = :position")
     suspend fun revisionIdAt(position: Long): String?
-
-    @Query("SELECT * FROM ledger_revisions WHERE position > :position ORDER BY position")
-    suspend fun revisionsAfter(position: Long): List<LedgerRevisionRow>
 
     @Query("SELECT MAX(sequence) FROM ledger_revisions WHERE actorId = :actorId")
     suspend fun maxSequence(actorId: String): Long?
@@ -63,6 +60,21 @@ internal interface LedgerDao {
     @Upsert
     suspend fun putMetadata(metadata: LedgerMetadataRow)
 }
+
+internal data class RevisionHead(val id: String, val position: Long)
+internal data class RevisionPart(val position: Long, val bytes: ByteArray)
+
+// Android 的 CursorWindow 对单行大小有限制。每行传递独立的字节区间，合并后再解码 UTF-8。
+private const val REVISION_PARTS = """
+    WITH RECURSIVE parts(position, offset, size) AS (
+        SELECT position, 0, length(CAST(payload AS BLOB)) FROM ledger_revisions WHERE position > :position
+        UNION ALL
+        SELECT position, offset + 262144, size FROM parts WHERE offset + 262144 < size
+    )
+    SELECT parts.position AS position, substr(CAST(r.payload AS BLOB), parts.offset + 1, 262144) AS bytes
+    FROM parts JOIN ledger_revisions r ON r.position = parts.position
+    ORDER BY parts.position, parts.offset
+"""
 
 @Database(
     entities = [LedgerRevisionRow::class, LedgerMetadataRow::class],

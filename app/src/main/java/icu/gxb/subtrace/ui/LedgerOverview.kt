@@ -1,31 +1,38 @@
 package icu.gxb.subtrace.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Overview
-import icu.gxb.subtrace.domain.ledgerOverview
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import icu.gxb.subtrace.platform.SubscriptionAvatar
+import java.time.LocalDate
 
 internal data class SummaryLine(val text: String, val subscriptionId: String? = null)
 
@@ -34,68 +41,114 @@ internal fun summaryLines(overview: Overview, today: Long): List<SummaryLine> = 
     if (imminent != null) {
         val subscription = imminent.subscription
         val whenDue = when (val days = imminent.day - today) {
-            0L -> "今天"
             1L -> "明天"
-            else -> "${days} 天后"
+            else -> " $days 天后"
         }
-        val action = if (subscription.autoRenew) "预计自动续费" else "到期，需手动续费"
-        add(SummaryLine("${subscription.name}$whenDue$action", subscription.id))
-    } else overview.overdue?.let {
-        add(SummaryLine("${it.subscription.name}已于 ${dateText(it.day)} 到期，可核对续费情况", it.subscription.id))
+        add(SummaryLine("${subscription.name}${whenDue}到期，续费后请登记", subscription.id))
+    }
+    overview.overdue?.let {
+        val whenExpired = if (it.day == today) "今天已到期" else "已于 ${dateText(it.day)} 到期"
+        add(SummaryLine("${it.subscription.name}${whenExpired}，续费后请登记", it.subscription.id))
     }
     if (overview.missingPayments.isNotEmpty()) {
         add(SummaryLine("有 ${overview.missingPayments.size} 笔付款待补金额", overview.missingPayments.first().subscriptionId))
     }
     if (isEmpty()) {
         val change = overview.changeFromLastMonth
-        val comparison = when (change.signum()) {
-            1 -> "，较上月同期多 ${displayAmount(change, overview.currency)}"
-            -1 -> "，较上月同期少 ${displayAmount(change.abs(), overview.currency)}"
-            else -> ""
+        when (change.signum()) {
+            1 -> add(SummaryLine("较上月同期多 ${displayAmount(change, overview.currency)}"))
+            -1 -> add(SummaryLine("较上月同期少 ${displayAmount(change.abs(), overview.currency)}"))
         }
-        add(SummaryLine("本月已付 ${displayAmount(overview.monthPaid, overview.currency)}$comparison"))
         overview.upcoming.firstOrNull()?.let {
             add(SummaryLine("下一项到期的是${it.subscription.name}，到期日为 ${dateText(it.day)}", it.subscription.id))
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun LedgerOverview(state: LedgerState, today: Long, open: (String) -> Unit) {
-    if (state.subscriptions.isEmpty() && state.bundles.isEmpty() && state.bundleReceipts.isEmpty()) return
-    val result by produceState<Overview?>(null, state, today) {
-        value = withContext(Dispatchers.Default) { ledgerOverview(state, today) }
+internal fun AmountFigure(label: String, value: String, large: Boolean = true) {
+    Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        Text(value, style = (if (large) MaterialTheme.typography.displaySmallEmphasized else MaterialTheme.typography.headlineMediumEmphasized)
+            .copy(fontFeatureSettings = "tnum"))
     }
-    val overview = result ?: return
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun LedgerOverview(overview: Overview, today: Long, open: (String) -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    Card(
-        Modifier.fillMaxWidth().padding(bottom = 8.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("账本摘要", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起概览" else "查看概览") }
+    var trendDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    Column(Modifier.fillMaxWidth().animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        ) {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+                val partial = overview.missingPayments.any { today in it.startDay until it.endDay }
+                val dailyLabel = if (partial) "当日日均摊销（已知金额）" else "当日日均摊销"
+                val dailyAmount = displayAmount(overview.todayCost, overview.currency)
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+                    val day = LocalDate.ofEpochDay(today)
+                    if (maxWidth >= 252.dp * scale) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(Modifier.weight(1f)) { AmountFigure(dailyLabel, dailyAmount) }
+                            Surface(Modifier.size(72.dp * scale).clearAndSetSemantics { contentDescription = "今天 ${dateText(today)}" },
+                                shape = MaterialShapes.Cookie9Sided.toShape(), color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary) {
+                                Column(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("${day.monthValue} 月", style = MaterialTheme.typography.labelSmall)
+                                    Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.headlineSmall)
+                                }
+                            }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(dateText(today), style = MaterialTheme.typography.labelMedium)
+                            AmountFigure(dailyLabel, dailyAmount)
+                        }
+                    }
+                }
+                Column(Modifier.padding(top = 8.dp)) {
+                    DetailLine("本月实付", displayAmount(overview.monthPaid, overview.currency))
+                }
+                for (line in summaryLines(overview, today)) {
+                    val target = line.subscriptionId
+                    if (target == null) {
+                        Text(line.text, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClickLabel = "查看订阅") { open(target) },
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(line.text, style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+                }
+                TextButton(onClick = { expanded = !expanded }, modifier = Modifier.align(Alignment.End)) {
+                    Text(if (expanded) "收起概览" else "查看概览", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
             }
-            for (line in summaryLines(overview, today)) {
-                val target = line.subscriptionId
-                if (target == null) Text(line.text) else TextButton(onClick = { open(target) }) { Text(line.text) }
-            }
-            if (expanded) {
-                HorizontalDivider()
-                DetailLine("今日摊销", displayAmount(overview.todayCost, overview.currency))
-                DetailLine("本月实付", displayAmount(overview.monthPaid, overview.currency))
+        }
+        if (expanded) {
+            FormGroup {
                 DetailLine("活跃订阅", overview.activeCount.toString())
                 DetailLine("近 30 天日均摊销", displayAmount(overview.recent.dailyAverage, overview.currency))
                 Section("近 30 天支出趋势")
-                ReportTrend(overview.recent.trend, overview.currency)
+                ReportTrend(overview.recent.trend, overview.currency, today, trendDay) { trendDay = it }
                 Section("未来 30 天到期")
                 if (overview.upcoming.isEmpty()) Text("未来 30 天没有到期订阅")
                 for (renewal in overview.upcoming) {
-                    Row(Modifier.fillMaxWidth().clickable(onClickLabel = "查看订阅") { open(renewal.subscription.id) }
-                        .padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(renewal.subscription.name, Modifier.weight(1f))
-                        Text(dateText(renewal.day))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClickLabel = "查看订阅") { open(renewal.subscription.id) },
+                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SubscriptionAvatar(renewal.subscription)
+                        Column(Modifier.weight(1f)) {
+                            Text(renewal.subscription.name, style = MaterialTheme.typography.titleMedium)
+                            Text(dateText(renewal.day), style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                 }
             }

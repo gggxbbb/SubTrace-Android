@@ -13,7 +13,11 @@ import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.ListItem
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -132,7 +136,7 @@ internal fun publishRenewalNotifications(context: Context, ledger: LedgerState, 
     val payments = ledger.payments.values.groupBy { it.subscriptionId }
     val currentExpiries = ledger.subscriptions.values
         .filter { it.status == SubscriptionStatus.ACTIVE && it.remindDays.isNotEmpty() }
-        .associate { it.id to Billing.expiry(it, payments[it.id].orEmpty(), today) }
+        .associate { it.id to Billing.expiry(it, payments[it.id].orEmpty()) }
     for ((key, value) in deliveries.all) {
         val path = Uri.parse(key).pathSegments
         val subscription = path.firstOrNull()?.let(ledger.subscriptions::get)
@@ -158,7 +162,7 @@ internal fun publishRenewalNotifications(context: Context, ledger: LedgerState, 
             .putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, subscription.id)
         val pending = PendingIntent.getActivity(context, 0, destination, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = NotificationCompat.Builder(context, RenewalReminders.CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_renewal_notification)
+            .setSmallIcon(R.drawable.ic_subtrace)
             .setContentTitle(
                 if (offset == 0) context.getString(R.string.renewal_notification_today, subscription.name)
                 else context.getString(R.string.renewal_notification_in_days, subscription.name, offset),
@@ -192,8 +196,9 @@ fun RenewalNotificationPermission(modifier: Modifier = Modifier) {
         enabled = nowEnabled
         onPauseOrDispose { }
     }
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.renewal_permission_title)) },
+    SegmentedListItem(
+        shapes = ListItemDefaults.segmentedShapes(0, 1),
+        leadingContent = { Icon(Icons.Default.Notifications, null) },
         supportingContent = {
             Text(stringResource(if (enabled) R.string.renewal_permission_enabled else R.string.renewal_permission_disabled))
         },
@@ -221,5 +226,5 @@ fun RenewalNotificationPermission(modifier: Modifier = Modifier) {
             }
         },
         modifier = modifier,
-    )
+    ) { Text(stringResource(R.string.renewal_permission_title)) }
 }

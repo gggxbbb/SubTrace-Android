@@ -58,7 +58,7 @@ class LedgerStoreTest {
                 it.copy(payments = mapOf("first" to payment("first", "music"), "second" to payment("second", "music")))
             }
             store.update("编辑订阅") { state ->
-                val renamed = state.subscriptions.getValue("music").copy(name = "会员", anchorDay = START + 3)
+                val renamed = state.subscriptions.getValue("music").copy(name = "会员", cycleCount = 3)
                 state.copy(subscriptions = mapOf(renamed.id to renamed))
             }
             val ref = RecordRef(RecordKind.SUBSCRIPTION, "music")
@@ -69,7 +69,7 @@ class LedgerStoreTest {
             store.restore(store.previewRestore(original.id, ref))
             val settings = store.snapshot.first()
             assertEquals("音乐", settings.state.subscriptions.getValue("music").name)
-            assertEquals(START, settings.state.subscriptions.getValue("music").anchorDay)
+            assertEquals(1, settings.state.subscriptions.getValue("music").cycleCount)
             assertEquals(setOf("second"), settings.state.payments.keys)
             assertEquals(original.id, settings.newestRevision?.restoredFrom)
 
@@ -207,7 +207,7 @@ class LedgerStoreTest {
             }
             val afterRemoval = store.state.first()
             assertEquals("3", afterRemoval.bundleReceipts.getValue(bundle.id).members.getValue(payment.id).refundedBase)
-            val report = Reports.calculate(afterRemoval, START, START + 31, START + 31)
+            val report = Reports.calculate(afterRemoval, START, START + 31)
             assertEquals(0, report.totalPaid.compareTo(17.toBigDecimal()))
             assertEquals(1, report.payments.size)
             expect<IllegalArgumentException> { store.previewRestore(createdRevision, RecordRef(RecordKind.BUNDLE, bundle.id)) }

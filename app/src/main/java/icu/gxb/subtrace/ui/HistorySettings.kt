@@ -4,22 +4,30 @@ import android.content.ContentResolver
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,10 +36,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.ChangeKind
 import icu.gxb.subtrace.data.ImportKind
 import icu.gxb.subtrace.data.ImportPreview
@@ -50,10 +65,11 @@ import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Rate
-import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.data.subscriptionRecord
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.platform.RenewalNotificationPermission
+import icu.gxb.subtrace.platform.iconDescription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -81,14 +97,18 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
         }
     }
     if (filtered.isEmpty() && selected == null) {
-        EmptyPage("暂无修改记录")
+        EmptyPage("暂无修改记录", ImageVector.vectorResource(R.drawable.ic_history))
         return
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp)) {
-        if (selected != null) {
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val side = if (maxWidth >= 600.dp) 24.dp else 16.dp
+        LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+            contentPadding = PaddingValues(start = side, end = side, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (selected != null) item {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    itemVerticalAlignment = Alignment.CenterVertically) {
                     Section(names[selected] ?: selected.kind.title())
                     if (record == null) TextButton(onClick = {
                         selectedKind = null
@@ -96,32 +116,46 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
                     }) { Text("全部记录") }
                 }
             }
-        }
-        if (filtered.isEmpty()) item { Text("暂无修改记录", Modifier.padding(16.dp)) }
-        items(filtered, key = { it.first.id }) { (revision, differences) ->
-            val expanded = expandedId == revision.id
-            ListItem(
-                headlineContent = { Text(revision.description) },
-                supportingContent = { Text("${revisionTime(revision.occurredAt)} · ${summarize(differences)}") },
-                modifier = Modifier.clickable { expandedId = if (expanded) null else revision.id },
-                trailingContent = { Text(if (expanded) "收起" else "详情", style = MaterialTheme.typography.labelMedium) },
-            )
-            if (expanded) {
-                val deletedRecord = differences.any { it.record == selected && it.kind == ChangeKind.DELETED }
-                Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    for (difference in differences) {
-                        HistoryDifference(difference, names)
-                        if (selected == null) TextButton(onClick = {
-                            selectedKind = difference.record.kind.name
-                            selectedId = difference.record.id
-                        }) { Text("查看记录历史") }
+            if (filtered.isEmpty()) item { Text("暂无修改记录", Modifier.padding(vertical = 16.dp)) }
+            filtered.forEachIndexed { index, (revision, differences) ->
+                val day = HISTORY_DAY.format(Instant.ofEpochMilli(revision.occurredAt))
+                val previous = filtered.getOrNull(index - 1)?.first
+                if (previous == null || day != HISTORY_DAY.format(Instant.ofEpochMilli(previous.occurredAt))) {
+                    item(key = "day/${revision.id}") {
+                        Column(Modifier.padding(top = 12.dp, bottom = 8.dp)) { Section(day) }
                     }
-                    TextButton(enabled = !actions.busy, onClick = {
-                        actions.run { restoration = actions.store.previewRestore(revision.id, selected) }
-                    }) { Text(if (deletedRecord) "恢复删除前版本" else "恢复此版本") }
+                }
+                val expanded = expandedId == revision.id
+                item(key = revision.id) {
+                    SegmentedListItem(onClick = { expandedId = if (expanded) null else revision.id },
+                        shapes = ListItemDefaults.segmentedShapes(0, 1),
+                        modifier = Modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+                        supportingContent = { Text("${HISTORY_CLOCK.format(Instant.ofEpochMilli(revision.occurredAt))} · ${summarize(differences)}") },
+                        trailingContent = { Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null) }) {
+                        Text(revision.description)
+                    }
+                }
+                if (expanded) {
+                    item(key = "restore/${revision.id}") {
+                        val deleted = differences.any { it.record == selected && it.kind == ChangeKind.DELETED }
+                        Column(Modifier.padding(horizontal = 12.dp)) {
+                            FilledTonalButton(enabled = !actions.busy, onClick = {
+                                actions.run { restoration = actions.store.previewRestore(revision.id, selected) }
+                            }) { Text(if (deleted) "恢复删除前版本" else "恢复此版本") }
+                        }
+                    }
+                    items(differences, key = { "${revision.id}/${it.record.kind}/${it.record.id}" }) { difference ->
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HistoryDifference(difference, names)
+                            if (selected == null) TextButton(onClick = {
+                                selectedKind = difference.record.kind.name
+                                selectedId = difference.record.id
+                            }) { Text("查看记录历史") }
+                        }
+                    }
                 }
             }
-            HorizontalDivider()
         }
     }
 
@@ -130,10 +164,10 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
             onDismissRequest = { if (!actions.busy) restoration = null },
             title = { Text("恢复此版本") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("恢复到 ${revisionTime(preview.revision.occurredAt)}，并保存为新的版本。")
-                    Text(summarize(preview.changes))
-                    for (difference in preview.changes) HistoryDifference(difference, names)
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item { Text("恢复到 ${revisionTime(preview.revision.occurredAt)}，并保存为新的版本。") }
+                    item { Text(summarize(preview.changes)) }
+                    items(preview.changes, key = { "${it.record.kind}/${it.record.id}" }) { HistoryDifference(it, names) }
                 }
             },
             confirmButton = { TextButton(enabled = !actions.busy, onClick = {
@@ -198,18 +232,17 @@ internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHist
     }
 
     ScrollPage {
-        Section("账本")
-        SettingsAction("修改历史", enabled = !actions.busy, onClick = showHistory)
-        SettingsAction("导出备份", enabled = !actions.busy) {
-            exportDocument.launch("SubTrace-备份-${dateText(BeijingCalendar.today())}.json")
+        SettingsGroup("账本") {
+            SettingsAction("修改历史", 0, 3, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
+            SettingsAction("导出备份", 1, 3, icon = R.drawable.ic_file_download, enabled = !actions.busy) {
+                exportDocument.launch("SubTrace-备份-${dateText(BeijingCalendar.today())}.json")
+            }
+            SettingsAction("导入备份", 2, 3, icon = R.drawable.ic_file_upload, enabled = !actions.busy) {
+                importDocument.launch(arrayOf(JSON_MEDIA_TYPE, "text/plain"))
+            }
         }
-        SettingsAction("导入备份", enabled = !actions.busy) { importDocument.launch(arrayOf(JSON_MEDIA_TYPE, "text/plain")) }
-        HorizontalDivider()
         ThemeSetting()
-        HorizontalDivider()
-        Section("通知")
-        RenewalNotificationPermission()
-        HorizontalDivider()
+        SettingsGroup("通知") { RenewalNotificationPermission() }
         ExchangeSettings(state, actions)
     }
 
@@ -229,8 +262,20 @@ internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHist
 }
 
 @Composable
-private fun SettingsAction(title: String, enabled: Boolean, onClick: () -> Unit) {
-    ListItem(headlineContent = { Text(title) }, modifier = Modifier.clickable(enabled = enabled, onClick = onClick))
+internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Section(title)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
+    }
+}
+
+@Composable
+internal fun SettingsAction(title: String, index: Int, count: Int, value: String? = null,
+                           icon: Int? = null, enabled: Boolean = true, onClick: () -> Unit) {
+    SegmentedListItem(onClick = onClick, shapes = ListItemDefaults.segmentedShapes(index, count), enabled = enabled,
+        leadingContent = icon?.let { { Icon(painterResource(it), null) } },
+        supportingContent = value?.let { { Text(it) } },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) }) { Text(title) }
 }
 
 @Composable
@@ -261,7 +306,7 @@ private fun ImportDialog(
         onDismissRequest = { if (!busy) dismiss() },
         title = { Text("导入备份") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message)
                 Text("${preview.revisionCount} 个历史版本 · ${summarize(preview.changes)}")
             }
@@ -300,7 +345,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
     for (revision in revisions.asReversed()) for (difference in revision.changes) {
         val payload = difference.after ?: difference.before ?: continue
         when (difference.record.kind) {
-            RecordKind.SUBSCRIPTION -> put(difference.record, Json.decodeFromString<Subscription>(payload).name)
+            RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, Json.decodeFromString<Bundle>(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
             RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS -> Unit
@@ -311,7 +356,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
 private fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): String {
     val payload = requireNotNull(difference.after ?: difference.before)
     return when (difference.record.kind) {
-        RecordKind.SUBSCRIPTION -> Json.decodeFromString<Subscription>(payload).name
+        RecordKind.SUBSCRIPTION -> subscriptionRecord(payload).name
         RecordKind.BUNDLE -> Json.decodeFromString<Bundle>(payload).name
         RecordKind.PAYMENT -> {
             val payment = Json.decodeFromString<Payment>(payload)
@@ -347,24 +392,27 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>)
 }
 
 private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, String>): Map<String, String> = when (kind) {
-    RecordKind.SUBSCRIPTION -> Json.decodeFromString<Subscription>(payload).let {
+    RecordKind.SUBSCRIPTION -> subscriptionRecord(payload).let {
         mapOf(
             "名称" to it.name,
             "分类" to it.category,
             "起始日" to dateText(it.startDay),
-            "计费方式" to if (it.mode == TrackingMode.CYCLE) "按周期" else "手动登记",
+            "计费方式" to when (it.mode) {
+                TrackingMode.CYCLE -> "固定周期"
+                TrackingMode.MANUAL -> "充值延长"
+                TrackingMode.DATE_ONLY -> "仅记录到期日"
+            },
             "计费周期" to if (it.mode == TrackingMode.CYCLE) "${it.cycleCount} ${cycleText(it.cycleUnit)}" else "",
-            "续期基准日" to if (it.mode == TrackingMode.CYCLE) dateText(it.anchorDay) else "",
+            "到期日" to it.expiryDay?.let(::dateText).orEmpty(),
             "标准价" to (it.standardPrice?.let(::historyMoney) ?: ""),
-            "自动续订" to if (it.autoRenew) "开启" else "关闭",
             "状态" to when (it.status) {
                 SubscriptionStatus.ACTIVE -> "进行中"
                 SubscriptionStatus.CANCELLED -> "已停止续订"
                 SubscriptionStatus.ARCHIVED -> "已归档"
             },
-            "停止推算日期" to it.inactiveSinceDay?.let(::dateText).orEmpty(),
             "提醒天数" to it.remindDays.joinToString("、"),
             "关联应用" to it.linkedPackage.orEmpty(),
+            "订阅图标" to iconDescription(it.icon),
         )
     }
     RecordKind.PAYMENT -> Json.decodeFromString<Payment>(payload).let {
@@ -375,12 +423,7 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
             "服务到期日" to dateText(it.endDay),
             "金额" to (it.amount?.let(::historyMoney) ?: if (it.source == PaymentSource.BUNDLE) "按联合会员分摊条件计算" else "金额待补录"),
             "退款金额" to it.refund?.let(::historyMoney).orEmpty(),
-            "来源" to when (it.source) {
-                PaymentSource.AUTO -> "周期续订"
-                PaymentSource.MANUAL -> "手动登记"
-                PaymentSource.PROMO -> "优惠活动"
-                PaymentSource.BUNDLE -> "联合会员分摊"
-            },
+            "来源" to paymentSourceText(it.source),
             "联合会员" to it.bundleId?.let { id -> names[RecordRef(RecordKind.BUNDLE, id)] ?: "关联联合会员" }.orEmpty(),
             "分摊权重" to it.bundleWeight?.let(::historyMoney).orEmpty(),
             "手填分摊金额" to it.bundleFixed?.let(::historyMoney).orEmpty(),
@@ -420,4 +463,6 @@ private fun historyMoney(money: Money): String = if (money.currency == money.ent
 private fun revisionTime(epochMillis: Long): String = HISTORY_TIME.format(Instant.ofEpochMilli(epochMillis))
 
 private val HISTORY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(BeijingCalendar.zone)
+private val HISTORY_DAY = DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日").withZone(BeijingCalendar.zone)
+private val HISTORY_CLOCK = DateTimeFormatter.ofPattern("HH:mm").withZone(BeijingCalendar.zone)
 private const val JSON_MEDIA_TYPE = "application/json"

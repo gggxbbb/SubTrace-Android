@@ -3,17 +3,18 @@ package icu.gxb.subtrace.ui
 import android.content.Context
 import android.content.SharedPreferences
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ListItem
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -51,27 +53,31 @@ internal fun ExchangeSettings(state: LedgerState, actions: LedgerActions) {
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
-    Section("币种与汇率")
-    ListItem(headlineContent = { Text("账本主币种") }, trailingContent = { Text(state.fx.baseCurrency) },
-        modifier = Modifier.clickable { page = "base" })
-    ListItem(headlineContent = { Text("汇率接口") }, supportingContent = { Text(state.fx.apiTemplate) },
-        modifier = Modifier.clickable { page = "source" })
-    for (rate in state.rates.values.sortedBy(Rate::currency)) {
-        ListItem(headlineContent = { Text(rate.currency) },
-            supportingContent = { Text("1 ${rate.currency} = ${state.fx.display(rate.toBase.toBigDecimal()).plain()} ${state.fx.baseCurrency}") },
-            trailingContent = { Text(if (rate.automatic) "自动" else "手动") },
-            modifier = Modifier.clickable { code = rate.currency; page = "rate" })
-    }
-    TextButton(onClick = { code = ""; page = "rate" }) { Text("添加汇率") }
-    if (state.rates.values.any { it.automatic }) {
-        LastExchangeUpdate(state)
-        TextButton(enabled = !actions.busy, onClick = {
-            actions.run { actions.tell(ExchangeUpdates.refresh(actions.store, context).message) }
-        }) { Text("立即刷新自动汇率") }
-    }
-    if (state.fx.apiTemplate == DEFAULT_EXCHANGE_SOURCE) {
-        val uriHandler = LocalUriHandler.current
-        TextButton(onClick = { uriHandler.openUri("https://www.exchangerate-api.com") }) { Text("汇率来源 · ExchangeRate-API") }
+    val rates = remember(state.rates) { state.rates.values.sortedBy(Rate::currency) }
+    val hasAutomatic = rates.any(Rate::automatic)
+    SettingsGroup("币种与汇率") {
+        val count = rates.size + 2
+        SettingsAction("账本主币种", 0, count, value = state.fx.baseCurrency) { page = "base" }
+        SettingsAction("汇率接口", 1, count, value = state.fx.apiTemplate) { page = "source" }
+        rates.forEachIndexed { index, rate ->
+            val method = if (rate.automatic) "自动" else "手动"
+            val quote = state.fx.display(rate.toBase.toBigDecimal()).plain()
+            SettingsAction(rate.currency, index + 2, count, value = "1 ${rate.currency} = $quote ${state.fx.baseCurrency} · $method") {
+                code = rate.currency
+                page = "rate"
+            }
+        }
+        FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { code = ""; page = "rate" }) { Text("添加汇率") }
+            if (hasAutomatic) TextButton(enabled = !actions.busy, onClick = {
+                actions.run { actions.tell(ExchangeUpdates.refresh(actions.store, context).message) }
+            }) { Text("立即刷新自动汇率") }
+        }
+        if (hasAutomatic) LastExchangeUpdate(state)
+        if (state.fx.apiTemplate == DEFAULT_EXCHANGE_SOURCE) {
+            val uriHandler = LocalUriHandler.current
+            TextButton(onClick = { uriHandler.openUri("https://www.exchangerate-api.com") }) { Text("汇率来源 · ExchangeRate-API") }
+        }
     }
     when (page) {
         "base" -> BaseCurrencyDialog(state, actions) { page = "" }
@@ -99,16 +105,13 @@ private fun LastExchangeUpdate(state: LedgerState) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    last?.let { Text(it, style = androidx.compose.material3.MaterialTheme.typography.bodySmall) }
+    last?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
 }
 
 @Composable
 private fun FxInput(label: String, value: String, edit: (String) -> Unit, error: String? = null,
                     type: KeyboardType = KeyboardType.Text, enabled: Boolean = true) {
-    OutlinedTextField(value = value, onValueChange = edit, label = { Text(label) }, singleLine = true,
-        modifier = Modifier.fillMaxWidth(), enabled = enabled, isError = error != null,
-        supportingText = error?.let { message -> { Text(message) } },
-        keyboardOptions = KeyboardOptions(keyboardType = type))
+    TextField(label, value, edit, keyboard = type, enabled = enabled, error = error)
 }
 
 @Composable
@@ -162,7 +165,7 @@ private fun SourceDialog(state: LedgerState, actions: LedgerActions, dismiss: ()
     val next = state.fx.copy(apiTemplate = url.trim())
     val error = runCatching { next.validate() }.exceptionOrNull()?.let { "请输入含有 {base} 的 HTTPS 地址" }
     AlertDialog(onDismissRequest = dismiss, title = { Text("汇率接口") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             FxInput("接口地址", url, { url = it }, error, KeyboardType.Uri)
             Text("{base} 会替换为主币种代码。接口需返回 rates 对象，列出 1 单位主币兑换各币种的数量。")
         }
@@ -191,6 +194,7 @@ private fun QuoteDialog(state: LedgerState, existing: Rate?, actions: LedgerActi
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             FxInput("外币代码", code, { code = it.trim().uppercase(Locale.ROOT); requestError = null }, codeError, enabled = existing == null)
             ListItem(headlineContent = { Text("每日自动刷新") }, trailingContent = { Switch(checked = automatic, onCheckedChange = null) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier.toggleable(automatic, role = Role.Switch) { automatic = it })
             FxInput("1 ${code.ifBlank { "外币" }} 折合多少 ${state.fx.baseCurrency}", input, { input = it; requestError = null },
                 rateError ?: requestError, KeyboardType.Decimal)

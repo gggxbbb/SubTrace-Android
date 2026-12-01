@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.icu.text.BreakIterator
 import android.net.Uri
 import android.os.Build
 import android.util.AtomicFile
@@ -24,6 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ListItem
@@ -44,11 +48,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -206,8 +211,8 @@ internal class LinkedAppDirectory(context: Context) {
 @Composable
 fun LinkedAppAvatar(
     packageName: String?,
-    contentDescription: String? = null,
     modifier: Modifier = Modifier,
+    contentDescription: String? = null,
     fallbackText: String? = null,
 ) {
     val app = linkedAppInfo(rememberAppDirectory(), packageName)
@@ -378,11 +383,22 @@ private fun AppAvatar(
 ) {
     if (bitmap != null) {
         val image = remember(bitmap) { bitmap.asImageBitmap() }
-        Image(image, contentDescription, modifier.size(40.dp).clip(CircleShape))
+        Image(image, contentDescription, modifier.size(40.dp))
     } else {
-        Surface(modifier.size(40.dp), shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+        val letter = remember(fallbackText) {
+            val text = fallbackText.orEmpty().trimStart()
+            if (text.isEmpty()) "" else {
+                val iterator = BreakIterator.getCharacterInstance().apply { setText(text) }
+                text.substring(0, iterator.next()).uppercase(Locale.getDefault())
+            }
+        }
+        Surface(modifier.size(40.dp).clearAndSetSemantics {
+            if (contentDescription != null) this.contentDescription = contentDescription
+        }, shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
             Box(contentAlignment = Alignment.Center) {
-                Text(fallbackText.orEmpty().trimStart().take(1).uppercase(), style = MaterialTheme.typography.titleMedium)
+                if (letter.isEmpty()) Icon(Icons.Rounded.Star, null, Modifier.size(22.dp))
+                else Text(letter, style = MaterialTheme.typography.titleMedium)
             }
         }
     }

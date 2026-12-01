@@ -1,10 +1,12 @@
 package icu.gxb.subtrace.ui
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
@@ -62,7 +65,7 @@ internal fun matchingPayments(
 @Composable
 internal fun SubscriptionPayments(
     state: LedgerState, subscription: Subscription, payments: List<Payment>, actions: LedgerActions,
-    today: Long, open: (String) -> Unit,
+    open: (String) -> Unit,
 ) {
     var showFilters by rememberSaveable(subscription.id) { mutableStateOf(false) }
     var note by rememberSaveable(subscription.id) { mutableStateOf("") }
@@ -109,9 +112,10 @@ internal fun SubscriptionPayments(
     }
     if (payments.isNotEmpty()) {
         FilterChip(showFilters, { showFilters = !showFilters }, label = { Text("筛选付费记录") })
-        if (showFilters) {
+        if (showFilters) FormGroup {
             TextField("搜索备注", note, { note = it })
-            SelectField("付款来源", source, listOf(null) + PaymentSource.entries, { it?.let(::paymentSourceText) ?: "全部" }) { source = it }
+            val sources = remember(payments) { payments.map(Payment::source).distinct().sorted() }
+            SelectField("付款来源", source, listOf(null) + sources, { it?.let(::paymentSourceText) ?: "全部" }) { source = it }
             DateField("付款起始日期", fromDay) { fromDay = it }
             DateField("付款截止日期", untilDay) { untilDay = it }
             if (fromDay != null && untilDay != null && fromDay!! > untilDay!!) SubscriptionFieldError("截止日期须在起始日期当天或之后")
@@ -119,34 +123,17 @@ internal fun SubscriptionPayments(
         }
     }
     if (matches.isEmpty()) Text(if (payments.isEmpty()) "暂无付费记录" else "没有符合条件的付费记录")
-    matches.take(visibleCount).forEach { payment ->
-        ListItem(
-            modifier = Modifier.clickable { open(payment.id) },
-            headlineContent = { Text(paymentAmountText(payment)) },
-            supportingContent = { Text("付款 ${dateText(payment.paidDay)}\n服务 ${dateText(payment.startDay)} 至 ${dateText(payment.endDay)}") },
-            trailingContent = { Text(paymentSourceText(payment.source)) },
-        )
-        HorizontalDivider()
-    }
-    if (matches.size > visibleCount) TextButton(onClick = { visibleCount += 20 }) { Text("更多付费记录") }
-    val lastEnd = payments.maxOfOrNull(Payment::endDay)
-    val beginning = lastEnd ?: subscription.anchorDay
-    val until = if (lastEnd == today) today else today + 1
-    if (subscription.mode == icu.gxb.subtrace.domain.TrackingMode.CYCLE && subscription.standardPrice != null && beginning < until) {
-        var expanded by rememberSaveable(subscription.id) { mutableStateOf(false) }
-        FilterChip(expanded, { expanded = !expanded }, label = { Text("按标准价推算的区间") })
-        if (expanded) {
-            val estimates = remember(subscription, payments, today) {
-                Billing.costSegments(subscription, payments, beginning, until).filter { it.estimated && it.startDay >= beginning }.asReversed()
-            }
-            if (estimates.isEmpty()) Text("暂无推算区间")
-            var shown by rememberSaveable(subscription.id) { mutableIntStateOf(12) }
-            estimates.take(shown).forEach { segment ->
-                DetailLine("${dateText(segment.startDay)} 至 ${dateText(segment.endDay)}", displayAmount(state.fx.display(segment.net), state.fx.baseCurrency))
-            }
-            if (shown < estimates.size) TextButton(onClick = { shown += 12 }) { Text("更早的推算区间") }
+    val visible = matches.take(visibleCount)
+    if (visible.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        visible.forEachIndexed { index, payment ->
+            SegmentedListItem(onClick = { open(payment.id) }, modifier = Modifier.fillMaxWidth(),
+                shapes = ListItemDefaults.segmentedShapes(index, visible.size),
+                overlineContent = { Text(paymentSourceText(payment.source)) },
+                supportingContent = { Text("付款 ${dateText(payment.paidDay)}\n服务 ${dateText(payment.startDay)} 至 ${dateText(payment.endDay)}") },
+            ) { Text(paymentAmountText(payment), style = MaterialTheme.typography.titleMedium) }
         }
     }
+    if (matches.size > visibleCount) TextButton(onClick = { visibleCount += 20 }) { Text("更多付费记录") }
 }
 
 internal fun paymentAmountText(payment: Payment): String =

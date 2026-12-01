@@ -1,6 +1,7 @@
 package icu.gxb.subtrace.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -9,10 +10,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.printToString
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
@@ -57,9 +61,15 @@ class WideLayoutTest {
         val row = hasText(sub.name) and hasClickAction() and hasAnyAncestor(hasTestTag(tag))
         val detailTitle = hasText(sub.name) and !hasAnyAncestor(hasTestTag(tag))
         fun assertDetail(wide: Boolean) {
-            compose.waitUntil(20_000) {
-                compose.onAllNodes(detailTitle).fetchSemanticsNodes().isNotEmpty() &&
-                    compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() == wide
+            try {
+                compose.waitUntil(20_000) {
+                    compose.onAllNodes(detailTitle).fetchSemanticsNodes().isNotEmpty() &&
+                        compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() == wide
+                }
+            } catch (timeout: ComposeTimeoutException) {
+                val configuration = context.resources.configuration
+                throw AssertionError("双栏期望=$wide，窗口 ${configuration.screenWidthDp}×${configuration.screenHeightDp} dp，" +
+                    "密度 ${configuration.densityDpi}\n" + compose.onRoot().printToString(maxDepth = 5), timeout)
             }
             compose.onNode(detailTitle).assertIsDisplayed()
             if (wide) {
@@ -103,15 +113,24 @@ class WideLayoutTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assumeTrue(context.resources.configuration.screenWidthDp >= 840)
         val subscription = Subscription(id = newId(), name = "网易云音乐双栏验收", startDay = BeijingCalendar.today())
+        val another = Subscription(id = newId(), name = "阅读双栏验收", startDay = subscription.startDay)
+        val samples = listOf(subscription, another).associateBy(Subscription::id)
         LedgerStore.open(context).use { store ->
             runBlocking {
-                store.update("登记双栏验收订阅") { it.copy(subscriptions = it.subscriptions + (subscription.id to subscription)) }
+                store.update("登记双栏验收订阅") { it.copy(subscriptions = it.subscriptions + samples) }
             }
             try {
                 ActivityScenario.launch(MainActivity::class.java).use {
                     compose.waitUntil(10_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
                     compose.onNodeWithText("选择订阅以查看详情").assertIsDisplayed()
                     val list = compose.onNodeWithTag("subscription-directory")
+                    val collapsedLeft = list.fetchSemanticsNode().boundsInRoot.left
+                    compose.onNodeWithContentDescription("展开导航栏").performClick()
+                    compose.onNodeWithContentDescription("收起导航栏").assertIsDisplayed()
+                    assertTrue(list.fetchSemanticsNode().boundsInRoot.left > collapsedLeft)
+                    compose.onNodeWithContentDescription("收起导航栏").performClick()
+                    compose.onNodeWithContentDescription("展开导航栏").assertIsDisplayed()
+                    assertEquals(collapsedLeft, list.fetchSemanticsNode().boundsInRoot.left, 1f)
                     list.performScrollToNode(hasText(subscription.name))
                     compose.onNodeWithText(subscription.name).performClick()
                     compose.waitUntil(10_000) { compose.onAllNodesWithText("累计实付净额").fetchSemanticsNodes().isNotEmpty() }
@@ -120,9 +139,16 @@ class WideLayoutTest {
                     val brand = requireNotNull(BrandIcons.match(subscription.name))
                     assertEquals("neteasecloudmusic", brand)
                     assertTrue(BrandIcons.image(context, brand).width > 0)
+                    val inList = hasAnyAncestor(hasTestTag("subscription-directory"))
+                    for (selected in listOf(another, subscription)) {
+                        val row = hasText(selected.name) and inList and hasClickAction()
+                        list.performScrollToNode(row)
+                        compose.onNode(row).performClick().assertIsSelected()
+                        compose.onNode(hasText(selected.name) and !inList).assertIsDisplayed()
+                    }
                 }
             } finally {
-                runBlocking { store.update("移除双栏验收订阅") { it.copy(subscriptions = it.subscriptions - subscription.id) } }
+                runBlocking { store.update("移除双栏验收订阅") { it.copy(subscriptions = it.subscriptions - samples.keys) } }
             }
         }
     }

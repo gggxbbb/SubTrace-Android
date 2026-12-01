@@ -6,6 +6,7 @@ import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -63,13 +64,13 @@ class SubscriptionFlowTest {
         compose.waitUntil(timeoutMillis = 35_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
         directory.performScrollToNode(hasText("搜索订阅"))
         compose.onNodeWithText("搜索订阅").performTextInput(name)
-        val toCards = compose.onAllNodes(hasText("切换为卡片")).fetchSemanticsNodes().isNotEmpty()
-        clickText(if (toCards) "切换为卡片" else "切换为清单")
+        val toCards = compose.onAllNodesWithContentDescription("切换为卡片").fetchSemanticsNodes().isNotEmpty()
+        compose.onNodeWithContentDescription(if (toCards) "切换为卡片" else "切换为清单").performClick()
         compose.activityRule.scenario.recreate()
         val reverse = if (toCards) "切换为清单" else "切换为卡片"
-        directory.performScrollToNode(hasText(reverse))
-        waitFor(reverse)
-        clickText("筛选与排序")
+        directory.performScrollToNode(hasContentDescription(reverse))
+        compose.onNodeWithContentDescription(reverse).assertIsDisplayed()
+        compose.onNodeWithContentDescription("筛选与排序").performClick()
         clickText("排序字段")
         clickText("名称")
         clickText("完成")

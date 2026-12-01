@@ -5,6 +5,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
@@ -18,6 +19,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.pressKey
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -82,6 +85,8 @@ class ReportFlowTest {
                 compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(trendLabel))
                 val trend = compose.onNodeWithContentDescription(trendLabel)
                 assertEquals((date.monthValue - 1).toFloat(), trend.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
+                trend.performTouchInput { swipeRight(startX = width * 0.1f, endX = width * 0.96f) }
+                assertEquals(11f, trend.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
                 val chosenIndex = if (date.monthValue == 2) 2f else 1f
                 trend.performSemanticsAction(SemanticsActions.SetProgress) { it(chosenIndex - 1f) }
                 trend.performSemanticsAction(SemanticsActions.RequestFocus)
@@ -106,17 +111,20 @@ class ReportFlowTest {
                 for ((kind, file) in listOf("实付流水" to "cash", "摊销明细" to "cost")) {
                     val export = "导出${kind} CSV"
                     compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(export))
-                    compose.onNodeWithContentDescription(export).assertIsDisplayed().performClick()
+                    compose.onNodeWithContentDescription(export).assertIsEnabled().assertIsDisplayed().performClick()
                     val fileName = requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 20_000)) {
                         val hierarchy = ByteArrayOutputStream().also(device::dumpWindowHierarchy)
                         "${kind}导出的系统文件选择器缺少文件名输入框：${hierarchy.toString("UTF-8")}"
                     }
+                    val pickerPackage = requireNotNull(fileName.applicationPackage)
                     fileName.setText("SubTrace-report-test-$file-$suffix.csv")
                     val save = By.text(Pattern.compile("(?iu)^(save|保存)$")).enabled(true).clickable(true)
                     requireNotNull(device.wait(Until.findObject(save), 10_000)) { "系统文件选择器没有显示保存按钮" }.click()
+                    check(device.wait(Until.gone(By.pkg(pickerPackage)), 20_000)) { "系统文件选择器仍在前台" }
                     compose.waitUntil(timeoutMillis = 10_000) {
                         compose.onAllNodesWithText("已导出$kind").fetchSemanticsNodes().isNotEmpty()
                     }
+                    device.waitForIdle()
                 }
             } finally {
                 activity?.close()

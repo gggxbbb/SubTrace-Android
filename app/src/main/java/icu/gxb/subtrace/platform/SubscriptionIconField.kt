@@ -1,15 +1,17 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package icu.gxb.subtrace.platform
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,24 +29,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -58,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -75,6 +69,9 @@ import icu.gxb.subtrace.domain.IconBrand
 import icu.gxb.subtrace.domain.IconSymbol
 import icu.gxb.subtrace.domain.IconTone
 import icu.gxb.subtrace.domain.SubscriptionIcon
+import icu.gxb.subtrace.ui.ConnectedChoices
+import icu.gxb.subtrace.ui.LedgerSearchField
+import icu.gxb.subtrace.ui.LedgerSheet
 import kotlinx.serialization.json.Json
 import java.io.IOException
 
@@ -90,6 +87,7 @@ internal fun rememberIconDraft(key: String, initial: SubscriptionIcon?): Mutable
 internal fun SubscriptionIconField(name: String, packageName: String?, value: SubscriptionIcon?, change: (SubscriptionIcon?) -> Unit) {
     var editing by rememberSaveable { mutableStateOf(false) }
     ListItem(
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier.clip(MaterialTheme.shapes.medium).clickable(role = Role.Button) { editing = true },
         leadingContent = { SubscriptionAvatar(value, name, packageName) },
         headlineContent = { Text("订阅图标") }, supportingContent = { Text(iconTitle(value)) },
@@ -103,32 +101,6 @@ internal fun SubscriptionIconField(name: String, packageName: String?, value: Su
 
 private enum class IconPage(val title: String) { AUTO("自动"), SYMBOL("图形"), BRAND("品牌"), PHOTO("图片") }
 
-@Composable
-private fun IconSourceSelector(page: IconPage, enabled: Boolean, select: (IconPage) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val fontScale = LocalDensity.current.fontScale
-        if (maxWidth < 68.dp * fontScale.coerceAtLeast(1f) * IconPage.entries.size) {
-            FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                IconPage.entries.forEach { item ->
-                    FilterChip(selected = page == item, enabled = enabled, onClick = { select(item) },
-                        label = { Text(item.title) }, leadingIcon = if (page == item) {
-                            { Icon(Icons.Rounded.Check, null, Modifier.size(18.dp)) }
-                        } else null)
-                }
-            }
-        } else {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                IconPage.entries.forEachIndexed { index, item ->
-                    SegmentedButton(selected = page == item, enabled = enabled,
-                        shape = SegmentedButtonDefaults.itemShape(index, IconPage.entries.size),
-                        onClick = { select(item) }) { Text(item.title) }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun IconPicker(name: String, packageName: String?, current: SubscriptionIcon?, dismiss: () -> Unit, apply: (SubscriptionIcon?) -> Unit) {
     var draft by rememberIconDraft("picker", current)
@@ -182,7 +154,7 @@ private fun IconPicker(name: String, packageName: String?, current: Subscription
             brand.title.contains(text, true) || brand.asset.contains(text, true) || brand.aliases.any { it.contains(text, true) }
         }.sortedBy { it.title.lowercase() }
     }
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    LedgerSheet(dismiss) { close ->
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(76.dp),
@@ -201,7 +173,11 @@ private fun IconPicker(name: String, packageName: String?, current: Subscription
                     }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    IconSourceSelector(page, !reading) { page = it; error = null; focusManager.clearFocus() }
+                    ConnectedChoices(IconPage.entries, page, IconPage::title, enabled = !reading, minChoiceWidth = 64.dp) {
+                        page = it
+                        error = null
+                        focusManager.clearFocus()
+                    }
                 }
                 if (page == IconPage.AUTO) item(span = { GridItemSpan(maxLineSpan) }) {
                     Text("依次使用关联应用图标、匹配的品牌图标或名称首字。", style = MaterialTheme.typography.bodyMedium,
@@ -218,7 +194,12 @@ private fun IconPicker(name: String, packageName: String?, current: Subscription
                                     else -> active
                                 }
                             }.semantics { contentDescription = color.title }, contentAlignment = Alignment.Center) {
-                                Surface(modifier = Modifier.size(32.dp), shape = CircleShape, color = background, contentColor = foreground) {
+                                val diameter by animateDpAsState(if (tone == color) 38.dp else 30.dp,
+                                    MaterialTheme.motionScheme.fastSpatialSpec())
+                                val outline by animateColorAsState(if (tone == color) foreground else background,
+                                    MaterialTheme.motionScheme.fastEffectsSpec())
+                                Surface(modifier = Modifier.size(diameter), shape = CircleShape, color = background,
+                                    border = BorderStroke(1.dp, outline), contentColor = foreground) {
                                     if (tone == color) Icon(Icons.Rounded.Check, null, Modifier.padding(6.dp))
                                 }
                             }
@@ -231,8 +212,7 @@ private fun IconPicker(name: String, packageName: String?, current: Subscription
                 }
                 if (page == IconPage.BRAND) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("搜索品牌") },
-                            leadingIcon = { Icon(Icons.Rounded.Search, null) }, singleLine = true)
+                        LedgerSearchField(query, { query = it }, "搜索品牌", Modifier.fillMaxWidth())
                     }
                     if (brands.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                         Text("没有匹配的品牌", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -247,8 +227,9 @@ private fun IconPicker(name: String, packageName: String?, current: Subscription
                 }
                 if (page == IconPage.PHOTO) item(span = { GridItemSpan(maxLineSpan) }) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }, enabled = !reading) {
-                            if (reading) CircularProgressIndicator(Modifier.size(20.dp).semantics { contentDescription = "正在读取图片" }, strokeWidth = 2.dp)
+                        OutlinedButton(onClick = { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }, enabled = !reading,
+                            shapes = ButtonDefaults.shapes()) {
+                            if (reading) LoadingIndicator(Modifier.size(20.dp).semantics { contentDescription = "正在读取图片" })
                             else Text(if (preview == null) "选择本机图片" else "更换图片")
                         }
                         error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
@@ -258,8 +239,9 @@ private fun IconPicker(name: String, packageName: String?, current: Subscription
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = dismiss) { Text("取消") }
-                Button(onClick = { apply(preview) }, enabled = !reading && (page == IconPage.AUTO || preview != null)) { Text("使用图标") }
+                TextButton(onClick = { close(dismiss) }, shapes = ButtonDefaults.shapes()) { Text("取消") }
+                Button(onClick = { close { apply(preview) } }, shapes = ButtonDefaults.shapes(),
+                    enabled = !reading && (page == IconPage.AUTO || preview != null)) { Text("使用图标") }
             }
         }
     }
@@ -268,8 +250,12 @@ private fun IconPicker(name: String, packageName: String?, current: Subscription
 @Composable
 private fun IconTile(candidate: SubscriptionIcon, selected: Boolean, select: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(shape = MaterialTheme.shapes.medium, color = if (selected) colors.secondaryContainer else colors.surfaceContainerHigh,
-        border = if (selected) BorderStroke(2.dp, colors.primary) else null) {
+    val background by animateColorAsState(if (selected) colors.secondaryContainer else colors.surfaceContainerHigh,
+        MaterialTheme.motionScheme.fastEffectsSpec())
+    val outline by animateColorAsState(if (selected) colors.primary else colors.surfaceContainerHigh,
+        MaterialTheme.motionScheme.fastEffectsSpec())
+    val width by animateDpAsState(if (selected) 2.dp else 0.dp, MaterialTheme.motionScheme.fastSpatialSpec())
+    Surface(shape = MaterialTheme.shapes.medium, color = background, border = BorderStroke(width.coerceAtLeast(0.dp), outline)) {
         Column(Modifier.fillMaxWidth().heightIn(min = 78.dp).selectable(selected, role = Role.RadioButton, onClick = select)
             .padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             SubscriptionAvatar(candidate, "", null, size = 38.dp)

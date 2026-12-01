@@ -23,16 +23,18 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun <T> ConnectedChoices(choices: List<T>, selectedChoice: T, label: (T) -> String, onSelect: (T) -> Unit) {
+internal fun <T> ConnectedChoices(choices: List<T>, selectedChoice: T, label: (T) -> String,
+    enabled: Boolean = true, minChoiceWidth: Dp = 96.dp, onSelect: (T) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        if (maxWidth < 96.dp * choices.size * LocalDensity.current.fontScale) {
+        if (maxWidth < minChoiceWidth * choices.size * LocalDensity.current.fontScale) {
             Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 choices.forEachIndexed { index, choice ->
                     val checked = choice == selectedChoice
-                    SegmentedListItem(selected = checked, onClick = { if (!checked) onSelect(choice) },
+                    SegmentedListItem(selected = checked, enabled = enabled, onClick = { if (!checked) onSelect(choice) },
                         modifier = Modifier.semantics { role = Role.RadioButton },
                         shapes = ListItemDefaults.segmentedShapes(index, choices.size),
                         leadingContent = { RadioButton(checked, onClick = null) }) { Text(label(choice)) }
@@ -42,7 +44,7 @@ internal fun <T> ConnectedChoices(choices: List<T>, selectedChoice: T, label: (T
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
             choices.forEachIndexed { index, choice ->
                 val checked = selectedChoice == choice
-                ToggleButton(checked = checked, onCheckedChange = { if (it) onSelect(choice) },
+                ToggleButton(checked = checked, enabled = enabled, onCheckedChange = { if (it) onSelect(choice) },
                     modifier = Modifier.weight(1f).semantics { role = Role.RadioButton; selected = checked },
                     shapes = when (index) {
                         0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()

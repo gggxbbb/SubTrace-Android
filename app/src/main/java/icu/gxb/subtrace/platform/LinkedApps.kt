@@ -16,10 +16,11 @@ import android.os.Build
 import android.util.AtomicFile
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,10 +30,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -56,6 +60,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.Lifecycle
@@ -63,6 +69,8 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import icu.gxb.subtrace.R
+import icu.gxb.subtrace.ui.LedgerSearchField
+import icu.gxb.subtrace.ui.LedgerSheet
 import java.io.File
 import java.text.Collator
 import java.util.Locale
@@ -214,18 +222,19 @@ fun LinkedAppAvatar(
     modifier: Modifier = Modifier,
     contentDescription: String? = null,
     fallbackText: String? = null,
+    size: Dp = 40.dp,
 ) {
     val app = linkedAppInfo(rememberAppDirectory(), packageName)
     val brand = remember(fallbackText) { fallbackText?.let(BrandIcons::match) }
     if (app?.icon == null && brand != null) {
         val context = LocalContext.current
         val image = remember(brand, context) { BrandIcons.image(context, brand).asImageBitmap() }
-        Surface(modifier.size(40.dp), shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-            Image(image, contentDescription, Modifier.padding(8.dp),
+        Surface(modifier.size(size), shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
+            Image(image, contentDescription, Modifier.padding(size * 0.2f),
                 colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(MaterialTheme.colorScheme.onSecondaryContainer))
         }
     } else {
-        AppAvatar(app?.icon, contentDescription, fallbackText ?: app?.label, modifier)
+        AppAvatar(app?.icon, contentDescription, fallbackText ?: app?.label, modifier, size)
     }
 }
 
@@ -260,7 +269,8 @@ fun LinkedAppField(
             trailingContent = if (packageName == null) null else {
                 { TextButton(onClick = { onPackageChange(null) }) { Text(stringResource(R.string.linked_app_remove)) } }
             },
-            modifier = Modifier.clickable(role = Role.Button) { choosing = true },
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            modifier = Modifier.clip(MaterialTheme.shapes.medium).clickable(role = Role.Button) { choosing = true },
         )
         if (showOpenButton) LinkedAppLaunchButton(directory, app?.launcher, Modifier.align(Alignment.End))
     }
@@ -301,7 +311,8 @@ private fun LinkedAppLaunchButton(directory: LinkedAppDirectory, launcher: Compo
     val context = LocalContext.current
     var failed by remember { mutableStateOf(false) }
     if (launcher != null) {
-        TextButton(onClick = { failed = !directory.launch(context, launcher) }, modifier = modifier) {
+        FilledTonalButton(onClick = { failed = !directory.launch(context, launcher) }, modifier = modifier,
+            shapes = ButtonDefaults.shapes()) {
             Text(stringResource(R.string.linked_app_open))
         }
     }
@@ -316,6 +327,7 @@ private fun LinkedAppLaunchButton(directory: LinkedAppDirectory, launcher: Compo
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun LinkedAppPicker(
     directory: LinkedAppDirectory,
@@ -335,43 +347,32 @@ private fun LinkedAppPicker(
         apps?.filter { it.label.contains(search, ignoreCase = true) || it.packageName.contains(search, ignoreCase = true) }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.linked_app_choose)) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text(stringResource(R.string.linked_app_search)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                when {
-                    visible == null -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                    visible.isEmpty() -> Text(
-                        stringResource(R.string.linked_app_no_results),
-                        modifier = Modifier.padding(vertical = 16.dp),
-                    )
-                    else -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                        items(visible, key = { it.packageName }) { app ->
-                            ListItem(
-                                headlineContent = { Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                supportingContent = {
-                                    Text(app.packageName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                },
-                                leadingContent = { AppAvatar(app.icon, null, app.label) },
-                                modifier = Modifier.clickable(role = Role.Button) { onSelect(app) },
-                            )
-                        }
+    LedgerSheet(onDismiss) { close ->
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.linked_app_choose), style = MaterialTheme.typography.headlineSmallEmphasized)
+            LedgerSearchField(query, { query = it }, stringResource(R.string.linked_app_search), Modifier.fillMaxWidth())
+            when {
+                visible == null -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                    LoadingIndicator()
+                }
+                visible.isEmpty() -> Text(stringResource(R.string.linked_app_no_results),
+                    modifier = Modifier.padding(vertical = 16.dp))
+                else -> LazyColumn(Modifier.weight(1f, fill = false)) {
+                    items(visible, key = { it.packageName }) { app ->
+                        ListItem(
+                            headlineContent = { Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            supportingContent = { Text(app.packageName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingContent = { AppAvatar(app.icon, null, app.label) },
+                            modifier = Modifier.clickable(role = Role.Button) { close { onSelect(app) } },
+                        )
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
-    )
+            FilledTonalButton(onClick = { close(onDismiss) }, shapes = ButtonDefaults.shapes(),
+                modifier = Modifier.align(Alignment.End)) { Text(stringResource(android.R.string.cancel)) }
+        }
+    }
 }
 
 @Composable
@@ -380,10 +381,11 @@ private fun AppAvatar(
     contentDescription: String?,
     fallbackText: String?,
     modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
 ) {
     if (bitmap != null) {
         val image = remember(bitmap) { bitmap.asImageBitmap() }
-        Image(image, contentDescription, modifier.size(40.dp))
+        Image(image, contentDescription, modifier.size(size))
     } else {
         val letter = remember(fallbackText) {
             val text = fallbackText.orEmpty().trimStart()
@@ -392,13 +394,14 @@ private fun AppAvatar(
                 text.substring(0, iterator.next()).uppercase(Locale.getDefault())
             }
         }
-        Surface(modifier.size(40.dp).clearAndSetSemantics {
+        Surface(modifier.size(size).clearAndSetSemantics {
             if (contentDescription != null) this.contentDescription = contentDescription
         }, shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer) {
             Box(contentAlignment = Alignment.Center) {
-                if (letter.isEmpty()) Icon(Icons.Rounded.Star, null, Modifier.size(22.dp))
-                else Text(letter, style = MaterialTheme.typography.titleMedium)
+                if (letter.isEmpty()) Icon(Icons.Rounded.Star, null, Modifier.size(size * 0.55f))
+                else Text(letter, style = MaterialTheme.typography.titleMedium,
+                    fontSize = (size.value * 0.45f).sp, lineHeight = (size.value * 0.52f).sp, maxLines = 1)
             }
         }
     }

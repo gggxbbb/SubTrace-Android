@@ -1,7 +1,9 @@
 package icu.gxb.subtrace.ui
 
-import androidx.compose.foundation.clickable
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -11,12 +13,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -70,8 +79,13 @@ internal fun summaryLines(overview: Overview, today: Long): List<SummaryLine> = 
 internal fun AmountFigure(label: String, value: String, large: Boolean = true) {
     Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge)
-        Text(value, style = (if (large) MaterialTheme.typography.displaySmallEmphasized else MaterialTheme.typography.headlineMediumEmphasized)
-            .copy(fontFeatureSettings = "tnum"))
+        val motion = MaterialTheme.motionScheme
+        AnimatedContent(value, transitionSpec = {
+            (fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())) using null
+        }, label = "金额") { amount ->
+            Text(amount, style = (if (large) MaterialTheme.typography.displaySmallEmphasized else MaterialTheme.typography.headlineMediumEmphasized)
+                .copy(fontFeatureSettings = "tnum"))
+        }
     }
 }
 
@@ -80,7 +94,7 @@ internal fun AmountFigure(label: String, value: String, large: Boolean = true) {
 internal fun LedgerOverview(overview: Overview, today: Long, open: (String) -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var trendDay by rememberSaveable { mutableStateOf<Long?>(null) }
-    Column(Modifier.fillMaxWidth().animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
+    Column(Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -98,7 +112,7 @@ internal fun LedgerOverview(overview: Overview, today: Long, open: (String) -> U
                     if (maxWidth >= 252.dp * scale) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Box(Modifier.weight(1f)) { AmountFigure(dailyLabel, dailyAmount) }
-                            Surface(Modifier.size(72.dp * scale).clearAndSetSemantics { contentDescription = "今天 ${dateText(today)}" },
+                            Surface(Modifier.size((72.dp * scale).coerceAtMost(88.dp)).clearAndSetSemantics { contentDescription = "今天 ${dateText(today)}" },
                                 shape = MaterialShapes.Cookie9Sided.toShape(), color = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary) {
                                 Column(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -122,18 +136,27 @@ internal fun LedgerOverview(overview: Overview, today: Long, open: (String) -> U
                     if (target == null) {
                         Text(line.text, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
                     } else {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClickLabel = "查看订阅") { open(target) },
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text(line.text, style = MaterialTheme.typography.titleSmall)
+                        Surface(onClick = { open(target) }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.07f),
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Notifications, null, Modifier.size(18.dp))
+                                Text(line.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(20.dp))
+                            }
                         }
                     }
                 }
-                TextButton(onClick = { expanded = !expanded }, modifier = Modifier.align(Alignment.End)) {
-                    Text(if (expanded) "收起概览" else "查看概览", color = MaterialTheme.colorScheme.onPrimaryContainer)
+                FilledTonalButton(onClick = { expanded = !expanded }, shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.align(Alignment.End).padding(top = 6.dp)) {
+                    Text(if (expanded) "收起概览" else "查看概览")
+                    DisclosureArrow(expanded)
                 }
             }
         }
-        if (expanded) {
+        RevealSection(expanded) {
             FormGroup {
                 DetailLine("活跃订阅", overview.activeCount.toString())
                 DetailLine("近 30 天日均摊销", displayAmount(overview.recent.dailyAverage, overview.currency))
@@ -141,14 +164,15 @@ internal fun LedgerOverview(overview: Overview, today: Long, open: (String) -> U
                 ReportTrend(overview.recent.trend, overview.currency, today, trendDay) { trendDay = it }
                 Section("未来 30 天到期")
                 if (overview.upcoming.isEmpty()) Text("未来 30 天没有到期订阅")
-                for (renewal in overview.upcoming) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClickLabel = "查看订阅") { open(renewal.subscription.id) },
-                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SubscriptionAvatar(renewal.subscription)
-                        Column(Modifier.weight(1f)) {
-                            Text(renewal.subscription.name, style = MaterialTheme.typography.titleMedium)
-                            Text(dateText(renewal.day), style = MaterialTheme.typography.bodyMedium)
-                        }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    overview.upcoming.forEachIndexed { index, renewal ->
+                        val days = renewal.day - today
+                        SegmentedListItem(onClick = { open(renewal.subscription.id) },
+                            shapes = ListItemDefaults.segmentedShapes(index, overview.upcoming.size),
+                            leadingContent = { SubscriptionAvatar(renewal.subscription) },
+                            supportingContent = { Text(dateText(renewal.day)) },
+                            trailingContent = { Text(if (days == 1L) "明天" else "$days 天后") },
+                        ) { Text(renewal.subscription.name) }
                     }
                 }
             }

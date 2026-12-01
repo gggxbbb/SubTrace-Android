@@ -7,10 +7,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DateRange
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,10 +62,10 @@ internal fun PaymentDetail(
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { navigate(Screen(Page.EDIT_PAYMENT, payment.id, subscription.id)) }) {
+            Button(onClick = { navigate(Screen(Page.EDIT_PAYMENT, payment.id, subscription.id)) }, shapes = ButtonDefaults.shapes()) {
                 Text(if (payment.amount == null && !state.isBundleAllocation(payment)) "补录金额" else "编辑付费")
             }
-            TextButton(onClick = { history(RecordKind.PAYMENT, id) }) { Text("修改历史") }
+            FilledTonalButton(onClick = { history(RecordKind.PAYMENT, id) }, shapes = ButtonDefaults.shapes()) { Text("修改历史") }
         }
         FormGroup {
             DetailLine("付款日期", dateText(payment.paidDay))
@@ -73,13 +77,15 @@ internal fun PaymentDetail(
         val bundleId = payment.bundleId
         val receipt = state.bundleReceipts.values.firstOrNull { payment.id in it.memberIds }
         if (bundleId != null) {
-            TextButton(onClick = { navigate(Screen(Page.BUNDLE, bundleId)) }) { Text("查看联合会员") }
+            FilledTonalButton(onClick = { navigate(Screen(Page.BUNDLE, bundleId)) }, shapes = ButtonDefaults.shapes()) { Text("查看联合会员") }
         } else if (receipt != null) {
             DetailLine("联合会员", receipt.bundle.name)
-            TextButton(onClick = { history(RecordKind.BUNDLE, receipt.bundle.id) }) { Text("联合会员历史") }
+            FilledTonalButton(onClick = { history(RecordKind.BUNDLE, receipt.bundle.id) }, shapes = ButtonDefaults.shapes()) { Text("联合会员历史") }
         } else {
-            TextButton(onClick = { confirmation = PaymentConfirmation.RECHAIN }) { Text("顺延后续服务区间") }
-            TextButton(onClick = { confirmation = PaymentConfirmation.DELETE }) { Text("删除付费记录", color = MaterialTheme.colorScheme.error) }
+            SettingsGroup("管理") {
+                ManagementAction("顺延后续服务区间", Icons.Rounded.DateRange, 0, 2, !actions.busy) { confirmation = PaymentConfirmation.RECHAIN }
+                ManagementAction("删除付费记录", Icons.Rounded.Delete, 1, 2, !actions.busy, destructive = true) { confirmation = PaymentConfirmation.DELETE }
+            }
         }
     }
     when (confirmation) {

@@ -14,12 +14,12 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -198,31 +198,29 @@ fun RenewalNotificationPermission(modifier: Modifier = Modifier) {
     }
     SegmentedListItem(
         shapes = ListItemDefaults.segmentedShapes(0, 1),
-        leadingContent = { Icon(Icons.Default.Notifications, null) },
+        leadingContent = { Icon(Icons.Rounded.Notifications, null) },
         supportingContent = {
             Text(stringResource(if (enabled) R.string.renewal_permission_enabled else R.string.renewal_permission_disabled))
         },
-        trailingContent = {
-            TextButton(onClick = {
-                val notGranted = Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
-                    context, Manifest.permission.POST_NOTIFICATIONS,
-                ) != PackageManager.PERMISSION_GRANTED
-                if (notGranted && (!preferences.getBoolean("asked", false) ||
-                        activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true)
-                ) {
-                    preferences.edit().putBoolean("asked", true).apply()
-                    launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    val channelSettings = NotificationManagerCompat.from(context).areNotificationsEnabled()
-                    val settings = Intent(
-                        if (channelSettings) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
-                        else Settings.ACTION_APP_NOTIFICATION_SETTINGS,
-                    ).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    if (channelSettings) settings.putExtra(Settings.EXTRA_CHANNEL_ID, RenewalReminders.CHANNEL_ID)
-                    context.startActivity(settings)
-                }
-            }) {
-                Text(stringResource(if (enabled) R.string.renewal_permission_settings else R.string.renewal_permission_enable))
+        trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            stringResource(if (enabled) R.string.renewal_permission_settings else R.string.renewal_permission_enable)) },
+        onClick = {
+            val notGranted = Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+            if (notGranted && (!preferences.getBoolean("asked", false) ||
+                    activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true)
+            ) {
+                preferences.edit().putBoolean("asked", true).apply()
+                launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                val channelSettings = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                val settings = Intent(
+                    if (channelSettings) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
+                    else Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                ).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                if (channelSettings) settings.putExtra(Settings.EXTRA_CHANNEL_ID, RenewalReminders.CHANNEL_ID)
+                context.startActivity(settings)
             }
         },
         modifier = modifier,

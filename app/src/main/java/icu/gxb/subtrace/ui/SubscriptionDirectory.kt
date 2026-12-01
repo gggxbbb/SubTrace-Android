@@ -1,12 +1,17 @@
 package icu.gxb.subtrace.ui
 
 import android.content.Context
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,42 +22,44 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DateRange
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.material3.nonInteractiveScrollbar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.dp
+import icu.gxb.subtrace.R
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Overview
@@ -65,8 +72,6 @@ import icu.gxb.subtrace.platform.SubscriptionAvatar
 import java.math.BigDecimal
 import java.text.Collator
 import java.util.Locale
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 internal enum class SubscriptionFilter(val label: String) {
     ALL("全部"), ACTIVE("进行中"), DUE("临期"), EXPIRED("已到期"), UNKNOWN("待补金额"),
@@ -134,7 +139,10 @@ internal fun subscriptionOrder(sort: SubscriptionSort, ascending: Boolean): Comp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SubscriptionList(state: LedgerState, today: Long, selectedId: String? = null, open: (String) -> Unit) {
+internal fun SubscriptionList(
+    state: LedgerState, today: Long, selectedId: String? = null,
+    pages: LedgerPageCache = remember { LedgerPageCache() }, open: (String) -> Unit,
+) {
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("subscription-list", Context.MODE_PRIVATE) }
     var cards by remember { mutableStateOf(preferences.getBoolean("cards", false)) }
@@ -144,10 +152,11 @@ internal fun SubscriptionList(state: LedgerState, today: Long, selectedId: Strin
     var sort by rememberSaveable { mutableStateOf(SubscriptionSort.EXPIRY) }
     var ascending by rememberSaveable { mutableStateOf(true) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
-    val content by produceState<DirectoryContent?>(null, state, today) {
-        value = withContext(Dispatchers.Default) { directoryContent(state, today) }
+    LaunchedEffect(pages, state, today) {
+        pages.directory.refresh(state to today) { directoryContent(state, today) }
+        pages.warmCurrentMonth(state, today)
     }
-    val directory = content ?: return LoadingLedger()
+    val directory = pages.directory.current ?: return LoadingLedger()
     val rows = directory.rows
     val categories = remember(rows) { rows.map { it.subscription.category }.filter(String::isNotBlank).distinct().sorted() }
     val dueCount = rows.count { it.matches(SubscriptionFilter.DUE, today) }
@@ -159,24 +168,44 @@ internal fun SubscriptionList(state: LedgerState, today: Long, selectedId: Strin
         }.sortedWith(subscriptionOrder(sort, ascending))
     }
     val fontScale = LocalDensity.current.fontScale
+    val grid = rememberLazyGridState()
+    val motion = MaterialTheme.motionScheme
+    val scrollbar = grid.scrollIndicatorState?.let { Modifier.nonInteractiveScrollbar(it, Orientation.Vertical) } ?: Modifier
     val filtering = filter !in setOf(SubscriptionFilter.ALL, SubscriptionFilter.DUE, SubscriptionFilter.UNKNOWN) ||
         category.isNotEmpty() || sort != SubscriptionSort.EXPIRY || !ascending
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
       LazyVerticalGrid(
         columns = if (cards) GridCells.Adaptive(248.dp * fontScale.coerceAtLeast(1f)) else GridCells.Fixed(1),
-        modifier = Modifier.widthIn(max = 840.dp).fillMaxSize().testTag("subscription-directory"),
-        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 104.dp),
+        state = grid,
+        modifier = Modifier.widthIn(max = 840.dp).fillMaxSize().then(scrollbar).testTag("subscription-directory"),
+        contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 104.dp + LocalLedgerBottomInset.current),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(if (cards) 8.dp else 2.dp),
       ) {
         item(key = "overview", span = { GridItemSpan(maxLineSpan) }) { LedgerOverview(directory.overview, today, open) }
         if (rows.isEmpty()) {
-            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { EmptyPage("暂无订阅", Icons.Default.DateRange) }
+            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { EmptyPage("暂无订阅", Icons.Rounded.DateRange) }
             return@LazyVerticalGrid
         }
         item(key = "tools", span = { GridItemSpan(maxLineSpan) }) {
           Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LedgerSearchField(query, { query = it }, "搜索订阅", Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { showFilters = true }) {
+                        BadgedBox(badge = { if (filtering) Badge() }) {
+                            Icon(painterResource(R.drawable.ic_filter_list), "筛选与排序")
+                        }
+                    }
+                    IconToggleButton(checked = cards, onCheckedChange = {
+                        cards = it
+                        preferences.edit().putBoolean("cards", it).apply()
+                    }) {
+                        if (cards) Icon(Icons.AutoMirrored.Rounded.List, "切换为清单")
+                        else Icon(painterResource(R.drawable.ic_grid_view), "切换为卡片")
+                    }
+                }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(filter == SubscriptionFilter.DUE, {
                     filter = if (filter == SubscriptionFilter.DUE) SubscriptionFilter.ALL else SubscriptionFilter.DUE
                     query = ""; category = ""
@@ -185,26 +214,6 @@ internal fun SubscriptionList(state: LedgerState, today: Long, selectedId: Strin
                     filter = if (filter == SubscriptionFilter.UNKNOWN) SubscriptionFilter.ALL else SubscriptionFilter.UNKNOWN
                     query = ""; category = ""
                 }, label = { Text("待补金额 $unknownCount 笔") })
-            }
-            androidx.compose.material3.TextField(
-                value = query, onValueChange = { query = it }, singleLine = true,
-                label = { Text("搜索订阅") }, leadingIcon = { Icon(Icons.Default.Search, null) },
-                trailingIcon = if (query.isEmpty()) null else {
-                    { IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "清除搜索") } }
-                },
-                modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                ),
-            )
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                FilterChip(filtering, { showFilters = true }, label = { Text("筛选与排序") })
-                TextButton(onClick = {
-                    cards = !cards
-                    preferences.edit().putBoolean("cards", cards).apply()
-                }) { Text(if (cards) "切换为清单" else "切换为卡片") }
             }
           }
         }
@@ -230,41 +239,44 @@ internal fun SubscriptionList(state: LedgerState, today: Long, selectedId: Strin
             val monthly = if (subscription.status == SubscriptionStatus.ARCHIVED) "本月未计入报表" else
                 "本月摊销 " + (row.monthly?.let { displayAmount(it, directory.overview.currency) } ?: "金额未知")
             val active = subscription.id == selectedId
-            if (cards) Surface(
-                onClick = { open(subscription.id) },
-                modifier = Modifier.fillMaxWidth().animateItem().semantics { if (selectedId != null) selected = active },
-                shape = MaterialTheme.shapes.large,
-                color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-            ) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        SubscriptionAvatar(subscription, size = 48.dp)
-                        if (active) Icon(Icons.Default.Check, null)
-                    }
-                    Text(subscription.name, style = MaterialTheme.typography.titleLarge)
-                    Text(summary, style = MaterialTheme.typography.bodyMedium)
-                    Text("今日摊销 $daily · $monthly", style = MaterialTheme.typography.labelLarge)
-                }
-            } else SegmentedListItem(
-                selected = active, onClick = { open(subscription.id) },
-                shapes = ListItemDefaults.segmentedShapes(index, filtered.size),
-                modifier = Modifier.animateItem(),
-                leadingContent = { SubscriptionAvatar(subscription) },
-                trailingContent = if (active) ({ Icon(Icons.Default.Check, null) }) else null,
-                supportingContent = {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            AnimatedContent(
+                cards, modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
+                transitionSpec = { fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()) using null },
+                label = "订阅展示方式",
+            ) { asCard ->
+                if (asCard) Surface(
+                    onClick = { open(subscription.id) },
+                    modifier = Modifier.fillMaxWidth().semantics { if (selectedId != null) selected = active },
+                    shape = MaterialTheme.shapes.large,
+                    color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            SubscriptionAvatar(subscription, size = 48.dp)
+                            if (active) Icon(Icons.Rounded.Check, null)
+                        }
+                        Text(subscription.name, style = MaterialTheme.typography.titleLarge)
                         Text(summary, style = MaterialTheme.typography.bodyMedium)
-                        Text(if (sort == SubscriptionSort.MONTHLY) monthly else "今日摊销 $daily",
-                            style = MaterialTheme.typography.labelMedium)
+                        Text("今日摊销 $daily · $monthly", style = MaterialTheme.typography.labelLarge)
                     }
-                },
-            ) { Text(subscription.name, style = MaterialTheme.typography.titleMedium) }
+                } else SegmentedListItem(
+                    selected = active, onClick = { open(subscription.id) },
+                    shapes = ListItemDefaults.segmentedShapes(index, filtered.size),
+                    leadingContent = { SubscriptionAvatar(subscription) },
+                    trailingContent = if (active) ({ Icon(Icons.Rounded.Check, null) }) else null,
+                    supportingContent = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(summary, style = MaterialTheme.typography.bodyMedium)
+                            Text(if (sort == SubscriptionSort.MONTHLY) monthly else "今日摊销 $daily", style = MaterialTheme.typography.labelMedium)
+                        }
+                    },
+                ) { Text(subscription.name, style = MaterialTheme.typography.titleMedium) }
+            }
         }
       }
     }
-    if (showFilters) ModalBottomSheet(onDismissRequest = { showFilters = false },
-        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
+    if (showFilters) LedgerSheet(onDismiss = { showFilters = false }) { close ->
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("筛选与排序", style = MaterialTheme.typography.headlineSmall)
@@ -272,7 +284,7 @@ internal fun SubscriptionList(state: LedgerState, today: Long, selectedId: Strin
             if (categories.isNotEmpty()) SelectField("分类", category, listOf("") + categories, { it.ifEmpty { "全部" } }) { category = it }
             SelectField("排序字段", sort, SubscriptionSort.entries, SubscriptionSort::label) { sort = it }
             SelectField("顺序", ascending, listOf(true, false), { if (it) "升序" else "降序" }) { ascending = it }
-            Button(onClick = { showFilters = false }, modifier = Modifier.align(Alignment.End)) { Text("完成") }
+            Button(onClick = { close { showFilters = false } }, shapes = ButtonDefaults.shapes(), modifier = Modifier.align(Alignment.End)) { Text("完成") }
         }
     }
 }

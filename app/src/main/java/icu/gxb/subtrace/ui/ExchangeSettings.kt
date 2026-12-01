@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
@@ -68,7 +69,7 @@ internal fun ExchangeSettings(state: LedgerState, actions: LedgerActions) {
             }
         }
         FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = { code = ""; page = "rate" }) { Text("添加汇率") }
+            FilledTonalButton(onClick = { code = ""; page = "rate" }, shapes = ButtonDefaults.shapes()) { Text("添加汇率") }
             if (hasAutomatic) TextButton(enabled = !actions.busy, onClick = {
                 actions.run { actions.tell(ExchangeUpdates.refresh(actions.store, context).message) }
             }) { Text("立即刷新自动汇率") }

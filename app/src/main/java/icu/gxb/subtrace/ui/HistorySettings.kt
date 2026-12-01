@@ -4,6 +4,14 @@ import android.content.ContentResolver
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -16,18 +24,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.nonInteractiveScrollbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -91,21 +100,26 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
     var restoration by remember { mutableStateOf<RestorePreview?>(null) }
     val selected = record ?: selectedKind?.let { RecordRef(RecordKind.valueOf(it), selectedId) }
     val names = remember(revisions) { historyNames(revisions) }
-    val filtered = remember(revisions, selected) {
+    val days = remember(revisions, selected) {
         revisions.mapNotNull { revision ->
             revision.changesFor(selected).takeIf { it.isNotEmpty() || selected == null }?.let { revision to it }
-        }
+        }.groupBy { (revision, _) -> HISTORY_DAY.format(Instant.ofEpochMilli(revision.occurredAt)) }
     }
-    if (filtered.isEmpty() && selected == null) {
+    if (days.isEmpty() && selected == null) {
         EmptyPage("暂无修改记录", ImageVector.vectorResource(R.drawable.ic_history))
         return
     }
 
+    val list = rememberLazyListState()
+    val indicator = list.scrollIndicatorState
+    val scrollbar = if (indicator == null) Modifier else Modifier.nonInteractiveScrollbar(indicator, Orientation.Vertical)
+    val motion = MaterialTheme.motionScheme
+    val expansion = updateTransition(expandedId, label = "历史差异")
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val side = if (maxWidth >= 600.dp) 24.dp else 16.dp
-        LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+        LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxWidth().then(scrollbar), state = list,
             contentPadding = PaddingValues(start = side, end = side, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (selected != null) item {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     itemVerticalAlignment = Alignment.CenterVertically) {
@@ -116,42 +130,44 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
                     }) { Text("全部记录") }
                 }
             }
-            if (filtered.isEmpty()) item { Text("暂无修改记录", Modifier.padding(vertical = 16.dp)) }
-            filtered.forEachIndexed { index, (revision, differences) ->
-                val day = HISTORY_DAY.format(Instant.ofEpochMilli(revision.occurredAt))
-                val previous = filtered.getOrNull(index - 1)?.first
-                if (previous == null || day != HISTORY_DAY.format(Instant.ofEpochMilli(previous.occurredAt))) {
-                    item(key = "day/${revision.id}") {
-                        Column(Modifier.padding(top = 12.dp, bottom = 8.dp)) { Section(day) }
-                    }
+            if (days.isEmpty()) item { Text("暂无修改记录", Modifier.padding(vertical = 16.dp)) }
+            days.forEach { (day, revisionsOfDay) ->
+                item(key = "day/$day") {
+                    Column(Modifier.padding(top = 12.dp, bottom = 8.dp)) { Section(day) }
                 }
-                val expanded = expandedId == revision.id
-                item(key = revision.id) {
-                    SegmentedListItem(onClick = { expandedId = if (expanded) null else revision.id },
-                        shapes = ListItemDefaults.segmentedShapes(0, 1),
-                        modifier = Modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" },
-                        supportingContent = { Text("${HISTORY_CLOCK.format(Instant.ofEpochMilli(revision.occurredAt))} · ${summarize(differences)}") },
-                        trailingContent = { Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null) }) {
-                        Text(revision.description)
-                    }
-                }
-                if (expanded) {
-                    item(key = "restore/${revision.id}") {
-                        val deleted = differences.any { it.record == selected && it.kind == ChangeKind.DELETED }
-                        Column(Modifier.padding(horizontal = 12.dp)) {
-                            FilledTonalButton(enabled = !actions.busy, onClick = {
-                                actions.run { restoration = actions.store.previewRestore(revision.id, selected) }
-                            }) { Text(if (deleted) "恢复删除前版本" else "恢复此版本") }
+                revisionsOfDay.forEachIndexed { index, (revision, differences) ->
+                    val expanded = expandedId == revision.id
+                    item(key = revision.id) {
+                        SegmentedListItem(onClick = { expandedId = if (expanded) null else revision.id },
+                            shapes = ListItemDefaults.segmentedShapes(index, revisionsOfDay.size),
+                            modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec())
+                                .semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+                            supportingContent = { Text("${HISTORY_CLOCK.format(Instant.ofEpochMilli(revision.occurredAt))} · ${summarize(differences)}") },
+                            trailingContent = { DisclosureArrow(expanded) }) {
+                            Text(revision.description)
                         }
                     }
-                    items(differences, key = { "${revision.id}/${it.record.kind}/${it.record.id}" }) { difference ->
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            HistoryDifference(difference, names)
-                            if (selected == null) TextButton(onClick = {
-                                selectedKind = difference.record.kind.name
-                                selectedId = difference.record.id
-                            }) { Text("查看记录历史") }
+                    if (revision.id == expansion.currentState || revision.id == expansion.targetState) {
+                        item(key = "restore/${revision.id}") {
+                            val deleted = differences.any { it.record == selected && it.kind == ChangeKind.DELETED }
+                            expansion.RevisionSection(revision.id) {
+                                FilledTonalButton(enabled = !actions.busy, shapes = ButtonDefaults.shapes(),
+                                    modifier = Modifier.padding(horizontal = 12.dp), onClick = {
+                                        actions.run { restoration = actions.store.previewRestore(revision.id, selected) }
+                                    }) { Text(if (deleted) "恢复删除前版本" else "恢复此版本") }
+                            }
+                        }
+                        items(differences, key = { "${revision.id}/${it.record.kind}/${it.record.id}" }) { difference ->
+                            expansion.RevisionSection(revision.id) {
+                                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    HistoryDifference(difference, names)
+                                    if (selected == null) TextButton(onClick = {
+                                        selectedKind = difference.record.kind.name
+                                        selectedId = difference.record.id
+                                    }) { Text("查看记录历史") }
+                                }
+                            }
                         }
                     }
                 }
@@ -181,6 +197,16 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
             }) { Text("恢复") } },
             dismissButton = { TextButton(enabled = !actions.busy, onClick = { restoration = null }) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun Transition<String?>.RevisionSection(id: String, content: @Composable () -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    AnimatedVisibility(visible = { it == id },
+        enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.fastEffectsSpec()),
+        exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut(motion.fastEffectsSpec())) {
+        content()
     }
 }
 
@@ -275,7 +301,7 @@ internal fun SettingsAction(title: String, index: Int, count: Int, value: String
     SegmentedListItem(onClick = onClick, shapes = ListItemDefaults.segmentedShapes(index, count), enabled = enabled,
         leadingContent = icon?.let { { Icon(painterResource(it), null) } },
         supportingContent = value?.let { { Text(it) } },
-        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) }) { Text(title) }
+        trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) }) { Text(title) }
 }
 
 @Composable

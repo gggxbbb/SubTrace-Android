@@ -78,10 +78,13 @@ internal fun SubscriptionPayments(
     var showBreaks by rememberSaveable(subscription.id) { mutableStateOf(false) }
     var repairPreview by remember { mutableStateOf<LedgerState?>(null) }
     if (breaks.isNotEmpty()) {
-        FilterChip(showBreaks, { showBreaks = !showBreaks }, label = { Text("核对服务区间（${breaks.size}）") })
-        if (showBreaks) {
-            breaks.forEach { DetailLine(if (it.overlap) "服务重叠" else "服务空档", "${dateText(it.start)} 至 ${dateText(it.end)}（${it.end - it.start} 天）") }
-            TextButton(onClick = { repairPreview = state }) { Text("调整后续服务区间") }
+        FilterChip(showBreaks, { showBreaks = !showBreaks }, label = { Text("核对服务区间（${breaks.size}）") },
+            trailingIcon = { DisclosureArrow(showBreaks) })
+        RevealSection(showBreaks) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                breaks.forEach { DetailLine(if (it.overlap) "服务重叠" else "服务空档", "${dateText(it.start)} 至 ${dateText(it.end)}（${it.end - it.start} 天）") }
+                TextButton(onClick = { repairPreview = state }) { Text("调整后续服务区间") }
+            }
         }
     }
     repairPreview?.let { preview ->
@@ -111,15 +114,18 @@ internal fun SubscriptionPayments(
         }
     }
     if (payments.isNotEmpty()) {
-        FilterChip(showFilters, { showFilters = !showFilters }, label = { Text("筛选付费记录") })
-        if (showFilters) FormGroup {
-            TextField("搜索备注", note, { note = it })
-            val sources = remember(payments) { payments.map(Payment::source).distinct().sorted() }
-            SelectField("付款来源", source, listOf(null) + sources, { it?.let(::paymentSourceText) ?: "全部" }) { source = it }
-            DateField("付款起始日期", fromDay) { fromDay = it }
-            DateField("付款截止日期", untilDay) { untilDay = it }
-            if (fromDay != null && untilDay != null && fromDay!! > untilDay!!) SubscriptionFieldError("截止日期须在起始日期当天或之后")
-            TextButton(onClick = { note = ""; source = null; fromDay = null; untilDay = null }) { Text("清除付费筛选") }
+        FilterChip(showFilters, { showFilters = !showFilters }, label = { Text("筛选付费记录") },
+            trailingIcon = { DisclosureArrow(showFilters) })
+        RevealSection(showFilters) {
+            FormGroup {
+                TextField("搜索备注", note, { note = it })
+                val sources = remember(payments) { payments.map(Payment::source).distinct().sorted() }
+                SelectField("付款来源", source, listOf(null) + sources, { it?.let(::paymentSourceText) ?: "全部" }) { source = it }
+                DateField("付款起始日期", fromDay) { fromDay = it }
+                DateField("付款截止日期", untilDay) { untilDay = it }
+                if (fromDay != null && untilDay != null && fromDay!! > untilDay!!) SubscriptionFieldError("截止日期须在起始日期当天或之后")
+                TextButton(onClick = { note = ""; source = null; fromDay = null; untilDay = null }) { Text("清除付费筛选") }
+            }
         }
     }
     if (matches.isEmpty()) Text(if (payments.isEmpty()) "暂无付费记录" else "没有符合条件的付费记录")

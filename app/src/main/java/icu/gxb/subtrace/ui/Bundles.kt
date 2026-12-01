@@ -18,36 +18,28 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.vectorResource
@@ -67,7 +58,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.R
@@ -103,14 +93,16 @@ internal fun BundleList(state: LedgerState, selectedId: String? = null, open: (S
             columns = GridCells.Adaptive(280.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)),
             modifier = Modifier.widthIn(max = 1140.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(start = side, top = 12.dp, end = side, bottom = 100.dp),
+            contentPadding = PaddingValues(start = side, top = 12.dp, end = side, bottom = 100.dp + LocalLedgerBottomInset.current),
         ) {
             for (archived in listOf(false, true)) {
                 val group = ordered.filter { it.archived == archived }
                 if (archived && group.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Section("已归档") }
                 items(group, key = Bundle::id) { bundle ->
                     val subscriptions = members[bundle.id].orEmpty().map { state.subscriptions.getValue(it.subscriptionId) }
-                    BundleListItem(bundle, subscriptions.sortedBy(Subscription::name), selectedId?.let { it == bundle.id }, open)
+                    val motion = MaterialTheme.motionScheme
+                    BundleListItem(bundle, subscriptions.sortedBy(Subscription::name), selectedId?.let { it == bundle.id },
+                        Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()), open)
                 }
             }
         }
@@ -118,16 +110,16 @@ internal fun BundleList(state: LedgerState, selectedId: String? = null, open: (S
 }
 
 @Composable
-private fun BundleListItem(bundle: Bundle, members: List<Subscription>, selected: Boolean?, open: (String) -> Unit) {
+private fun BundleListItem(bundle: Bundle, members: List<Subscription>, selected: Boolean?, modifier: Modifier, open: (String) -> Unit) {
     Card(onClick = { open(bundle.id) },
-        modifier = Modifier.fillMaxWidth().semantics { if (selected != null) this.selected = selected },
+        modifier = modifier.fillMaxWidth().semantics { if (selected != null) this.selected = selected },
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = if (selected == true) MaterialTheme.colorScheme.secondaryContainer
-            else MaterialTheme.colorScheme.surfaceContainer)) {
+            else MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(bundle.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLargeEmphasized)
-                if (selected == true) Icon(Icons.Default.Check, null)
+                if (selected == true) Icon(Icons.Rounded.Check, null)
             }
             Text(moneyText(bundle.total), style = MaterialTheme.typography.titleMedium)
             Text("${dateText(bundle.startDay)} 至 ${dateText(bundle.endDay)}",
@@ -169,11 +161,11 @@ internal fun BundleDetail(
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = { navigate(Screen(Page.EDIT_BUNDLE, id)) }) {
-                Icon(Icons.Default.Edit, null)
+            Button(onClick = { navigate(Screen(Page.EDIT_BUNDLE, id)) }, shapes = ButtonDefaults.shapes()) {
+                Icon(Icons.Rounded.Edit, null)
                 Text("编辑", Modifier.padding(start = 8.dp))
             }
-            TextButton(onClick = { history(RecordKind.BUNDLE, id) }) { Text("修改历史") }
+            FilledTonalButton(onClick = { history(RecordKind.BUNDLE, id) }, shapes = ButtonDefaults.shapes()) { Text("修改历史") }
         }
         FormGroup {
             DetailLine("付款日期", dateText(bundle.paidDay))
@@ -187,7 +179,7 @@ internal fun BundleDetail(
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val stackAction = maxWidth < 344.dp * LocalDensity.current.fontScale
                     val paymentAction: @Composable () -> Unit = {
-                        TextButton(onClick = { navigate(Screen(Page.PAYMENT, payment.id)) }) { Text("付费详情") }
+                        OutlinedButton(onClick = { navigate(Screen(Page.PAYMENT, payment.id)) }, shapes = ButtonDefaults.shapes()) { Text("付费详情") }
                     }
                     SegmentedListItem(onClick = { navigate(Screen(Page.SUBSCRIPTION, subscription.id)) },
                         shapes = ListItemDefaults.segmentedShapes(index, payments.size),
@@ -202,16 +194,16 @@ internal fun BundleDetail(
                 }
             }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingsGroup("管理") {
             val archiveLabel = if (bundle.archived) "取消归档" else "归档"
-            TextButton(enabled = !actions.busy, onClick = {
+            ManagementAction(archiveLabel, ImageVector.vectorResource(if (bundle.archived) R.drawable.ic_unarchive else R.drawable.ic_archive),
+                0, 2, !actions.busy) {
                 actions.update("$archiveLabel ${bundle.name}") { current ->
                     val entry = requireNotNull(current.bundles[id]) { "找不到联合会员" }
                     current.copy(bundles = current.bundles + (id to entry.copy(archived = !bundle.archived)))
                 }
-            }) { Text(archiveLabel) }
-            TextButton(enabled = !actions.busy, onClick = { confirmingDeletion = true },
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("删除") }
+            }
+            ManagementAction("删除", Icons.Rounded.Delete, 1, 2, !actions.busy, destructive = true) { confirmingDeletion = true }
         }
     }
     if (confirmingDeletion) {
@@ -310,13 +302,13 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
         }
         preview?.exceptionOrNull()?.let { Text(it.message ?: "分摊金额无效", color = MaterialTheme.colorScheme.error) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = { choosing = true }, enabled = candidates.isNotEmpty() && !actions.busy) {
+            FilledTonalButton(onClick = { choosing = true }, shapes = ButtonDefaults.shapes(), enabled = candidates.isNotEmpty() && !actions.busy) {
                 Text("关联已有订阅")
             }
             OutlinedButton(onClick = {
                 drafts = drafts + BundleMemberDraft(newId(), false, "", start, end)
-            }, enabled = !actions.busy) {
-                Icon(Icons.Default.Add, null)
+            }, shapes = ButtonDefaults.shapes(), enabled = !actions.busy) {
+                Icon(Icons.Rounded.Add, null)
                 Text("新建子订阅", Modifier.padding(start = 6.dp))
             }
         }
@@ -354,7 +346,6 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MemberPicker(candidates: List<Subscription>, dismiss: () -> Unit, select: (Subscription) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -362,30 +353,23 @@ private fun MemberPicker(candidates: List<Subscription>, dismiss: () -> Unit, se
         val text = query.trim()
         candidates.filter { it.name.contains(text, true) || it.category.contains(text, true) }
     }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val sheet = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheet) {
+    LedgerSheet(onDismiss = dismiss) { close ->
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item(key = "title") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("关联已有订阅", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
-                    IconButton(onClick = dismiss) { Icon(Icons.Default.Close, "关闭订阅选择") }
+                    IconButton(onClick = { close(dismiss) }) { Icon(Icons.Rounded.Close, "关闭订阅选择") }
                 }
             }
             item(key = "search") {
-                OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
-                    singleLine = true, label = { Text("搜索名称或分类") }, leadingIcon = { Icon(Icons.Default.Search, null) },
-                    trailingIcon = if (query.isEmpty()) null else ({
-                        IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "清除搜索") }
-                    }), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }))
+                LedgerSearchField(query, { query = it }, "搜索名称或分类", Modifier.fillMaxWidth())
             }
             if (matches.isEmpty()) item(key = "empty") {
                 Text("没有匹配的订阅", Modifier.padding(vertical = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(matches, key = Subscription::id) { sub ->
-                ListItem(onClick = { select(sub) }, leadingContent = { SubscriptionAvatar(sub) },
+                ListItem(onClick = { close { select(sub) } }, leadingContent = { SubscriptionAvatar(sub) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     supportingContent = if (sub.category.isBlank()) null else ({ Text(sub.category) })) { Text(sub.name) }
             }
@@ -400,31 +384,33 @@ private fun MemberForm(draft: BundleMemberDraft, currency: String, share: String
     OutlinedCard(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
         ListItem(headlineContent = { Text(draft.name.ifBlank { "新建子订阅" }) },
             supportingContent = if (!expanded && share != null) ({ Text("分摊金额 · $share") }) else null,
-            trailingContent = { Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null) },
+            trailingContent = { DisclosureArrow(expanded) },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             modifier = Modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" }
                 .clickable(onClickLabel = if (expanded) "收起分摊设置" else "展开分摊设置") { expanded = !expanded })
-        if (expanded) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (!draft.existing) {
-                TextField("子订阅名称", draft.name, { change(draft.copy(name = it)) })
-                TextField("分类", draft.category, { change(draft.copy(category = it)) })
+        RevealSection(expanded) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!draft.existing) {
+                    TextField("子订阅名称", draft.name, { change(draft.copy(name = it)) })
+                    TextField("分类", draft.category, { change(draft.copy(category = it)) })
+                }
+                DateField("服务起始日", draft.startDay) { change(draft.copy(startDay = it)) }
+                ConnectedChoices(listOf(false, true), draft.duration != null, { if (it) "按天数" else "到期日" }) { byDuration ->
+                    if (byDuration) change(draft.copy(duration = draft.duration ?: (draft.endDay - draft.startDay).toString()))
+                    else change(draft.copy(endDay = draft.durationEnd() ?: draft.endDay, duration = null))
+                }
+                if (draft.duration == null) {
+                    DateField("到期日", draft.endDay) { change(draft.copy(endDay = it)) }
+                } else {
+                    TextField("权益天数", draft.duration, { change(draft.copy(duration = it)) }, KeyboardType.Number)
+                    draft.durationEnd()?.let { DetailLine("到期日", dateText(it)) }
+                }
+                TextField("标准价（$currency）", draft.weight, { change(draft.copy(weight = it)) }, KeyboardType.Decimal)
+                TextField("手填分摊（$currency）", draft.fixed, { change(draft.copy(fixed = it)) }, KeyboardType.Decimal)
+                share?.let { DetailLine("分摊金额", it) }
+                TextButton(onClick = remove, modifier = Modifier.align(Alignment.End)) { Text("移除") }
             }
-            DateField("服务起始日", draft.startDay) { change(draft.copy(startDay = it)) }
-            ConnectedChoices(listOf(false, true), draft.duration != null, { if (it) "按天数" else "到期日" }) { byDuration ->
-                if (byDuration) change(draft.copy(duration = draft.duration ?: (draft.endDay - draft.startDay).toString()))
-                else change(draft.copy(endDay = draft.durationEnd() ?: draft.endDay, duration = null))
-            }
-            if (draft.duration == null) {
-                DateField("到期日", draft.endDay) { change(draft.copy(endDay = it)) }
-            } else {
-                TextField("权益天数", draft.duration, { change(draft.copy(duration = it)) }, KeyboardType.Number)
-                draft.durationEnd()?.let { DetailLine("到期日", dateText(it)) }
-            }
-            TextField("标准价（$currency）", draft.weight, { change(draft.copy(weight = it)) }, KeyboardType.Decimal)
-            TextField("手填分摊（$currency）", draft.fixed, { change(draft.copy(fixed = it)) }, KeyboardType.Decimal)
-            share?.let { DetailLine("分摊金额", it) }
-            TextButton(onClick = remove, modifier = Modifier.align(Alignment.End)) { Text("移除") }
         }
     }
 }

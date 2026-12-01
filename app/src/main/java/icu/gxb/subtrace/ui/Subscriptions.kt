@@ -8,13 +8,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
+import icu.gxb.subtrace.R
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,9 +90,9 @@ internal fun SubscriptionDetail(
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Button(onClick = { navigate(Screen(Page.EDIT_PAYMENT, related = id)) }) { Text("登记付费") }
-            OutlinedButton(onClick = { navigate(Screen(Page.EDIT_SUBSCRIPTION, id)) }) { Text("编辑") }
-            TextButton(onClick = { history(RecordKind.SUBSCRIPTION, id) }) { Text("修改历史") }
+            Button(onClick = { navigate(Screen(Page.EDIT_PAYMENT, related = id)) }, shapes = ButtonDefaults.shapes()) { Text("登记付费") }
+            FilledTonalButton(onClick = { navigate(Screen(Page.EDIT_SUBSCRIPTION, id)) }, shapes = ButtonDefaults.shapes()) { Text("编辑") }
+            FilledTonalButton(onClick = { history(RecordKind.SUBSCRIPTION, id) }, shapes = ButtonDefaults.shapes()) { Text("修改历史") }
             LinkedAppOpenButton(subscription.linkedPackage)
         }
         FormGroup("服务信息") {
@@ -108,16 +115,18 @@ internal fun SubscriptionDetail(
         }
         Section("付费记录")
         SubscriptionPayments(state, subscription, payments, actions) { navigate(Screen(Page.PAYMENT, it)) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (subscription.status == SubscriptionStatus.ACTIVE) {
-                TextButton(onClick = { updateStatus(actions, id, SubscriptionStatus.CANCELLED) }) { Text("取消订阅") }
-            } else {
-                TextButton(onClick = { updateStatus(actions, id, SubscriptionStatus.ACTIVE) }) { Text("恢复订阅") }
+        SettingsGroup("管理") {
+            val archived = subscription.status == SubscriptionStatus.ARCHIVED
+            val count = if (archived) 2 else 3
+            val active = subscription.status == SubscriptionStatus.ACTIVE
+            ManagementAction(if (active) "取消订阅" else "恢复订阅", if (active) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                0, count, !actions.busy) {
+                updateStatus(actions, id, if (active) SubscriptionStatus.CANCELLED else SubscriptionStatus.ACTIVE)
             }
-            if (subscription.status != SubscriptionStatus.ARCHIVED) {
-                TextButton(onClick = { updateStatus(actions, id, SubscriptionStatus.ARCHIVED) }) { Text("归档") }
+            if (!archived) ManagementAction("归档", ImageVector.vectorResource(R.drawable.ic_archive), 1, count, !actions.busy) {
+                updateStatus(actions, id, SubscriptionStatus.ARCHIVED)
             }
-            TextButton(onClick = { confirmingDelete = true }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            ManagementAction("删除", Icons.Rounded.Delete, count - 1, count, !actions.busy, destructive = true) { confirmingDelete = true }
         }
     }
     if (confirmingDelete) ConfirmDialog(
@@ -226,33 +235,44 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     val reminderError = inputError { parseReminders(reminderDays) }
 
     ScrollPage {
-        TextField("订阅名称", name, { name = it }, error = nameError.takeIf { submitted })
-        LinkedAppField(linkedPackage, { linkedPackage = it }, onLabelSelected = { if (name.isBlank()) name = it })
-        SubscriptionIconField(name, linkedPackage, chosenIcon) { chosenIcon = it }
-        TextField("分类", category, { category = it })
+        FormGroup("基本信息") {
+            TextField("订阅名称", name, { name = it }, error = nameError.takeIf { submitted })
+            LinkedAppField(linkedPackage, { linkedPackage = it }, onLabelSelected = { if (name.isBlank()) name = it })
+            SubscriptionIconField(name, linkedPackage, chosenIcon) { chosenIcon = it }
+            TextField("分类", category, { category = it })
+        }
         FormGroup("计费设置") {
             SelectField("跟踪方式", mode, TrackingMode.entries, ::trackingModeText) { mode = it }
-            if (dateOnly) {
-                DateField("到期日", expiryDay) { expiryDay = it }
-                if (submitted && periodError != null) SubscriptionFieldError(periodError)
-            } else DateField("服务开始日期", start) { start = it }
-            if (cyclic) {
-                SelectField("周期单位", cycle, CycleUnit.entries, ::cycleText) { cycle = it }
-                TextField("周期长度", count, { count = it }, KeyboardType.Number, error = countError.takeIf { submitted })
-                MoneyFields("标准价（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" }, base, { base = it }, error = standardError.takeIf { submitted })
-                if (newEntry) ToggleLine("同时登记首笔付费", recordFirst) { recordFirst = it }
+            RevealSection(dateOnly) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DateField("到期日", expiryDay) { expiryDay = it }
+                    if (submitted && periodError != null) SubscriptionFieldError(periodError)
+                }
+            }
+            RevealSection(!dateOnly) { DateField("服务开始日期", start) { start = it } }
+            RevealSection(cyclic) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SelectField("周期单位", cycle, CycleUnit.entries, ::cycleText) { cycle = it }
+                    TextField("周期长度", count, { count = it }, KeyboardType.Number, error = countError.takeIf { submitted })
+                    MoneyFields("标准价（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" }, base, { base = it }, error = standardError.takeIf { submitted })
+                    if (newEntry) ToggleLine("同时登记首笔付费", recordFirst) { recordFirst = it }
+                }
             }
         }
-        if (showFirst) FormGroup("首笔付费") {
-            DateField("首笔服务开始日期", firstStart) { firstStartOverride = it }
-            DateField("到期日", firstEnd) { end = it }
-            if (submitted && periodError != null) SubscriptionFieldError(periodError)
-            DateField("付款日期", firstPaidDay) { firstPaidDay = it }
-            SelectField("付款来源", firstSource, listOf(PaymentSource.MANUAL, PaymentSource.PROMO), ::paymentSourceText) { firstSource = it }
-            SelectField("首笔金额", firstMode, choices, FirstAmount::label) { amountChoice = it }
-            if (firstMode == FirstAmount.ENTER) {
-                MoneyFields("首笔实付金额", firstAmount, { firstAmount = it; firstBase = "" }, firstCurrency, { firstCurrency = it; firstBase = "" },
-                    firstBase, { firstBase = it }, error = firstMoneyError.takeIf { submitted })
+        RevealSection(showFirst) {
+            FormGroup("首笔付费") {
+                DateField("首笔服务开始日期", firstStart) { firstStartOverride = it }
+                DateField("到期日", firstEnd) { end = it }
+                if (submitted && periodError != null) SubscriptionFieldError(periodError)
+                DateField("付款日期", firstPaidDay) { firstPaidDay = it }
+                SelectField("付款来源", firstSource, listOf(PaymentSource.MANUAL, PaymentSource.PROMO), ::paymentSourceText) { firstSource = it }
+                SelectField("首笔金额", firstMode, choices, FirstAmount::label) { amountChoice = it }
+                RevealSection(firstMode == FirstAmount.ENTER) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MoneyFields("首笔实付金额", firstAmount, { firstAmount = it; firstBase = "" }, firstCurrency, { firstCurrency = it; firstBase = "" },
+                            firstBase, { firstBase = it }, error = firstMoneyError.takeIf { submitted })
+                    }
+                }
             }
         }
         FormGroup("到期提醒") {

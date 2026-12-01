@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
             }
             SubTraceTheme(dark) {
                 ObserveInstalledApps {
-                    SubTraceApp(ledger.store, ledger.state, requestedSubscription.value) { requestedSubscription.value = null }
+                    SubTraceApp(ledger.store, ledger.state, requestedSubscription.value, ledger.pages) { requestedSubscription.value = null }
                 }
             }
         }

@@ -47,7 +47,7 @@ internal fun SubscriptionAvatar(
     icon: SubscriptionIcon?, name: String, packageName: String?, modifier: Modifier = Modifier, size: Dp = 40.dp,
 ) {
     if (icon == null) {
-        LinkedAppAvatar(packageName, modifier = modifier.size(size), fallbackText = name)
+        LinkedAppAvatar(packageName, modifier = modifier, fallbackText = name, size = size)
         return
     }
     val tone = when (icon) {

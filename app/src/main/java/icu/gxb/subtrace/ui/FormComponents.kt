@@ -1,5 +1,12 @@
 package icu.gxb.subtrace.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,11 +25,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.toShape
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -37,7 +47,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,10 +69,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error as describeError
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.domain.CycleUnit
@@ -94,12 +108,13 @@ internal fun LoadingLedger() {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun EmptyPage(message: String, icon: ImageVector? = null) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (icon != null) {
-                Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.secondaryContainer) {
+                Surface(shape = MaterialShapes.SoftBurst.toShape(), color = MaterialTheme.colorScheme.secondaryContainer) {
                     Icon(icon, null, Modifier.padding(18.dp).size(32.dp))
                 }
             }
@@ -111,8 +126,18 @@ internal fun EmptyPage(message: String, icon: ImageVector? = null) {
 
 @Composable
 internal fun Section(text: String) {
-    Text(text, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
+    Text(text, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMediumEmphasized,
         color = MaterialTheme.colorScheme.onSurface)
+}
+
+@Composable
+internal fun ManagementAction(label: String, icon: ImageVector, index: Int, count: Int,
+                             enabled: Boolean, destructive: Boolean = false, onClick: () -> Unit) {
+    val errorColor = MaterialTheme.colorScheme.error.takeIf { destructive && enabled }
+    SegmentedListItem(onClick = onClick, enabled = enabled, shapes = ListItemDefaults.segmentedShapes(index, count),
+        leadingContent = { Icon(icon, null, tint = errorColor ?: LocalContentColor.current) }) {
+        Text(label, color = errorColor ?: LocalContentColor.current)
+    }
 }
 
 @Composable
@@ -157,7 +182,7 @@ internal fun <T> SelectField(label: String, current: T, choices: List<T>, displa
             choices.forEachIndexed { index, value ->
                 SelectableDropdownMenuItem(selected = value == current, text = { Text(display(value)) },
                     shapes = MenuDefaults.itemShape(index, choices.size),
-                    selectedLeadingIcon = { Icon(Icons.Default.Check, null) },
+                    selectedLeadingIcon = { Icon(Icons.Rounded.Check, null) },
                     onClick = {
                         expanded = false
                         select(value)
@@ -171,15 +196,18 @@ internal fun <T> SelectField(label: String, current: T, choices: List<T>, displa
 @Composable
 internal fun DateField(label: String, day: Long?, change: (Long) -> Unit) {
     var picking by rememberSaveable { mutableStateOf(false) }
-    OutlinedCard(onClick = { picking = true }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(Icons.Default.DateRange, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Column {
-                Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(day?.let(::dateText) ?: "选择日期", style = MaterialTheme.typography.bodyLarge)
-            }
-        }
+    val value = day?.let(::dateText) ?: "选择日期"
+    val interaction = remember { MutableInteractionSource() }
+    val labelPadding = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() / 2 }
+    Box(Modifier.fillMaxWidth().clickable(interactionSource = interaction, indication = LocalIndication.current, role = Role.Button) { picking = true }
+        .padding(top = labelPadding).heightIn(min = OutlinedTextFieldDefaults.MinHeight), propagateMinConstraints = true) {
+        OutlinedTextFieldDefaults.DecorationBox(
+            value = value, innerTextField = { Text(value, style = MaterialTheme.typography.bodyLarge) },
+            enabled = true, singleLine = true, visualTransformation = VisualTransformation.None,
+            interactionSource = interaction, label = { Text(label) },
+            trailingIcon = { Icon(Icons.Rounded.DateRange, null) },
+            container = { OutlinedTextFieldDefaults.Container(true, false, interaction, Modifier.fillMaxWidth()) },
+        )
     }
     if (picking) {
         val picker = rememberDatePickerState(initialSelectedDateMillis = (day ?: BeijingCalendar.today()) * MILLIS_PER_DAY)
@@ -223,13 +251,15 @@ internal fun MoneyFields(
             TextField(currencyLabel, currency, setCurrency)
         }
     }
-    if (code.isNotEmpty() && code != main) {
-        TextField(conversionLabel ?: "折算金额（$main）", base, setBase, KeyboardType.Decimal)
-        val hint = if (rate != null) {
-            val exchangeRate = ledger.fx.display(rate.toBase.toBigDecimal())
-            "1 $code = ${exchangeRate.stripTrailingZeros().toPlainString()} $main"
-        } else baseHint
-        if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall)
+    RevealSection(code.isNotEmpty() && code != main) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            TextField(conversionLabel ?: "折算金额（$main）", base, setBase, KeyboardType.Decimal)
+            val hint = if (rate != null) {
+                val exchangeRate = ledger.fx.display(rate.toBase.toBigDecimal())
+                "1 $code = ${exchangeRate.stripTrailingZeros().toPlainString()} $main"
+            } else baseHint
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
@@ -259,12 +289,16 @@ internal fun ConfirmDialog(title: String, message: String, confirm: String, dism
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SaveButton(busy: Boolean, onClick: () -> Unit) {
-    Button(onClick = onClick, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+    val effects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    Button(onClick = onClick, shapes = ButtonDefaults.shapes(), enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
         .semantics { if (busy) stateDescription = "正在保存" }) {
-        if (busy) CircularProgressIndicator(Modifier.size(24.dp), color = LocalContentColor.current, strokeWidth = 2.dp)
-        else Icon(Icons.Default.Check, null)
+        AnimatedContent(busy, transitionSpec = { fadeIn(effects) togetherWith fadeOut(effects) }, label = "保存状态") { saving ->
+            if (saving) LoadingIndicator(Modifier.size(24.dp), color = LocalContentColor.current)
+            else Icon(Icons.Rounded.Check, null)
+        }
         Spacer(Modifier.width(8.dp))
         Text("保存")
     }

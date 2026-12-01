@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">SubTrace</string>
+    <style name="Theme.SubTrace" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">#315DA8</item>
+    </style>
+</resources>

@@ -1,0 +1,20 @@
+<resources>
+    <string name="linked_app_title">关联应用</string>
+    <string name="linked_app_empty">选择本机应用</string>
+    <string name="linked_app_unavailable">%1$s · 无法启动</string>
+    <string name="linked_app_choose">选择应用</string>
+    <string name="linked_app_search">搜索应用名或软件包名</string>
+    <string name="linked_app_no_results">没有符合条件的应用</string>
+    <string name="linked_app_remove">解除关联</string>
+    <string name="linked_app_open">打开应用</string>
+    <string name="linked_app_open_failed">无法打开关联应用</string>
+    <string name="renewal_notification_channel">订阅到期提醒</string>
+    <string name="renewal_notification_today">%1$s 今天到期</string>
+    <string name="renewal_notification_in_days">%1$s 将在 %2$d 天后到期</string>
+    <string name="renewal_notification_date">到期日 %1$s</string>
+    <string name="renewal_permission_title">到期通知</string>
+    <string name="renewal_permission_enabled">已启用</string>
+    <string name="renewal_permission_disabled">已停用</string>
+    <string name="renewal_permission_settings">系统设置</string>
+    <string name="renewal_permission_enable">开启通知</string>
+</resources>

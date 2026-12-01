@@ -1,0 +1,169 @@
+# SubTrace 隐私政策 / Privacy Policy
+
+[中文](#隐私政策) | [English](#privacy-policy)
+
+---
+
+## 隐私政策
+
+**生效日期**：2026 年 12 月 1 日  
+**最后更新日期**：2026 年 12 月 1 日  
+**应用名称**：SubTrace  
+**Android 应用包名**：`icu.gxb.subtrace`  
+**开发者**：gggxbbb
+
+### 1. 概述
+
+SubTrace 是一款仅在本地设备运行的个人订阅账本应用。我们高度重视并保护您的隐私。本隐私政策旨在清晰说明本应用对数据的处理方式、所使用的系统权限、数据安全措施以及您的控制权。
+
+**核心承诺：SubTrace 不会收集、上传、追踪、出售或向任何开发者服务器或第三方共享您的任何个人数据或使用数据。**
+
+### 2. 数据收集与共享声明（对应 Google Play 数据安全说明）
+
+- **不收集任何用户数据**：本应用无需注册或登录账号，不会将任何个人信息、财务或订阅账目内容、应用活动记录、位置信息、设备或其他标识符、崩溃日志或诊断信息传输离开您的设备。
+- **不与第三方共享数据**：我们不出售、出租或以任何形式向第三方共享用户数据。
+- **无第三方追踪或广告 SDK**：本应用未集成任何广告、数据分析、用户画像、归因或崩溃上报 SDK。
+
+### 3. 本地数据处理与存储
+
+您在 SubTrace 中创建和管理的所有内容均**仅在您的设备本地处理并存储**，包括：
+
+- 订阅条目、付款与退款记录、服务周期及账本版本历史（存储在应用私有 Room 数据库中）；
+- 自定义订阅图标、汇率配置与基准币种设置；
+- 本地外观偏好、通知投递状态、已关联应用的本地名称/图标缓存及汇率刷新状态（存储在应用私有本地存储中）。
+
+本应用不会将这些数据上传至开发者服务器。
+
+### 4. 权限与系统能力说明
+
+SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用以下系统能力：
+
+1. **已安装应用可见性（`<queries>`，应用关联功能）**  
+   SubTrace **未申请** `QUERY_ALL_PACKAGES` 权限，仅声明了面向桌面可启动应用（`ACTION_MAIN` / `CATEGORY_LAUNCHER`）的受限查询范围。当您主动选择将某笔订阅关联到已安装应用时，系统仅在本地读取应用名称和系统图标供您选择，并仅在本地缓存所选关联应用的图标与名称。已安装应用列表不会被收集、共享或传输至设备外部。
+2. **通知权限（`POST_NOTIFICATIONS`，可选）**  
+   仅用于通过 Android 本地后台任务（WorkManager）在您的设备上按计划发送订阅到期提醒。本应用不使用任何远程推送服务（如 FCM）。
+3. **系统图片选择器与文件选择器（Photo Picker / SAF）**  
+   当您为订阅挑选自定义图片，或手动导出/导入 JSON 账本备份与 CSV 报表时，本应用仅通过 Android 系统原生选择器访问您明确指定的单个图片或文件，不申请广泛的文件存储读写权限。
+4. **网络访问权限（`INTERNET`，仅用于可选的外币汇率获取）**  
+   - **默认离线**：如果您不使用外币汇率获取功能（未手动点击获取报价，且未为外币开启“每日自动更新”），SubTrace 不会发起任何网络请求，可完全离线运行。
+   - **触发条件与请求内容**：仅当您主动获取汇率或为外币启用自动更新时，应用才会向默认公共汇率接口（[ExchangeRate-API](https://www.exchangerate-api.com)，`https://open.er-api.com/v6/latest/{base}`）或您自行填写的自定义 HTTPS 接口发起标准 HTTPS `GET` 请求。请求中仅包含三位基准币种代码（例如 `CNY`、`USD`），**不包含任何个人信息、订阅内容、账号信息或设备标识符**。
+   - **第三方服务端说明**：与任何标准网络请求一样，上述第三方汇率服务提供方（或您自行配置的接口服务端）可能会按其自身隐私政策接收常规网络层元数据（例如 IP 地址、请求时间等）。如您希望应用完全不产生任何网络流量，可全程使用手动汇率并保持自动更新关闭。
+
+### 5. 数据安全措施
+
+- **系统沙盒隔离**：所有由应用管理的本地数据均存放在 Android 应用私有存储目录中，受操作系统沙盒机制及您的设备级安全机制（如锁屏密码与系统文件级加密）保护。
+- **禁用自动云备份与自动迁移**：本应用显式禁用了 Android 系统自动云备份（`allowBackup="false"`）及设备间自动数据提取规则（`data_extraction_rules.xml`），防止您的账本数据在未经您主动操作的情况下被自动同步至云端。
+- **传输加密**：可选的汇率获取功能强制要求使用 HTTPS（TLS）加密传输，应用会拒绝非 HTTPS 的接口地址。
+- **手动导出文件的安全提示**：您通过系统文件选择器导出的 JSON 备份文件与 CSV 报表文件为未加密的明文文件，其存储位置与分享行为完全由您控制，请妥善保管您导出的文件。
+
+### 6. 数据保留与删除政策
+
+- **无账号与无云端留存**：SubTrace 不提供账号体系，也不在任何远程服务器上存储用户数据，因此不存在需要申请删除的云端账号或服务器留存数据。
+- **本地留存期限**：您的账本与设置数据仅保留在您的设备本地，直至您主动修改或删除。
+- **如何删除全部数据**：
+  - 您可随时在应用内编辑或删除单条订阅记录及关联信息；
+  - 如需彻底删除应用在本地保存的全部数据，请前往 Android **系统设置 > 应用 > SubTrace > 存储和缓存 > 清除存储空间**，或直接卸载 SubTrace；
+  - 您此前手动导出至设备存储或云盘的 JSON 备份文件与 CSV 文件独立于应用私有目录，需由您自行管理或删除。
+
+### 7. 儿童隐私
+
+SubTrace 并非面向儿童设计的应用，且不会有意或无意地收集任何年龄段用户（包括 13 周岁以下儿童或您所在司法管辖区规定之法定数字同意年龄以下的未成年人）的个人信息。
+
+### 8. 您的隐私权利
+
+由于 SubTrace 不收集、不上传也不在服务器端保存任何个人数据，开发者不持有您的任何个人信息。无论您受何种隐私法规保护（包括但不限于 GDPR、CCPA/CPRA、中华人民共和国个人信息保护法等），您均可在设备本地直接、即时地行使访问、导出（JSON/CSV）、更正和完全删除数据的全部权利。
+
+### 9. 隐私政策的变更
+
+如因应用功能调整或合规要求需要更新本隐私政策，我们将在本页面发布更新后的版本，并同步更新顶部的“最后更新日期”。重大变更将在生效前通过更新说明提示您。
+
+### 10. 联系我们
+
+如果您对本隐私政策或 SubTrace 的隐私保护有任何疑问、建议或反馈，请通过以下方式联系开发者：
+
+- **开发者**：gggxbbb
+- **隐私联系邮箱**：<gggxbbb@gmail.com>
+- **问题反馈（GitHub Issues）**：<https://github.com/gggxbbb/SubTrace-Android/issues>
+
+---
+
+## Privacy Policy
+
+**Effective Date:** December 1, 2026  
+**Last Updated:** December 1, 2026  
+**Application:** SubTrace  
+**Android Package Name:** `icu.gxb.subtrace`  
+**Developer:** gggxbbb
+
+### 1. Overview
+
+SubTrace is a local-first personal subscription ledger app that operates directly on your device. We respect and protect your privacy. This Privacy Policy explains how SubTrace handles data, what system permissions it uses, how local data is protected, and how you control your data.
+
+**Core Commitment: SubTrace does not collect, upload, track, sell, or share any personal or usage data with any developer server or third party.**
+
+### 2. Data Collection & Sharing (Google Play Data Safety Alignment)
+
+- **No Data Collected:** SubTrace requires no account or sign-in and does not transmit any personal information, financial or subscription records, app activity, location data, device or other identifiers, crash logs, or diagnostics off your device.
+- **No Data Shared:** We do not sell, rent, or share user data with any third party.
+- **No Third-Party Tracking or Ad SDKs:** SubTrace contains no advertising, analytics, profiling, attribution, or crash-reporting SDKs.
+
+### 3. On-Device Data Processing & Storage
+
+All information you create and manage in SubTrace is **processed and stored exclusively on your device**, including:
+
+- Subscription entries, payment/refund records, billing periods, and ledger version history (stored in the app's private local Room database);
+- Custom subscription icons, exchange rate settings, and base currency configuration;
+- Appearance preferences, local reminder delivery states, locally cached names/icons of linked apps, and exchange rate refresh status (stored in app-private local storage).
+
+None of this data is transmitted to the developer.
+
+### 4. Permissions & System Capabilities
+
+SubTrace follows the principle of least privilege and uses the following Android capabilities only when needed for local functionality:
+
+1. **Installed Apps Visibility (`<queries>`, App Linking Feature)**  
+   SubTrace does **not** request the `QUERY_ALL_PACKAGES` permission. It declares only a scoped `<queries>` intent (`ACTION_MAIN` / `CATEGORY_LAUNCHER`) to list launchable apps locally when you choose to link a subscription to an installed app. This is used solely on-device to display app names and system icons for your selection and to cache the selected app's label/icon locally. Your installed apps list is never collected, shared, or transmitted off your device.
+2. **Notifications (`POST_NOTIFICATIONS`, Optional)**  
+   Used solely to deliver locally scheduled subscription renewal reminders via Android WorkManager. No remote push notification service (such as FCM) is used.
+3. **System Photo Picker & Document Picker (Photo Picker / SAF)**  
+   When selecting a custom subscription icon or manually exporting/importing JSON backups and CSV reports, SubTrace uses Android's native system pickers to access only the specific image or file you explicitly choose, without requesting broad storage permissions.
+4. **Internet Access (`INTERNET`, Optional Exchange Rate Fetching Only)**  
+   - **Offline by Default:** If you do not manually fetch exchange rates and do not enable daily automatic updates for foreign currencies, SubTrace makes no network requests and operates completely offline.
+   - **What Is Sent:** Only when you explicitly fetch quotes or enable automatic daily updates for a foreign currency does the app send a standard HTTPS `GET` request to the default public exchange rate provider ([ExchangeRate-API](https://www.exchangerate-api.com), `https://open.er-api.com/v6/latest/{base}`) or a custom HTTPS URL configured by you. The request contains only the 3-letter base currency code (e.g., `CNY`, `USD`) and **includes no personal information, subscription records, account info, or device identifiers**.
+   - **Third-Party Endpoint Notice:** As with any standard HTTPS request, the third-party exchange rate provider (or your custom endpoint) may receive standard network metadata (such as your IP address and request timestamp) governed by its own privacy policy. If you prefer strictly zero network traffic, use manual exchange rates and keep automatic updates disabled.
+
+### 5. Data Security
+
+- **OS Sandboxing:** All app-managed local data is stored within Android's app-private sandbox and protected by the operating system's sandboxing and your device-level security (such as screen lock and Android file-based encryption).
+- **Cloud Backup & Auto-Transfer Disabled:** Android Auto Backup (`allowBackup="false"`) and automatic device-to-device data extraction (`data_extraction_rules.xml`) are explicitly disabled so your ledger data is not automatically synced to cloud storage without your action.
+- **Encryption in Transit:** Optional exchange rate requests strictly enforce HTTPS (TLS); non-HTTPS URLs are rejected by the app.
+- **User-Exported Files:** JSON backups and CSV reports you manually export via the system document picker are unencrypted plain-text files saved to locations you choose. Please store and share exported files securely.
+
+### 6. Data Retention & Deletion Policy
+
+- **No Accounts & No Server Retention:** SubTrace does not offer user accounts and stores no data on remote servers, so there is no remote account or server-side personal data retained by the developer.
+- **On-Device Retention:** Your ledger data remains on your device only for as long as you choose to keep it.
+- **How to Delete Your Data:**
+  - You can edit or delete individual subscription entries inside the app at any time.
+  - To permanently delete all app-managed local data, go to Android **Settings > Apps > SubTrace > Storage & cache > Clear storage**, or uninstall SubTrace.
+  - Any JSON backup or CSV files you previously exported to external storage or cloud drives remain independent of the app's private storage and can be managed or deleted directly by you.
+
+### 7. Children's Privacy
+
+SubTrace is not directed to children and does not knowingly or unknowingly collect personal information from anyone, including children under 13 (or the applicable minimum age of digital consent in your jurisdiction, such as 13–16 in the EEA/UK).
+
+### 8. Your Privacy Rights
+
+Because SubTrace collects no personal data and maintains no server-side storage, the developer holds no personal information about you. Regardless of applicable privacy laws (including GDPR, CCPA/CPRA, PIPL, and others), you exercise direct, immediate control on your device to access, export (JSON/CSV), modify, and permanently delete all of your local data.
+
+### 9. Changes to This Privacy Policy
+
+If future updates to the app or legal requirements necessitate changes to this Privacy Policy, the revised policy will be posted at this location with an updated "Last Updated" date. Material changes will be highlighted in release notes when applicable.
+
+### 10. Contact Us
+
+If you have any questions, requests, or concerns regarding this Privacy Policy or SubTrace's privacy practices, please contact the developer:
+
+- **Developer:** gggxbbb
+- **Privacy Contact Email:** <gggxbbb@gmail.com>
+- **Issue Tracker (GitHub Issues):** <https://github.com/gggxbbb/SubTrace-Android/issues>

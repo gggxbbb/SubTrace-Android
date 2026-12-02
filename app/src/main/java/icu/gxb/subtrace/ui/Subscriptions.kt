@@ -87,7 +87,7 @@ internal fun SubscriptionDetail(
     val estimated = isEstimatedRenewal(subscription, payments)
     val todayCost = Billing.costOn(subscription, payments, today)
     val (shares, personal) = remember(payments) { payments.filter { it.amount != null || it.refund != null }.partition { it.source == PaymentSource.BUNDLE } }
-    val currentPlan = Billing.currentPlan(subscription, payments, today)
+    val currentPlan = Billing.currentPlanDetails(subscription, payments, today)
     val delete = rememberEntryDeletion(state, id, null, actions, "删除订阅", "删除订阅 ${subscription.name}",
         "已删除订阅", "从账本移除「${subscription.name}」及其服务记录。可以从修改历史恢复。", back) { current ->
         require(current.payments.values.none { it.subscriptionId == id && it.bundleId != null }) {
@@ -100,7 +100,7 @@ internal fun SubscriptionDetail(
             SubscriptionAvatar(subscription, size = 64.dp)
             Column(Modifier.weight(1f)) {
                 Text(subscription.name, style = MaterialTheme.typography.headlineSmall)
-                if (currentPlan != subscription.name && currentPlan.isNotBlank()) Text(currentPlan)
+                if (currentPlan.name != subscription.name && currentPlan.name.isNotBlank()) Text(currentPlan.name)
                 if (expiry != null) {
                     Text("${dateText(expiry)} 到期")
                 } else if (estimated && subscription.status == SubscriptionStatus.ACTIVE) {
@@ -144,10 +144,10 @@ internal fun SubscriptionDetail(
             } else if (payments.none { it.onlyExpiry && it.startDay == subscription.startDay }) {
                 DetailLine("开始日期", dateText(subscription.startDay))
             }
-            if (subscription.mode == TrackingMode.CYCLE) {
-                DetailLine("计费周期", cycleFrequency(subscription.cycleUnit, subscription.cycleCount))
+            currentPlan.term?.let { term ->
+                DetailLine("计费周期", cycleFrequency(term.unit, term.count))
             }
-            subscription.standardPrice?.let { DetailLine("标准价", moneyText(it)) }
+            currentPlan.standardPrice?.let { DetailLine("标准价", moneyText(it)) }
             DetailLine("到期提醒", subscription.remindDays.takeIf { it.isNotEmpty() }?.joinToString("、") { "${it} 天" } ?: "关闭")
         }
         Section("服务记录")

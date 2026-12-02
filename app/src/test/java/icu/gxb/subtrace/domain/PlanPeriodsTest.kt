@@ -210,4 +210,25 @@ class PlanPeriodsTest {
         val short = lite.copy(planName = null, startDay = day("2026-12-01"), endDay = day("2027-02-28"))
         assertEquals(day("2028-02-29"), Billing.renewalEnd(yearly, listOf(short), short.endDay))
     }
+
+    @Test
+    fun detailChangesFromLegacyMonthlyToAnnualOnlyWhenUpgradeTakesEffect() {
+        val monthly = subscription.copy(mode = TrackingMode.CYCLE, cycleUnit = CycleUnit.MONTH, standardPrice = money("100"))
+        val original = lite.copy(amount = null, planName = null, term = null)
+        val yearly = ServiceTerm(CycleUnit.YEAR)
+        val upgraded = standard("150", "50").copy(term = yearly)
+        val rows = listOf(original, upgraded)
+        assertEquals(CurrentPlan("Lite", ServiceTerm(CycleUnit.MONTH), money("100")), Billing.currentPlanDetails(monthly, rows, upgraded.paidDay))
+        assertEquals(CurrentPlan("Standard", yearly), Billing.currentPlanDetails(monthly, rows, upgraded.startDay))
+        assertEquals(CurrentPlan("Standard", null), Billing.currentPlanDetails(monthly, listOf(original, upgraded.copy(term = null)), change))
+        assertEquals(CurrentPlan("Standard", null), Billing.currentPlanDetails(monthly, rows, upgraded.endDay))
+        assertEquals(CurrentPlan(monthly.name, ServiceTerm(CycleUnit.MONTH), money("100")), Billing.currentPlanDetails(monthly, emptyList(), change))
+        assertEquals(money("100"), Billing.renewalAmount(monthly, rows, change - 1, "Lite"))
+        assertNull(Billing.renewalAmount(monthly, rows, upgraded.endDay, "Standard"))
+        val normal = upgraded.copy(id = "normal", paidDay = upgraded.endDay, startDay = upgraded.endDay,
+            endDay = day("2030-07-02"), amount = money("190"), upgrade = null)
+        assertEquals(money("190"), Billing.renewalAmount(monthly, rows + normal, normal.endDay, "Standard"))
+        assertNull(Billing.currentPlanDetails(monthly, rows + normal, normal.startDay).standardPrice)
+        assertEquals(money("100"), monthly.standardPrice)
+    }
 }

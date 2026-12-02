@@ -7,6 +7,8 @@ import java.time.temporal.ChronoUnit
 
 data class UpgradeSource(val paymentId: String?, val planName: String, val startDay: Long, val endDay: Long)
 
+internal data class CurrentPlan(val name: String, val term: ServiceTerm?, val standardPrice: Money? = null)
+
 data class UpgradeBreakdown(
     val remaining: BigDecimal?,
     val transfer: BigDecimal?,
@@ -29,11 +31,28 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
 
     fun name(payment: Payment): String = payment.planName ?: successor[payment.id]?.upgrade?.previousPlan ?: subscription.name
 
-    fun currentPlan(day: Long): String {
+    fun currentPlan(day: Long): CurrentPlan {
         val available = rows.filter { it.startDay <= day && (end(it) > it.startDay || it.onlyExpiry) }
         val recent = compareBy(Payment::startDay, { it.upgrade != null }, Payment::id)
-        return (available.filter { day < end(it) }.maxWithOrNull(recent) ?: available.maxWithOrNull(recent))
-            ?.let(::name) ?: successor[null]?.upgrade?.previousPlan ?: subscription.name
+        val active = available.filter { day < end(it) }.maxWithOrNull(recent)
+        val label = (active ?: available.maxWithOrNull(recent))?.let(::name) ?: successor[null]?.upgrade?.previousPlan ?: subscription.name
+        val firstChange = upgrades.filter { it.startDay <= day }.minOfOrNull(Payment::startDay)
+        val original = firstChange == null || (active != null && active.startDay < firstChange)
+        val term = active?.term ?: if (original && subscription.mode == TrackingMode.CYCLE)
+            ServiceTerm(subscription.cycleUnit, subscription.cycleCount) else null
+        return CurrentPlan(label, term, subscription.standardPrice.takeIf { original })
+    }
+
+    fun renewalAmount(day: Long, requestedPlan: String?): Money? {
+        val current = currentPlan(day)
+        val target = requestedPlan ?: current.name
+        val firstPlanChange = upgrades.filter { it.planName == target && it.startDay <= day }.minOfOrNull(Payment::startDay)
+        val last = rows.filter { row ->
+            row.amount != null && row.upgrade == null && row.source != PaymentSource.BUNDLE &&
+                row.startDay <= day && name(row) == target && (firstPlanChange == null || row.startDay >= firstPlanChange ||
+                    row.planName != null || successor[row.id]?.upgrade?.previousPlan == target)
+        }.maxWithOrNull(compareBy(Payment::paidDay, Payment::startDay, Payment::id))
+        return last?.amount ?: current.standardPrice.takeIf { current.name == target }
     }
 
     fun sources(day: Long, editingId: String?): List<UpgradeSource> {
@@ -119,7 +138,7 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
     }
 
     fun renewalEnd(start: Long, requestedPlan: String?, selectedTerm: ServiceTerm?, upgrade: Boolean, sourceId: String?): Long? {
-        val target = requestedPlan ?: currentPlan(start)
+        val target = requestedPlan ?: currentPlan(start).name
         val candidates = rows.filter { !it.onlyExpiry && name(it) == target && it.startDay < start && end(it) > it.startDay }
             .sortedWith(compareByDescending<Payment> { it.startDay }.thenByDescending { it.id })
         val legacyTerm = if (subscription.mode == TrackingMode.CYCLE) ServiceTerm(subscription.cycleUnit, subscription.cycleCount) else null

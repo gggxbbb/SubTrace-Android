@@ -85,7 +85,13 @@ object Billing {
         PlanPeriods(subscription, payments).name(payment)
 
     fun currentPlan(subscription: Subscription, payments: Collection<Payment>, day: Long): String =
+        currentPlanDetails(subscription, payments, day).name
+
+    internal fun currentPlanDetails(subscription: Subscription, payments: Collection<Payment>, day: Long): CurrentPlan =
         PlanPeriods(subscription, payments).currentPlan(day)
+
+    internal fun renewalAmount(subscription: Subscription, payments: Collection<Payment>, day: Long, planName: String): Money? =
+        PlanPeriods(subscription, payments).renewalAmount(day, planName)
 
     fun upgradeSources(subscription: Subscription, payments: Collection<Payment>, day: Long,
                        editingId: String? = null): List<UpgradeSource> =

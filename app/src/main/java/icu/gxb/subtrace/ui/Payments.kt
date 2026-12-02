@@ -166,9 +166,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     var nextPlan by rememberSaveable(id) { mutableStateOf(payment?.planName.orEmpty()) }
     var previousPlanOverride by rememberSaveable(id) { mutableStateOf(originalChange?.previousPlan) }
     val previousPlan = previousPlanOverride ?: selected?.planName.orEmpty()
-    val prior = related.filter { it.amount != null && it.upgrade == null && it.source != PaymentSource.BUNDLE &&
-        Billing.planName(subscription, it, related) == ordinaryPlan }.maxByOrNull { it.paidDay }
-    val suggestion = if (upgrading) null else prior?.amount ?: subscription.standardPrice
+    val suggestion = if (upgrading) null else Billing.renewalAmount(subscription, related, start, ordinaryPlan)
     var amount by rememberSaveable(id) { mutableStateOf(payment?.amount?.amount.orEmpty()) }
     var currency by rememberSaveable(id) { mutableStateOf(payment?.amount?.currency ?: suggestion?.currency ?: state.fx.baseCurrency) }
     var base by rememberSaveable(id) { mutableStateOf(payment?.amount?.let(state.fx::inputBase).orEmpty()) }

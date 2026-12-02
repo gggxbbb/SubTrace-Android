@@ -1,7 +1,10 @@
 package icu.gxb.subtrace.ui
 
 import android.content.ContentValues
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Environment
+import android.os.PatternMatcher
 import android.provider.MediaStore
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
@@ -52,8 +55,19 @@ class SettingsFlowTest {
         compose.onNode(hasText("账本概况") and hasClickAction()).performScrollTo().performClick()
         compose.onNodeWithText("付费记录").assertIsDisplayed()
         compose.onNodeWithText("关闭").performClick()
-        compose.onNode(hasText("隐私说明") and hasClickAction()).performScrollTo().performClick()
-        compose.onNodeWithText("账本数据保存在本机，应用默认离线运行。").assertIsDisplayed()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val policy = IntentFilter(Intent.ACTION_VIEW).apply {
+            addDataScheme("https")
+            addDataAuthority("github.com", null)
+            addDataPath("/gggxbbb/SubTrace-Android/blob/main/PRIVACY.md", PatternMatcher.PATTERN_LITERAL)
+        }
+        val monitor = instrumentation.addMonitor(policy, null, false)
+        try {
+            compose.onNode(hasText("隐私协议") and hasClickAction()).performScrollTo().performClick()
+            compose.waitUntil(5_000) { monitor.hits == 1 }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+        }
     }
 
     @Test

@@ -380,7 +380,9 @@ internal fun SettingsScreen(
                 actions.run { uriHandler.openUri(PROJECT_URL) }
             }
             SettingsAction("账本概况", 2, 4) { about = "ledger" }
-            SettingsAction("隐私说明", 3, 4) { about = "privacy" }
+            SettingsAction("隐私协议", 3, 4) {
+                actions.run { uriHandler.openUri("$PROJECT_URL/blob/main/PRIVACY.md") }
+            }
         }
     }
 
@@ -415,18 +417,6 @@ internal fun SettingsScreen(
                 confirmButton = { TextButton(onClick = dismissAbout) { Text("关闭") } },
             )
         }
-        "privacy" -> AlertDialog(
-            onDismissRequest = dismissAbout,
-            title = { Text("隐私说明") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("账本数据保存在本机，应用默认离线运行。")
-                    Text("应用没有广告或追踪 SDK。")
-                    Text("手动获取外币汇率或开启自动更新时，应用通过 HTTPS 请求汇率服务。")
-                }
-            },
-            confirmButton = { TextButton(onClick = dismissAbout) { Text("关闭") } },
-        )
     }
 
     incoming?.let { preview ->

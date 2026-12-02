@@ -27,7 +27,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.fitInside
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -96,6 +96,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.WindowInsetsRulers
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -520,7 +521,8 @@ internal fun SubTraceApp(
                                 val isActiveRoute = tabHome == activeTab && route == activeRoute
                                 val closeDetail = back.takeIf { primaryDetail && multiPane && isActiveRoute }
                                 Box(Modifier.fillMaxSize().padding(routePadding)
-                                    .consumeWindowInsets(PaddingValues(bottom = bottom)).imePadding().then(observeScroll)) {
+                                    .consumeWindowInsets(PaddingValues(bottom = bottom))
+                                    .fitInside(WindowInsetsRulers.Ime.current).then(observeScroll)) {
                                     CompositionLocalProvider(
                                         LocalLedger provides ledger,
                                         LocalLedgerBottomInset provides listInset,

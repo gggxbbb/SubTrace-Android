@@ -46,6 +46,7 @@ import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.platform.newId
 import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.domain.saveSubscription
+import icu.gxb.subtrace.domain.subscriptionCategories
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import icu.gxb.subtrace.platform.SubscriptionIconField
 import icu.gxb.subtrace.platform.rememberIconDraft
@@ -182,6 +183,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     val today = BeijingCalendar.today()
     var name by rememberSaveable(id) { mutableStateOf(existing?.name.orEmpty()) }
     var category by rememberSaveable(id) { mutableStateOf(existing?.category.orEmpty()) }
+    val categories = remember(state.subscriptions) { state.subscriptions.values.subscriptionCategories().keys.toList() }
     var linkedPackage by rememberSaveable(id) { mutableStateOf(existing?.linkedPackage) }
     var chosenIcon by rememberIconDraft(id, existing?.icon)
     var mode by rememberSaveable(id) { mutableStateOf(existing?.mode ?: TrackingMode.CYCLE) }
@@ -239,7 +241,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
             TextField("订阅名称", name, { name = it }, error = nameError.takeIf { submitted })
             LinkedAppField(linkedPackage, { linkedPackage = it }, onLabelSelected = { if (name.isBlank()) name = it })
             SubscriptionIconField(name, linkedPackage, chosenIcon) { chosenIcon = it }
-            TextField("分类", category, { category = it })
+            SubscriptionCategoryField(category, categories) { category = it }
         }
         FormGroup("计费设置") {
             SelectField("跟踪方式", mode, TrackingMode.entries, ::trackingModeText) { mode = it }
@@ -283,7 +285,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
             submitted = true
             if (listOfNotNull(nameError, countError, standardError, firstMoneyError, periodError, reminderError).isNotEmpty()) return@SaveButton
             val subscription = Subscription(
-                id = existing?.id ?: newId(), name = name.trim(), category = category.trim(),
+                id = existing?.id ?: newId(), name = name.trim(), category = if (category in categories) category else category.trim(),
                 startDay = if (dateOnly) existing?.startDay ?: requireNotNull(expiryDay) else start,
                 mode = mode, expiryDay = expiryDay.takeIf { dateOnly },
                 cycleUnit = cycle, cycleCount = if (cyclic) requireNotNull(length) else 1,

@@ -8,6 +8,27 @@ import org.junit.Test
 
 class SubscriptionChangesTest {
     @Test
+    fun categoryChangeRequiresCurrentMembersAndTheRequestedKindOfDestination() {
+        val member = Subscription("video", "视频", "影音", startDay = 10)
+        val added = Subscription("music", "音乐", "影音", startDay = 10)
+        val destination = Subscription("game", "游戏", "娱乐", startDay = 10)
+        val ledger = LedgerState(subscriptions = listOf(member, added, destination).associateBy(Subscription::id))
+        val members = setOf(member.id, added.id)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            ledger.changeSubscriptionCategory("影音", "娱乐", setOf(member.id), merging = true)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ledger.changeSubscriptionCategory("影音", "娱乐", members, merging = false)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ledger.changeSubscriptionCategory("影音", "媒体", members, merging = true)
+        }
+        val merged = ledger.changeSubscriptionCategory("影音", "娱乐", members, merging = true)
+        assertEquals(3, merged.subscriptions.values.subscriptionCategories().getValue("娱乐").size)
+    }
+
+    @Test
     fun capturedEntriesProduceTheSameLedgerAndRetriesDoNotDuplicatePayments() {
         val subscription = Subscription("video", "视频", startDay = 10)
         val empty = LedgerState()

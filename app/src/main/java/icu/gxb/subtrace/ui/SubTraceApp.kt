@@ -119,7 +119,7 @@ internal enum class Page(val title: String) {
     SUBSCRIPTIONS("订阅"), SUBSCRIPTION("订阅详情"), EDIT_SUBSCRIPTION("编辑订阅"),
     PAYMENT("付费详情"), EDIT_PAYMENT("编辑付费"), BUNDLES("联合会员"),
     BUNDLE("联合会员详情"), EDIT_BUNDLE("编辑联合会员"), REPORTS("报表"),
-    SETTINGS("设置"), HISTORY("修改历史"),
+    SETTINGS("设置"), HISTORY("修改历史"), CATEGORIES("分类管理"),
 }
 
 @Serializable
@@ -438,7 +438,10 @@ internal fun SubTraceApp(
                                             Page.EDIT_BUNDLE -> BundleForm(ledger, route.id, actions, back)
                                             Page.REPORTS -> ReportScreen(ledger, actions, businessDay, pages = pages,
                                                 onPeriodLabel = { reportPeriod = it }) { navigate(Screen(Page.SUBSCRIPTION, it)) }
-                                            Page.SETTINGS -> SettingsScreen(ledger, actions) { navigate(Screen(Page.HISTORY)) }
+                                            Page.SETTINGS -> SettingsScreen(ledger, actions,
+                                                showHistory = { navigate(Screen(Page.HISTORY)) },
+                                                showCategories = { navigate(Screen(Page.CATEGORIES)) })
+                                            Page.CATEGORIES -> SubscriptionCategoriesScreen(ledger, actions)
                                             Page.HISTORY -> HistoryScreen(actions, route.id.takeIf(String::isNotEmpty)?.let {
                                                 RecordRef(RecordKind.valueOf(route.related), it)
                                             })

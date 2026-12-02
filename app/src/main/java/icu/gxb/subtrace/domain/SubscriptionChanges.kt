@@ -1,5 +1,25 @@
 package icu.gxb.subtrace.domain
 
+internal fun Collection<Subscription>.subscriptionCategories(): Map<String, List<Subscription>> =
+    filter { it.category.isNotBlank() }.groupBy(Subscription::category).toSortedMap()
+
+internal fun LedgerState.changeSubscriptionCategory(
+    source: String,
+    target: String,
+    members: Set<String>,
+    merging: Boolean,
+): LedgerState {
+    require(source.isNotBlank() && source != target) { "请选择要修改的分类" }
+    val current = subscriptions.filterValues { it.category == source }
+    require(members.isNotEmpty() && current.keys == members) { "分类下的订阅已变更，请重新确认" }
+    if (merging) {
+        require(target.isNotBlank() && subscriptions.values.any { it.category == target }) { "目标分类已变更，请重新选择" }
+    } else if (target.isNotEmpty()) {
+        require(target.isNotBlank() && subscriptions.values.none { it.category == target }) { "已有同名分类，请使用合并" }
+    }
+    return copy(subscriptions = subscriptions + current.mapValues { (_, subscription) -> subscription.copy(category = target) })
+}
+
 internal fun LedgerState.saveSubscription(
     subscription: Subscription,
     previous: Subscription?,

@@ -228,7 +228,7 @@ private fun HistoryDifference(difference: RecordDiff, names: Map<RecordRef, Stri
 }
 
 @Composable
-internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHistory: () -> Unit) {
+internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHistory: () -> Unit, showCategories: () -> Unit) {
     val context = LocalContext.current
     val resolver = context.contentResolver
     var incoming by remember { mutableStateOf<ImportPreview?>(null) }
@@ -265,11 +265,12 @@ internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHist
         PreferenceSection("通知") { RenewalNotificationPermission() }
         ExchangeSettings(state, actions)
         PreferenceSection("账本与备份") {
-            SettingsAction("修改历史", 0, 3, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
-            SettingsAction("导出备份", 1, 3, icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
+            SettingsAction("分类管理", 0, 4, icon = R.drawable.ic_filter_list, enabled = !actions.busy, onClick = showCategories)
+            SettingsAction("修改历史", 1, 4, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
+            SettingsAction("导出备份", 2, 4, icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
                 exportDocument.launch("SubTrace-备份-${dateText(BeijingCalendar.today())}.json")
             }
-            SettingsAction("导入备份", 2, 3, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
+            SettingsAction("导入备份", 3, 4, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
                 importDocument.launch(arrayOf(JSON_MEDIA_TYPE, "text/plain"))
             }
         }

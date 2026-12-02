@@ -159,6 +159,9 @@ internal fun SubscriptionList(
     val directory = pages.directory.current ?: return LoadingLedger()
     val rows = directory.rows
     val categories = remember(rows) { rows.map { it.subscription.category }.filter(String::isNotBlank).distinct().sorted() }
+    LaunchedEffect(category, categories) {
+        if (category.isNotEmpty() && category !in categories) category = ""
+    }
     val dueCount = rows.count { it.matches(SubscriptionFilter.DUE, today) }
     val unknownCount = rows.filter { it.matches(SubscriptionFilter.UNKNOWN, today) }.sumOf(SubscriptionRow::unknownPayments)
     val filtered = remember(rows, category, query, filter, sort, ascending, today) {

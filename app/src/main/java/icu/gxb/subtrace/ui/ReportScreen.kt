@@ -107,6 +107,9 @@ private enum class ReportExport(val title: String) {
 
 internal data class ReportRange(val start: Long, val endExclusive: Long, val label: String)
 
+internal fun ReportRange.through(today: Long): ReportRange =
+    if (today in start until endExclusive) copy(endExclusive = today + 1) else this
+
 internal data class ReportPage(val report: Report, val difference: BigDecimal?) {
     val paymentKeys: List<String> = buildList {
         val occurrences = mutableMapOf<Pair<Long, String>, Int>()
@@ -152,20 +155,21 @@ internal fun ReportScreen(
     var selectedAnchor by rememberSaveable { mutableStateOf<Long?>(null) }
     var customStart by rememberSaveable { mutableLongStateOf(LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()) }
     var customEnd by rememberSaveable { mutableLongStateOf(today) }
-    val range = reportRange(period, selectedAnchor ?: today, customStart, customEnd)
+    var wholePeriod by rememberSaveable { mutableStateOf(false) }
+    val calendarRange = reportRange(period, selectedAnchor ?: today, customStart, customEnd)
+    val range = if (period == ReportPeriod.CUSTOM || wholePeriod) calendarRange else calendarRange.through(today)
     val currentRange = reportRange(period, today, customStart, customEnd)
     var trendDay by rememberSaveable(range.start, range.endExclusive) { mutableStateOf<Long?>(null) }
     val customError = when {
         period != ReportPeriod.CUSTOM -> null
         customStart > customEnd -> "结束日期必须在开始日期当天或之后"
-        customEnd > today -> "结束日期不能晚于今天"
         else -> null
     }
     val request = remember(state, period, range) { ReportRequest(state, period, range) }
     LaunchedEffect(pages, request, customError) {
         if (customError == null) pages.report.refresh(request, request::calculate)
     }
-    val page = pages.report.current
+    val page = pages.report.current?.takeIf { it.report.startDay == range.start && it.report.endExclusive == range.endExclusive }
     var waitingForFirstPage by remember { mutableStateOf(false) }
     LaunchedEffect(page == null, customError) {
         waitingForFirstPage = false
@@ -224,8 +228,8 @@ internal fun ReportScreen(
                         ReportPeriod.MONTH -> selectedAnchor = null
                         ReportPeriod.YEAR -> if (period == ReportPeriod.CUSTOM) selectedAnchor = range.start
                         ReportPeriod.CUSTOM -> {
-                            customStart = minOf(range.start, today)
-                            customEnd = minOf(range.endExclusive - 1, today)
+                            customStart = range.start
+                            customEnd = range.endExclusive - 1
                         }
                     }
                     period = choice
@@ -252,6 +256,11 @@ internal fun ReportScreen(
                                 Text(if (period == ReportPeriod.MONTH) "回到本月" else "回到今年")
                             }
                         }
+                        if (today in calendarRange.start until calendarRange.endExclusive - 1) {
+                            ConnectedChoices(listOf(false, true), wholePeriod, { whole ->
+                                if (whole) "完整期间" else "截至今天"
+                            }) { wholePeriod = it }
+                        }
                     }
                 }
             }
@@ -266,25 +275,27 @@ internal fun ReportScreen(
                 if (wide && hasTrend) {
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            ReportTotals(page, Modifier.weight(0.9f))
+                            ReportTotals(page, Modifier.weight(0.9f), today)
                             ReportChart(report, Modifier.weight(1.1f), today, trendDay) { trendDay = it }
                         }
                     }
                 } else {
-                    item { ReportTotals(page, Modifier.fillMaxWidth()) }
+                    item { ReportTotals(page, Modifier.fillMaxWidth(), today) }
                     if (hasTrend) item { ReportChart(report, Modifier.fillMaxWidth(), today, trendDay) { trendDay = it } }
                 }
                 if (report.categories.isNotEmpty()) {
-                    item { Box(Modifier.padding(top = 12.dp)) { Section("分类占比") } }
+                    item { Box(Modifier.padding(top = 12.dp)) {
+                        Section(if (report.categories.first().share == null) "分类净摊销（占比不适用）" else "分类占比")
+                    } }
                     items(report.categories, key = { "category:${it.name}" }) { category ->
-                        val share = animateFloatAsState(category.share.toFloat().coerceIn(0f, 1f), motion.defaultSpatialSpec(), label = "分类占比")
                         Column(Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec())
                             .padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            DetailLine(category.name, "${currency(category.cost)} · ${percent(category.share)}")
-                            LinearProgressIndicator(
-                                progress = { share.value.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            val share = category.share
+                            if (share == null) DetailLine(category.name, currency(category.cost)) else {
+                                DetailLine(category.name, "${currency(category.cost)} · ${percent(share)}")
+                                val progress = animateFloatAsState(share.toFloat(), motion.defaultSpatialSpec(), label = "分类占比")
+                                LinearProgressIndicator(progress = { progress.value.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                            }
                         }
                     }
                 }
@@ -299,7 +310,8 @@ internal fun ReportScreen(
                         modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
                         leadingContent = state.subscriptions[item.id]?.let { { SubscriptionAvatar(it) } },
                         supportingContent = {
-                            Text("${item.category} · 日均 ${currency(item.daily)} · ${percent(item.share)}",
+                            val share = item.share?.let { " · ${percent(it)}" }.orEmpty()
+                            Text("${item.category} · 日均 ${currency(item.daily)}$share",
                                 style = MaterialTheme.typography.bodyMedium.tabularNumbers())
                         },
                     ) { DetailLine(item.name, currency(item.cost), mergeDescendants = false) }
@@ -338,15 +350,17 @@ internal fun ReportScreen(
 }
 
 @Composable
-private fun ReportTotals(page: ReportPage, modifier: Modifier) {
+private fun ReportTotals(page: ReportPage, modifier: Modifier, today: Long) {
     val report = page.report
     fun currency(amount: BigDecimal) = displayAmount(amount, report.baseCurrency)
     Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AmountFigure("摊销成本", currency(report.totalAmortized))
+            Text("${dateText(report.startDay)} 至 ${dateText(report.endExclusive - 1)}",
+                style = MaterialTheme.typography.labelLarge)
+            AmountFigure(if (report.endExclusive > today + 1) "已登记服务摊销" else "摊销成本", currency(report.totalAmortized))
             page.difference?.let { difference ->
-                DetailLine("较上期", (if (difference.signum() > 0) "+" else "") + percent(difference))
+                DetailLine("较上期同期", (if (difference.signum() > 0) "+" else "") + percent(difference))
             }
             DetailLine("实付净额", currency(report.totalPaid))
             if (report.unallocated.signum() > 0) DetailLine("其中待分摊", currency(report.unallocated))
@@ -608,9 +622,14 @@ internal fun reportRange(period: ReportPeriod, anchor: Long, customStart: Long, 
     }
 }
 
-private fun previousRange(period: ReportPeriod, current: ReportRange): ReportRange = when (period) {
+internal fun previousRange(period: ReportPeriod, current: ReportRange): ReportRange = when (period) {
     ReportPeriod.CUSTOM -> ReportRange(current.start - (current.endExclusive - current.start), current.start, "")
-    else -> reportRange(period, shiftPeriod(current.start, period, -1), current.start, current.endExclusive - 1)
+    else -> {
+        val previous = reportRange(period, shiftPeriod(current.start, period, -1), current.start, current.endExclusive - 1)
+        val full = reportRange(period, current.start, current.start, current.endExclusive - 1)
+        if (current.endExclusive == full.endExclusive) previous else
+            previous.copy(endExclusive = shiftPeriod(current.endExclusive - 1, period, -1) + 1)
+    }
 }
 
 private fun shiftPeriod(anchor: Long, period: ReportPeriod, amount: Long): Long {

@@ -1,0 +1,72 @@
+package icu.gxb.subtrace.platform
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import icu.gxb.subtrace.MainActivity
+import icu.gxb.subtrace.data.LedgerStore
+import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.TrackingMode
+import java.util.regex.Pattern
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+
+class ReminderAuthorizationTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    @Test
+    fun firstReminderOffersPermissionAndDenialPreservesLedger() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        assumeTrue(Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+        val device = UiDevice.getInstance(instrumentation)
+        val previous = context.getSharedPreferences("renewal_permission", Context.MODE_PRIVATE)
+        val wasAsked = previous.getBoolean("asked", false)
+        val id = newId()
+        val today = BeijingCalendar.today()
+        val subscription = Subscription(id, "授权验证", startDay = today, mode = TrackingMode.DATE_ONLY,
+            expiryDay = today + 3, remindDays = emptyList())
+        LedgerStore.open(context).use { store ->
+            runBlocking { store.update("添加授权验证订阅") { it.copy(subscriptions = it.subscriptions + (id to subscription)) } }
+            try {
+                previous.edit().remove("asked").commit()
+                val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, id)
+                ActivityScenario.launch<MainActivity>(intent).use {
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("累计实付净额").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("编辑").performScrollTo().performClick()
+                    compose.onNodeWithText("提前 3 天").performScrollTo().performClick()
+                    compose.onNodeWithText("已停用").performScrollTo().assertIsDisplayed()
+                    compose.onNodeWithText("保存").performClick()
+                    val deny = By.res(Pattern.compile(".+:id/permission_deny_button"))
+                    requireNotNull(device.wait(Until.findObject(deny), 10_000)) { "系统未显示通知授权弹窗" }.click()
+                    assertEquals(listOf(3), runBlocking { store.state.first().subscriptions.getValue(id).remindDays })
+                    assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS))
+                    compose.onNodeWithText("编辑").performScrollTo().performClick()
+                    compose.onNodeWithText("已停用").performScrollTo().assertIsDisplayed()
+                }
+            } finally {
+                if (wasAsked) previous.edit().putBoolean("asked", true).commit() else previous.edit().remove("asked").commit()
+                runBlocking { store.update("移除授权验证订阅") { it.copy(subscriptions = it.subscriptions - id) } }
+            }
+        }
+    }
+}

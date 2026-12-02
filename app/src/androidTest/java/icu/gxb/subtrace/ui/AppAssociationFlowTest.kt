@@ -82,7 +82,7 @@ class AppAssociationFlowTest {
         }
     }
 
-    private fun save() = compose.onNodeWithText("保存").performScrollTo().performClick()
+    private fun save() = compose.onNodeWithText("保存").performClick()
 
     @Test
     fun visiblePickerAndDetailsFollowPackageChanges() {

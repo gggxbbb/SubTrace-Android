@@ -12,8 +12,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -21,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.MainActivity
@@ -71,23 +76,53 @@ class AdaptiveShowcaseTest {
             try {
                 ActivityScenario.launch(MainActivity::class.java).use { activity ->
                     val directory = compose.onNodeWithTag("subscription-directory")
-                    compose.waitUntil(20_000) { compose.onAllNodesWithText("本月实付").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(20_000) { compose.onAllNodesWithText("本月实付", substring = true).fetchSemanticsNodes().isNotEmpty() }
                     val dayReport = Reports.calculate(runBlocking { store.state.first() }, today, today + 1)
-                    compose.onNode(hasText("当日日均摊销") and hasText(displayAmount(dayReport.totalAmortized, dayReport.baseCurrency)))
+                    compose.onAllNodes(hasText("今日摊销", substring = true) and
+                        hasText(displayAmount(dayReport.totalAmortized, dayReport.baseCurrency), substring = true)).onFirst()
                         .assertIsDisplayed()
                     directory.assertIsDisplayed()
                     val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
                     var widthDp = 0f
+                    var compact = false
                     var rtl = false
                     activity.onActivity {
                         widthDp = it.window.decorView.width / it.resources.displayMetrics.density
+                        compact = it.window.decorView.height / it.resources.displayMetrics.density < 520 ||
+                            it.resources.configuration.fontScale >= 1.4f
                         rtl = it.window.decorView.layoutDirection == View.LAYOUT_DIRECTION_RTL
                     }
                     val wide = widthDp >= 600
+                    if (compact) {
+                        val filter = compose.onNodeWithContentDescription("筛选与排序").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                        val create = compose.onNodeWithContentDescription("新建订阅").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                        assertTrue("新建与筛选按钮必须能独立点击", !filter.overlaps(create))
+                        val firstRow = compose.onAllNodesWithTag("subscription-row").onFirst()
+                            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                        assertTrue("首条订阅应出现在首页内", firstRow.height > 0 && firstRow.top >= filter.bottom)
+                        val first = directoryContent(runBlocking { store.state.first() }, today).rows
+                            .filter { it.matches(SubscriptionFilter.ALL, today) }
+                            .minWith(subscriptionOrder(SubscriptionSort.ATTENTION, true, today))
+                        val inRow = hasAnyAncestor(hasTestTag("subscription-row"))
+                        val title = compose.onNode(inRow and hasText(first.subscription.name), useUnmergedTree = true)
+                        val viewport = compose.onRoot().getUnclippedBoundsInRoot()
+                        assertTrue("首条订阅的名称应完整可见", title.getUnclippedBoundsInRoot().bottom <= viewport.bottom)
+                        val amount = first.daily?.let { displayAmount(it, dayReport.baseCurrency) } ?: "金额未知"
+                        val figure = compose.onAllNodes(inRow and hasText(amount), useUnmergedTree = true).onFirst()
+                        assertTrue("首条订阅的金额应完整可见", figure.getUnclippedBoundsInRoot().bottom <= viewport.bottom)
+                    }
                     val reportNav = compose.onNode(hasClickAction() and hasText("报表"))
                     val nav = reportNav.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                     if (wide) assertTrue(if (rtl) nav.center.x > root.width * 0.75f else nav.center.x < root.width * 0.25f)
                     else assertTrue(nav.center.y > root.height * 0.75f)
+                    if (wide && compact) {
+                        val viewport = compose.onRoot().getUnclippedBoundsInRoot()
+                        for (title in listOf("订阅", "联合会员", "报表")) {
+                            val item = compose.onNode(hasClickAction() and hasText(title)).getUnclippedBoundsInRoot()
+                            assertTrue("$title 导航项应完整可见", item.top >= viewport.top && item.bottom <= viewport.bottom)
+                            assertTrue("$title 应保留完整触控区域", item.bottom - item.top >= 48.dp)
+                        }
+                    }
                     compose.onNode(hasClickAction() and hasText("订阅")).assertIsSelected()
                     capture(profile, "overview")
                     val selected = hasClickAction() and hasText(spotify.first.name)
@@ -109,7 +144,7 @@ class AdaptiveShowcaseTest {
                     reportNav.assertIsSelected()
                     val start = LocalDate.ofEpochDay(today).withDayOfMonth(1)
                     val state = runBlocking { store.state.first() }
-                    val report = Reports.calculate(state, start.toEpochDay(), start.plusMonths(1).toEpochDay())
+                    val report = Reports.calculate(state, start.toEpochDay(), today + 1)
                     val paid = displayAmount(report.totalPaid, report.baseCurrency)
                     assertTrue(report.totalPaid.signum() > 0)
                     compose.onNode(hasText("实付净额") and hasText(paid)).assertIsDisplayed()

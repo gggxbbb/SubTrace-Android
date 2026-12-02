@@ -67,7 +67,7 @@ class SubscriptionCategoryFlowTest {
                     compose.onNode(hasText("订阅名称") and hasSetTextAction()).performScrollTo().performTextReplacement(newName)
                     compose.onNode(hasText("分类") and hasSetTextAction()).performScrollTo().performTextReplacement("影音")
                     compose.onNode(hasText(source) and hasAnyAncestor(isPopup())).performClick()
-                    compose.onNodeWithText("保存").performScrollTo().performClick()
+                    compose.onNodeWithText("保存").performClick()
                     val newSubscription = runBlocking {
                         withTimeout(10_000) { store.state.first { state -> state.subscriptions.values.any { it.name == newName } } }
                             .subscriptions.values.single { it.name == newName }

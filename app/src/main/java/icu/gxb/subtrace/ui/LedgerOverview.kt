@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.domain.Overview
 import icu.gxb.subtrace.platform.SubscriptionAvatar
@@ -53,11 +54,16 @@ internal fun summaryLines(overview: Overview, today: Long): List<SummaryLine> = 
             1L -> "明天"
             else -> " $days 天后"
         }
-        add(SummaryLine("${subscription.name}${whenDue}到期，续费后请登记", subscription.id))
+        val event = if (imminent.estimated) "预计续费" else "到期，续费后请登记"
+        add(SummaryLine("${subscription.name}${whenDue}$event", subscription.id))
     }
     overview.overdue?.let {
-        val whenExpired = if (it.day == today) "今天已到期" else "已于 ${dateText(it.day)} 到期"
-        add(SummaryLine("${it.subscription.name}${whenExpired}，续费后请登记", it.subscription.id))
+        val event = when {
+            it.estimated -> "预计续费日为 ${dateText(it.day)}，请核对续费情况"
+            it.day == today -> "今天已到期，续费后请登记"
+            else -> "已于 ${dateText(it.day)} 到期，续费后请登记"
+        }
+        add(SummaryLine("${it.subscription.name}$event", it.subscription.id))
     }
     if (overview.missingPayments.isNotEmpty()) {
         add(SummaryLine("有 ${overview.missingPayments.size} 笔付款待补金额", overview.missingPayments.first().subscriptionId))
@@ -69,7 +75,8 @@ internal fun summaryLines(overview: Overview, today: Long): List<SummaryLine> = 
             -1 -> add(SummaryLine("较上月同期少 ${displayAmount(change.abs(), overview.currency)}"))
         }
         overview.upcoming.firstOrNull()?.let {
-            add(SummaryLine("下一项到期的是${it.subscription.name}，到期日为 ${dateText(it.day)}", it.subscription.id))
+            val event = if (it.estimated) "预计续费" else "到期"
+            add(SummaryLine("${it.subscription.name}将于 ${dateText(it.day)} $event", it.subscription.id))
         }
     }
 }
@@ -91,21 +98,34 @@ internal fun AmountFigure(label: String, value: String, large: Boolean = true) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun LedgerOverview(overview: Overview, today: Long, open: (String) -> Unit) {
+internal fun LedgerOverview(overview: Overview, today: Long, compact: Boolean, open: (String) -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var trendDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    val dailyLabel = if (overview.hasUnknownCostToday) "今日摊销（已知金额）" else "今日摊销"
+    val dailyAmount = displayAmount(overview.todayCost, overview.currency)
     Column(Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Surface(
+        if (compact && !expanded) Surface(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth().semantics { stateDescription = "概览已收起，点击展开" },
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.primaryContainer,
+        ) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("$dailyLabel $dailyAmount", style = MaterialTheme.typography.titleMedium.tabularNumbers())
+                    Text("本月实付 ${displayAmount(overview.monthPaid, overview.currency)}", style = MaterialTheme.typography.bodySmall.tabularNumbers())
+                }
+                DisclosureArrow(false)
+            }
+        } else Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         ) {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-                val partial = overview.missingPayments.any { today in it.startDay until it.endDay }
-                val dailyLabel = if (partial) "当日日均摊销（已知金额）" else "当日日均摊销"
-                val dailyAmount = displayAmount(overview.todayCost, overview.currency)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
                     val day = LocalDate.ofEpochDay(today)
@@ -158,12 +178,12 @@ internal fun LedgerOverview(overview: Overview, today: Long, open: (String) -> U
         }
         RevealSection(expanded) {
             FormGroup {
-                DetailLine("活跃订阅", overview.activeCount.toString())
+                DetailLine("今日有效", overview.activeCount.toString())
                 DetailLine("近 30 天日均摊销", displayAmount(overview.recent.dailyAverage, overview.currency))
                 Section("近 30 天支出趋势")
                 ReportTrend(overview.recent.trend, overview.currency, today, trendDay) { trendDay = it }
-                Section("未来 30 天到期")
-                if (overview.upcoming.isEmpty()) Text("未来 30 天没有到期订阅")
+                Section("未来 30 天续费日程")
+                if (overview.upcoming.isEmpty()) Text("未来 30 天没有续费日程")
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     overview.upcoming.forEachIndexed { index, renewal ->
                         val days = renewal.day - today
@@ -171,7 +191,7 @@ internal fun LedgerOverview(overview: Overview, today: Long, open: (String) -> U
                             shapes = ListItemDefaults.segmentedShapes(index, overview.upcoming.size),
                             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
                             leadingContent = { SubscriptionAvatar(renewal.subscription) },
-                            supportingContent = { Text(dateText(renewal.day)) },
+                            supportingContent = { Text("${if (renewal.estimated) "预计续费" else "到期"} · ${dateText(renewal.day)}") },
                             trailingContent = { Text(if (days == 1L) "明天" else "$days 天后") },
                         ) { Text(renewal.subscription.name) }
                     }

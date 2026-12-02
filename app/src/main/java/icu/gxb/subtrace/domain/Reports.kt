@@ -40,7 +40,7 @@ data class ReportBucket(
     val hasAmounts: Boolean get() = amortized.signum() != 0 || paid.signum() != 0
 }
 
-data class ReportCategory(val name: String, val cost: BigDecimal, val share: BigDecimal)
+data class ReportCategory(val name: String, val cost: BigDecimal, val share: BigDecimal?)
 
 data class ReportItem(
     val id: String,
@@ -48,7 +48,7 @@ data class ReportItem(
     val category: String,
     val cost: BigDecimal,
     val daily: BigDecimal,
-    val share: BigDecimal,
+    val share: BigDecimal?,
 )
 
 data class ReportPayment(
@@ -66,7 +66,7 @@ object Reports {
         require(endExclusive >= startDay) { "报表结束日期必须晚于开始日期" }
         val state = Billing.retainReceiptFacts(input)
         val dayCount = Math.toIntExact(endExclusive - startDay)
-        val activeSubscriptions = state.subscriptions.filterValues { it.status != SubscriptionStatus.ARCHIVED }
+        val activeSubscriptions = state.subscriptions.filterValues { it.includedInReports }
         val paymentsBySubscription = state.payments.values.groupBy(Payment::subscriptionId)
         val groupedMembers = state.payments.values.filter { it.bundleId != null }.groupBy(Payment::bundleId)
         var unallocated = BigDecimal.ZERO
@@ -134,7 +134,8 @@ object Reports {
         }
 
         val totalAmortized = costsBySubscription.sumOf { (_, cost) -> cost }
-        val shareDenominator = totalAmortized.max(BigDecimal.ZERO)
+        val sharesAvailable = totalAmortized.signum() > 0 && costsBySubscription.none { (_, cost) -> cost.signum() < 0 }
+        fun share(cost: BigDecimal) = if (sharesAvailable) ratio(cost, totalAmortized) else null
         val items = costsBySubscription.map { (subscription, cost) ->
             ReportItem(
                 id = subscription.id,
@@ -142,12 +143,12 @@ object Reports {
                 category = subscription.category.ifBlank { "未分类" },
                 cost = cost,
                 daily = ratio(cost, dayCount.toBigDecimal()),
-                share = ratio(cost, shareDenominator),
+                share = share(cost),
             )
         }.sortedWith(compareByDescending(ReportItem::cost).thenBy(ReportItem::name).thenBy(ReportItem::id))
         val categories = items.groupBy(ReportItem::category).map { (name, rows) ->
             val cost = rows.sumOf(ReportItem::cost)
-            ReportCategory(name, cost, ratio(cost, shareDenominator))
+            ReportCategory(name, cost, share(cost))
         }.sortedWith(compareByDescending(ReportCategory::cost).thenBy(ReportCategory::name))
 
         val days = List(dayCount) { index ->
@@ -175,7 +176,7 @@ object Reports {
         listOf("名称", "类型", "分类", "摊销成本（${report.baseCurrency}）", "日均（${report.baseCurrency}）", "占比%"),
         report.items.map { item ->
             listOf(item.name, "订阅", item.category, item.cost.csvAmount(report.baseCurrency),
-                item.daily.csvAmount(report.baseCurrency), item.share.movePointRight(2).setScale(2, RoundingMode.HALF_UP).toPlainString())
+                item.daily.csvAmount(report.baseCurrency), item.share?.let { it.movePointRight(2).setScale(2, RoundingMode.HALF_UP).toPlainString() }.orEmpty())
         },
     )
 

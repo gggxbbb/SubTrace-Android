@@ -70,6 +70,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.RecordKind
+import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundleAllocation
@@ -300,6 +301,7 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
         mutableStateOf(existing?.total?.takeIf { it.currency != state.fx.baseCurrency }?.let(state.fx::inputBase).orEmpty())
     }
     var choosing by rememberSaveable(id) { mutableStateOf(false) }
+    var rule by rememberSaveable(id) { mutableStateOf(existing?.allocationRule ?: AllocationRule.COMPLETE_PRICES) }
     var drafts by rememberSaveable(id, stateSaver = memberDraftSaver) {
         mutableStateOf(initialBundleDrafts(state, existing))
     }
@@ -311,15 +313,28 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
         state.money(amount, currency, base, existing?.total)
     }
     val periodError = "到期日必须晚于服务起始日".takeIf { end <= start }
-    val memberErrors = remember(state, drafts) { drafts.associate { it.id to it.fieldErrors(state) } }
-    val (allocation, allocationError) = remember(state, drafts, amount, currency, base, existing, amountError, memberErrors) {
+    val memberErrors = remember(state, drafts, rule) { drafts.associate { it.id to it.fieldErrors(state, rule) } }
+    val previousMembers = remember(state.payments, id) { state.payments.values.filter { it.bundleId == id }.associateBy(Payment::subscriptionId) }
+    val (allocation, allocationError) = remember(state, drafts, amount, currency, base, existing, amountError, memberErrors, rule) {
         var preview: BundleAllocation? = null
         val error = when {
             drafts.isEmpty() -> "请添加子订阅"
             amountError != null || memberErrors.values.any { it.isNotEmpty() } -> null
             else -> inputError {
                 val total = state.money(amount, currency, base, existing?.total)
-                preview = Billing.allocateBundle(total, drafts.map { it.part(state) })
+                val result = Billing.allocateBundle(total, drafts.map { it.part(state, rule) }, rule)
+                val retained = drafts.mapTo(mutableSetOf(), BundleMemberDraft::id)
+                for ((memberId, payment) in previousMembers) {
+                    require(memberId in retained || payment.refund?.amount?.toBigDecimal()?.signum() != 1) {
+                        "请先核对并移除「${state.subscriptions.getValue(memberId).name}」的退款，再移除这项权益"
+                    }
+                }
+                for ((index, draft) in drafts.withIndex()) {
+                    val previous = previousMembers[draft.id] ?: continue
+                    val share = result.amounts[index]
+                    if (previous.amount != share) Billing.requireRefundPrincipal(share, previous.refund, Billing.refundExcess(share, previous.refund))
+                }
+                preview = result
             }
         }
         preview to error
@@ -328,7 +343,42 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     val submitted = attempts > 0
     val errors = rememberFormErrors(id)
     val memberSnapshot = remember(drafts) { fingerprint(Json.encodeToString(drafts)) }
-    GuardFormBack(id, actions.busy, back, name, paid, start, end, amount, currency, base, memberSnapshot)
+    GuardFormBack(id, actions.busy, back, name, paid, start, end, amount, currency, base, memberSnapshot, rule)
+    val refundExcesses = mutableMapOf<String, String>()
+    val changes = buildList {
+        if (existing == null || allocation == null) return@buildList
+        if (rule != existing.allocationRule) add("分摊方式 · ${allocationRuleText(rule)}")
+        for ((index, draft) in drafts.withIndex()) {
+            val previous = previousMembers[draft.id]
+            val share = allocation.amounts[index]
+            if (previous != null && previous.amount == share) continue
+            val old = if (previous == null) "新增" else previous.amount?.let(::moneyText) ?: "待确定"
+            add("${draft.name} · $old → ${share?.let(::moneyText) ?: "待确定"}")
+            Billing.refundExcess(share, previous?.refund)?.let { excess ->
+                refundExcesses[draft.id] = excess
+                add("退款折算后多出 ${displayAmount(state.fx.display(excess.toBigDecimal()), state.fx.baseCurrency)}")
+            }
+        }
+        for (removed in previousMembers.keys - drafts.map(BundleMemberDraft::id).toSet()) {
+            add("移除 · ${state.subscriptions.getValue(removed).name}")
+        }
+    }
+    var reviewing by rememberSaveable(id) { mutableStateOf(false) }
+    fun save() {
+        val bundle = Bundle(purchaseId, name.trim(), state.money(amount, currency, base, existing?.total),
+            paid, start, end, existing?.archived ?: false, rule)
+        val parts = drafts.map { it.part(state, rule) }
+        val linked = drafts.filter(BundleMemberDraft::existing).map(BundleMemberDraft::id)
+        val reviewedAllocation = allocation
+        actions.update(if (existing == null) "新建联合会员 ${bundle.name}" else "编辑联合会员 ${bundle.name}", done = back) { current ->
+            val currentMembers = current.payments.values.filter { it.bundleId == purchaseId }.associateBy(Payment::subscriptionId)
+            require(current.bundles[purchaseId] == existing && currentMembers == previousMembers) { "联合会员已更新，请重新打开" }
+            require(linked.all(current.subscriptions::containsKey)) { "关联的订阅已变更，请重新选择" }
+            val currentParts = parts.map { part -> part.copy(subscription = current.subscriptions[part.subscription.id] ?: part.subscription) }
+            require(Billing.allocateBundle(bundle.total, currentParts, bundle.allocationRule) == reviewedAllocation) { "分摊金额已变化，请重新核对" }
+            Billing.saveBundle(current, bundle, currentParts, refundExcesses)
+        }
+    }
 
     ScrollPage {
         FormGroup {
@@ -348,12 +398,14 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             }
         }
         Section("子订阅分摊")
+        val choices = AllocationRule.entries.filter { it != AllocationRule.KNOWN_PRICES || existing?.allocationRule == it }
+        SelectField("剩余金额分摊方式", rule, choices, ::allocationRuleText) { rule = it }
         for ((index, draft) in drafts.withIndex()) {
             val estimated = allocation?.amounts?.get(index)
             val share = if (allocation != null) estimated?.let(::moneyText) ?: "待确定" else null
             key(draft.id) {
                 val issues = if (submitted) memberErrors.getValue(draft.id) else emptyMap()
-                MemberForm(draft, state.fx.baseCurrency, share, !draft.existing || drafts.size == 1,
+                MemberForm(draft, state.fx.baseCurrency, share, rule, !draft.existing || drafts.size == 1,
                     issues, errors, attempts.takeIf { issues.isNotEmpty() },
                     { updated -> drafts = drafts.map { if (it.id == draft.id) updated else it } }) {
                     drafts = drafts.filterNot { it.id == draft.id }
@@ -377,7 +429,7 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
                 }
             }
         }
-        SaveButton(actions.busy) {
+        BindFormSave {
             attempts++
             val firstError = when {
                 nameError != null -> "name"
@@ -389,30 +441,15 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             }
             if (firstError != null) {
                 errors.reveal(firstError)
-                return@SaveButton
+                return@BindFormSave
             }
-            val chosenName = name.trim()
-            val chosenAmount = amount
-            val chosenCurrency = currency
-            val chosenBase = base
-            val chosenPaidDay = paid
-            val chosenStartDay = start
-            val chosenEndDay = end
-            val chosenMembers = drafts
-            actions.update(if (existing == null) "新建联合会员 $chosenName" else "编辑联合会员 $chosenName", done = back) { current ->
-                val currentBundle = if (id.isEmpty()) null else requireNotNull(current.bundles[id]) { "找不到联合会员" }
-                val bundle = Bundle(
-                    id = purchaseId,
-                    name = chosenName,
-                    total = current.money(chosenAmount, chosenCurrency, chosenBase, currentBundle?.total),
-                    paidDay = chosenPaidDay,
-                    startDay = chosenStartDay,
-                    endDay = chosenEndDay,
-                    archived = currentBundle?.archived ?: false,
-                )
-                val parts = chosenMembers.map { it.part(current) }
-                Billing.saveBundle(current, bundle, parts)
-            }
+            if (changes.isEmpty()) save() else reviewing = true
+        }
+    }
+    if (reviewing && changes.isNotEmpty() && allocationError == null) {
+        ConfirmDialog("确认调整分摊", changes.joinToString("\n"), "确认分摊", { reviewing = false }) {
+            reviewing = false
+            save()
         }
     }
     if (choosing) {
@@ -456,7 +493,7 @@ private fun MemberPicker(candidates: List<Subscription>, dismiss: () -> Unit, se
 }
 
 @Composable
-private fun MemberForm(draft: BundleMemberDraft, currency: String, share: String?, initiallyExpanded: Boolean,
+private fun MemberForm(draft: BundleMemberDraft, currency: String, share: String?, rule: AllocationRule, initiallyExpanded: Boolean,
                        issues: Map<String, String>, errors: FormErrors, invalidAttempt: Int?,
                        change: (BundleMemberDraft) -> Unit, remove: () -> Unit) {
     var expanded by rememberSaveable(draft.id) { mutableStateOf(initiallyExpanded) }
@@ -500,10 +537,17 @@ private fun MemberForm(draft: BundleMemberDraft, currency: String, share: String
                             error = issues["period"], modifier = field("period"))
                         draft.durationEnd()?.let { DetailLine("到期日", dateText(it)) }
                     }
-                    TextField("标准价（$currency）", draft.weight, { change(draft.copy(weight = it)) }, KeyboardType.Decimal,
-                        error = issues["weight"], modifier = field("weight"))
+                    if (rule != AllocationRule.EQUAL) {
+                        TextField("标准价（$currency）", draft.weight, { change(draft.copy(weight = it)) }, KeyboardType.Decimal,
+                            error = issues["weight"], modifier = field("weight"))
+                    }
                     TextField("手填分摊（$currency）", draft.fixed, { change(draft.copy(fixed = it)) }, KeyboardType.Decimal,
                         error = issues["fixed"], modifier = field("fixed"), imeAction = ImeAction.Done)
+                    FilterChip(
+                        selected = draft.fixed.toBigDecimalOrNull()?.signum() == 0,
+                        onClick = { change(draft.copy(fixed = if (draft.fixed.toBigDecimalOrNull()?.signum() == 0) "" else "0")) },
+                        label = { Text("赠送（零分摊）") },
+                    )
                     share?.let { DetailLine("分摊金额", it) }
                     TextButton(onClick = remove, modifier = Modifier.align(Alignment.End)) { Text("移除") }
                 }
@@ -512,17 +556,16 @@ private fun MemberForm(draft: BundleMemberDraft, currency: String, share: String
     }
 }
 
-private fun BundleMemberDraft.fieldErrors(state: LedgerState): Map<String, String> = buildMap {
+private fun BundleMemberDraft.fieldErrors(state: LedgerState, rule: AllocationRule): Map<String, String> = buildMap {
     if (!existing && name.isBlank()) put("name", "请输入子订阅名称")
     if (existing && id !in state.subscriptions) put("member", "找不到子订阅 $name")
     if (duration != null && durationEnd() == null) put("period", "请输入有效的权益天数")
     if (duration == null && endDay <= startDay) put("period", "子订阅到期日必须晚于服务起始日")
-    fun checkAmount(field: String, label: String, value: String) {
-        if (value.isBlank()) return
-        inputError { state.money(value, state.fx.baseCurrency, null) }?.let { put(field, "$label：$it") }
+    fun checkAmount(field: String, label: String, value: String, previous: Money?) {
+        inputError { state.memberAmount(value, previous) }?.let { put(field, "$label：$it") }
     }
-    checkAmount("weight", "标准价", weight)
-    checkAmount("fixed", "手填分摊金额", fixed)
+    if (rule != AllocationRule.EQUAL) checkAmount("weight", "标准价", weight, previousWeight)
+    checkAmount("fixed", "手填分摊金额", fixed, previousFixed)
 }
 
 private fun BundleMemberDraft.durationEnd(): Long? {
@@ -530,19 +573,25 @@ private fun BundleMemberDraft.durationEnd(): Long? {
     return (startDay + days).takeIf { it <= LocalDate.MAX.toEpochDay() }
 }
 
-private fun BundleMemberDraft.part(state: LedgerState): BundlePart {
+internal fun allocationRuleText(rule: AllocationRule): String = when (rule) {
+    AllocationRule.COMPLETE_PRICES -> "按完整标准价比例"
+    AllocationRule.EQUAL -> "平均分摊"
+    AllocationRule.KNOWN_PRICES -> "按已有标准价比例（旧规则）"
+}
+
+private fun LedgerState.memberAmount(input: String, previous: Money?): Money? {
+    if (input.isBlank()) return null
+    if (previous != null && input.trim() == fx.inputBase(previous)) return previous
+    return money(input, fx.baseCurrency, null)
+}
+
+private fun BundleMemberDraft.part(state: LedgerState, rule: AllocationRule): BundlePart {
     val end = if (duration == null) endDay else requireNotNull(durationEnd()) { "请输入有效的权益天数" }
     require(end > startDay) { "子订阅到期日必须晚于服务起始日" }
     val sub = if (existing) requireNotNull(state.subscriptions[id]) { "找不到子订阅 $name" }
         else Subscription(id, name.trim(), category.trim(), startDay, TrackingMode.MANUAL)
-    fun entered(input: String, previous: Money?): Money? {
-        if (input.isBlank()) return null
-        val value = input.trim().toBigDecimalOrNull()
-        require(value != null && value.signum() >= 0) { "标准价和分摊金额须为非负数字" }
-        if (previous != null && value.compareTo(state.fx.display(previous.base.toBigDecimal())) == 0) return previous
-        return state.money(input, state.fx.baseCurrency, null)
-    }
-    return BundlePart(sub, startDay, end, entered(weight, previousWeight), entered(fixed, previousFixed))
+    val memberWeight = if (rule == AllocationRule.EQUAL) previousWeight else state.memberAmount(weight, previousWeight)
+    return BundlePart(sub, startDay, end, memberWeight, state.memberAmount(fixed, previousFixed))
 }
 
 private fun initialBundleDrafts(state: LedgerState, bundle: Bundle?): List<BundleMemberDraft> {

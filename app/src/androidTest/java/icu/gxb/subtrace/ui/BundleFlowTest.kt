@@ -22,6 +22,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
+import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundlePart
@@ -29,6 +30,7 @@ import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Reports
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
+import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.platform.BeijingCalendar
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -217,8 +219,92 @@ class BundleFlowTest {
         find(hasText(zero)).assertIsDisplayed()
         checkLedger(name, "100", "0")
         click("保存")
+        click("确认分摊")
         find(hasText("修改历史") and hasClickAction()).assertIsDisplayed()
         checkLedger(name, "0", "100")
+    }
+
+    @Test
+    fun switchesIncompletePriceAllocationToEqualAndMarksAGift() {
+        val today = BeijingCalendar.today()
+        val key = UUID.randomUUID().toString().take(8)
+        val member = Subscription("music-$key", "音乐 $key", startDay = today, standardPrice = Money("15", "CNY"))
+        val gift = Subscription("gift-$key", "赠品 $key", startDay = today)
+        val bundle = Bundle(key, "均摊验收 $key", Money("148", "CNY"), today, today, today + 30)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            runBlocking {
+                store.update("登记打包购买") { state ->
+                    Billing.saveBundle(state, bundle, listOf(member, gift).map { BundlePart(it, today, today + 30) })
+                }
+            }
+            try {
+                click("联合会员")
+                enter("搜索联合会员或子订阅", key)
+                find(hasText(bundle.name) and hasClickAction() and !hasSetTextAction()).performClick()
+                find(hasText("待分摊")).assertIsDisplayed()
+                click("编辑")
+                click("按完整标准价比例")
+                click("平均分摊")
+                click(gift.name)
+                click("赠送（零分摊）")
+                click("保存")
+                click("确认分摊")
+                find(hasText("修改历史") and hasClickAction()).assertIsDisplayed()
+                val state = runBlocking { store.state.first() }
+                assertEquals(AllocationRule.EQUAL, state.bundles.getValue(key).allocationRule)
+                val amounts = state.payments.values.filter { it.bundleId == key }.associate { it.subscriptionId to it.amount?.amount }
+                assertEquals(mapOf(member.id to "148", gift.id to "0"), amounts)
+            } finally {
+                runBlocking {
+                    store.update("移除联合会员验收记录") { state ->
+                        state.copy(bundles = state.bundles - key, subscriptions = state.subscriptions - setOf(member.id, gift.id),
+                            payments = state.payments.filterValues { it.bundleId != key })
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun subscriptionPriceEditShowsAffectedBundleBeforeWritingShares() {
+        val today = BeijingCalendar.today()
+        val key = UUID.randomUUID().toString().take(8)
+        val video = Subscription("video-$key", "标准价验收 $key", startDay = today)
+        val musicId = "music-$key"
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(target).use { store ->
+            runBlocking {
+                store.update("登记待分摊权益") { state ->
+                    val currency = state.fx.baseCurrency
+                    val music = video.copy(id = musicId, name = "音乐 $key", standardPrice = state.money("15", currency, null))
+                    val bundle = Bundle(key, "组合 $key", state.money("148", currency, null), today, today, today + 30)
+                    Billing.saveBundle(state, bundle, listOf(music, video).map { BundlePart(it, today, today + 30) })
+                }
+            }
+            try {
+                enter("搜索订阅", key)
+                find(hasText(video.name) and hasClickAction() and !hasSetTextAction()).performClick()
+                click("编辑")
+                enter("标准价（可留空）", "15")
+                click("保存")
+                find(hasText("标准价将调整联合会员分摊")).assertIsDisplayed()
+                click("取消")
+                assertEquals(null, runBlocking { store.state.first() }.subscriptions.getValue(video.id).standardPrice)
+                click("保存")
+                click("确认分摊")
+                find(hasText("修改历史") and hasClickAction()).assertIsDisplayed()
+                val state = runBlocking { store.state.first() }
+                assertEquals(listOf("74", "74"), state.payments.values.filter { it.bundleId == key }.map { it.amount?.amount })
+            } finally {
+                runBlocking {
+                    store.update("清除标准价验收记录") { state ->
+                        state.copy(bundles = state.bundles - key, subscriptions = state.subscriptions - setOf(video.id, musicId),
+                            payments = state.payments.filterValues { it.bundleId != key })
+                    }
+                }
+            }
+        }
     }
 
     private fun checkLedger(name: String, pending: String, assigned: String) = runBlocking {

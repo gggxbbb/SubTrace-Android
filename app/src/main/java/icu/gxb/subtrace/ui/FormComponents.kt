@@ -30,7 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
@@ -87,6 +86,8 @@ import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.currencyFractionDigits
+import icu.gxb.subtrace.domain.editableServiceDates
+import icu.gxb.subtrace.domain.editableYears
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
 import java.math.BigDecimal
@@ -247,7 +248,8 @@ internal fun DateField(
         )
     }
     if (picking) {
-        val picker = rememberDatePickerState(initialSelectedDateMillis = (day ?: BeijingCalendar.today()) * MILLIS_PER_DAY)
+        val initial = (day ?: BeijingCalendar.today()).takeIf { it in editableServiceDates }
+        val picker = rememberDatePickerState(initialSelectedDateMillis = initial?.times(MILLIS_PER_DAY), yearRange = editableYears)
         DatePickerDialog(onDismissRequest = { picking = false }, confirmButton = {
             TextButton(enabled = picker.selectedDateMillis != null, onClick = {
                 picker.selectedDateMillis?.let { change(Math.floorDiv(it, MILLIS_PER_DAY)) }
@@ -383,7 +385,7 @@ internal fun ConfirmDialog(
     go: () -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = dismiss, title = { Text(title) }, text = { Text(message) },
+        onDismissRequest = dismiss, title = { Text(title) }, text = { Text(message, Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
             val colors = if (destructive) ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 else ButtonDefaults.textButtonColors()
@@ -397,7 +399,7 @@ internal fun ConfirmDialog(
 @Composable
 internal fun SaveButton(busy: Boolean, onClick: () -> Unit) {
     val effects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-    Button(onClick = onClick, shapes = ButtonDefaults.shapes(), enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+    TextButton(onClick = onClick, enabled = !busy, modifier = Modifier.padding(end = 4.dp).heightIn(min = 48.dp)
         .semantics { if (busy) stateDescription = "正在保存" }) {
         AnimatedContent(busy, transitionSpec = { fadeIn(effects) togetherWith fadeOut(effects) }, label = "保存状态") { saving ->
             if (saving) LoadingIndicator(Modifier.size(24.dp), color = LocalContentColor.current)

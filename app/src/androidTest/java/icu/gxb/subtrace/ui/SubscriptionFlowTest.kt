@@ -42,6 +42,7 @@ import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
+import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.platform.newId
 import kotlinx.coroutines.flow.first
@@ -80,7 +81,6 @@ class SubscriptionFlowTest {
                 compose.onNodeWithContentDescription("筛选与排序").performClick()
                 clickText("状态")
                 clickText("已归档")
-                clickText("排序字段")
                 clickText("本月摊销")
                 clickText("完成")
 
@@ -95,7 +95,6 @@ class SubscriptionFlowTest {
 
                 directory.performScrollToNode(hasContentDescription("筛选与排序"))
                 compose.onNodeWithContentDescription("筛选与排序").performClick()
-                clickText("排序字段")
                 clickText("今日摊销")
                 clickText("完成")
                 directory.performScrollToNode(archivedRow)
@@ -141,7 +140,7 @@ class SubscriptionFlowTest {
         waitForDirectory()
 
         compose.onNodeWithContentDescription("新建订阅").performClick()
-        compose.onNodeWithText("保存").performScrollTo().performClick()
+        compose.onNodeWithText("保存").assertIsDisplayed().performClick()
         val nameError = compose.onNodeWithText("请输入订阅名称")
         compose.waitUntil(5_000) { nameError.isDisplayed() }
         enterText("订阅名称", "未保存的订阅")
@@ -206,11 +205,11 @@ class SubscriptionFlowTest {
         compose.onNodeWithContentDescription("新建订阅").performClick()
         enterText("订阅名称", name)
         enterText("标准价（可留空）", "29.00")
-        clickText("同时登记首笔付费")
+        clickText("登记首期")
         waitFor("采用标准价")
         clickText("付款来源")
         clickText("活动价")
-        compose.onNodeWithText("保存").performScrollTo().performClick()
+        compose.onNodeWithText("保存").assertIsDisplayed().performClick()
         val directory = compose.onNodeWithTag("subscription-directory")
         compose.waitUntil(timeoutMillis = 35_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
         directory.performScrollToNode(hasText("搜索订阅"))
@@ -222,7 +221,6 @@ class SubscriptionFlowTest {
         directory.performScrollToNode(hasContentDescription(reverse))
         compose.onNodeWithContentDescription(reverse).assertIsDisplayed()
         compose.onNodeWithContentDescription("筛选与排序").performClick()
-        clickText("排序字段")
         clickText("名称")
         clickText("完成")
         val subscriptionResult = hasText(name) and hasClickAction() and !hasSetTextAction()
@@ -248,7 +246,7 @@ class SubscriptionFlowTest {
         val nextEnd = requireNotNull(Billing.suggestedEnd(subscription, first.endDay))
         compose.onNode(hasText("服务开始日期") and hasText(dateText(first.endDay))).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("到期日") and hasText(dateText(nextEnd))).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("保存").performScrollTo().performClick()
+        compose.onNodeWithText("保存").assertIsDisplayed().performClick()
         waitFor("¥58.00")
         runBlocking {
             LedgerStore.open(context).use { store ->
@@ -275,7 +273,7 @@ class SubscriptionFlowTest {
         val day = BeijingCalendar.today()
         clickText("到期日")
         clickText("确定")
-        compose.onNodeWithText("保存").performScrollTo().performClick()
+        compose.onNodeWithText("保存").assertIsDisplayed().performClick()
         compose.waitUntil(35_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         LedgerStore.open(context).use { store ->
@@ -309,7 +307,8 @@ class SubscriptionFlowTest {
         }
         compose.onNodeWithContentDescription("新建订阅").performClick()
         enterText("订阅名称", name)
-        compose.onNodeWithText("保存").performScrollTo().performClick()
+        clickText("仅存规则")
+        compose.onNodeWithText("保存").assertIsDisplayed().performClick()
         compose.waitUntil(timeoutMillis = 35_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("subscription-directory").performScrollToNode(hasText(name) and hasClickAction())
         clickText(name)
@@ -317,7 +316,7 @@ class SubscriptionFlowTest {
         waitFor("待登记到期日")
         clickText("登记付费")
         enterText("退款金额", "2.00")
-        compose.onNodeWithText("保存").performScrollTo().performClick()
+        compose.onNodeWithText("保存").assertIsDisplayed().performClick()
         val refundError = compose.onNodeWithText("请先补录付费金额，再填写退款金额")
         compose.waitUntil(5_000) { refundError.isDisplayed() }
         enterText("备注", "尚未保存的备注")
@@ -326,7 +325,7 @@ class SubscriptionFlowTest {
         clickText("登记付费")
         enterText("实付金额（可留空）", "18.00")
         enterText("退款金额", "2.00")
-        compose.onNodeWithText("保存").performScrollTo().performClick()
+        compose.onNodeWithText("保存").assertIsDisplayed().performClick()
         waitFor("¥18.00")
 
         compose.activityRule.scenario.recreate()
@@ -350,7 +349,7 @@ class SubscriptionFlowTest {
                 ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == false
             }
         }
-        compose.onNode(hasText("保存") and hasClickAction()).performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+        compose.onNode(hasText("保存") and hasClickAction()).assertIsDisplayed().assertIsEnabled().performClick()
         waitFor("累计实付净额")
         visibleNode(renamed, hasText(renamed) and !hasSetTextAction()).assertIsDisplayed()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -380,6 +379,140 @@ class SubscriptionFlowTest {
             LedgerStore.open(context).use { store ->
                 val restored = store.state.first().subscriptions.values.single { it.name == name }
                 assertEquals(SubscriptionStatus.ACTIVE, restored.status)
+            }
+        }
+    }
+
+    @Test
+    fun previewsFirstRenewalAndRejectsAnUneditableCycleWithoutPostingPayment() {
+        val name = "预计续费 ${newId().take(8)}"
+        waitForDirectory()
+        compose.onNodeWithContentDescription("新建订阅").performClick()
+        enterText("订阅名称", name)
+        val cycle = compose.onNodeWithText("周期长度")
+        cycle.performScrollTo().performTextReplacement("99999")
+        compose.onNodeWithText("保存").assertIsDisplayed().performClick()
+        waitFor("推算日期超出可编辑范围（1900 至 2100 年），请调整周期")
+        cycle.performScrollTo().performTextReplacement("1")
+        val today = BeijingCalendar.today()
+        val expected = Billing.advance(today, icu.gxb.subtrace.domain.CycleUnit.MONTH, 1)
+        waitFor("预计续费日")
+        waitFor(dateText(expected))
+        compose.onNodeWithText("保存").performClick()
+        waitForDirectory()
+        LedgerStore.open(InstrumentationRegistry.getInstrumentation().targetContext).use { store ->
+            val state = runBlocking { store.state.first() }
+            val saved = state.subscriptions.values.single { it.name == name }
+            try {
+                assertTrue(saved.estimateFirstRenewal)
+                assertTrue(state.payments.values.none { it.subscriptionId == saved.id })
+                val row = hasText(name) and hasClickAction()
+                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                compose.onNode(row).performClick()
+                waitFor("预计续费 · ${dateText(expected)}")
+            } finally {
+                runBlocking { store.update("移除预计续费验收记录") { it.copy(subscriptions = it.subscriptions - saved.id) } }
+            }
+        }
+    }
+
+    @Test
+    fun restartsLapsedServiceAtPaymentDateAndRecordsMerchantCharge() {
+        val today = BeijingCalendar.today()
+        val id = newId()
+        val member = Subscription(id, "断档续费 ${id.take(8)}", startDay = today - 50,
+            standardPrice = Money("68", "CNY"))
+        val first = Payment(newId(), id, today - 50, today - 50, today - 20, member.standardPrice)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            runBlocking {
+                store.update("登记上期服务") {
+                    it.copy(subscriptions = it.subscriptions + (id to member), payments = it.payments + (first.id to first))
+                }
+            }
+            try {
+                waitForDirectory()
+                val row = hasText(member.name) and hasClickAction()
+                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                compose.onNode(row).performClick()
+                clickText("登记付费")
+                clickText("从付款日开始 · ${dateText(today)}")
+                clickText("付款来源")
+                clickText("商户扣款")
+                compose.onNodeWithText("保存").assertIsDisplayed().performClick()
+                compose.waitUntil(15_000) {
+                    runBlocking { store.state.first().payments.values.count { it.subscriptionId == id } == 2 }
+                }
+                val payment = runBlocking { store.state.first().payments.values.single { it.subscriptionId == id && it.id != first.id } }
+                assertEquals(PaymentSource.AUTO, payment.source)
+                assertEquals(today, payment.startDay)
+                assertEquals(Billing.suggestedEnd(member, today), payment.endDay)
+            } finally {
+                runBlocking {
+                    store.update("移除断档续费验收记录") {
+                        it.copy(subscriptions = it.subscriptions - id, payments = it.payments.filterValues { row -> row.subscriptionId != id })
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun editPaymentRejectsExcessPrincipalAndRequiresConfirmationForCurrencyDifference() {
+        val today = BeijingCalendar.today()
+        val sub = Subscription(newId(), "退款核对 ${newId().take(8)}", startDay = today)
+        val paymentId = newId()
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        fun replace(label: String, value: String) {
+            compose.onNode(hasText(label) and hasSetTextAction()).performScrollTo().performTextReplacement(value)
+        }
+        LedgerStore.open(target).use { store ->
+            runBlocking {
+                store.update("登记退款验收付款") { state ->
+                    val paid = Payment(paymentId, sub.id, today, today, today + 30, state.money("68", "CNY", "68"))
+                    state.copy(subscriptions = state.subscriptions + (sub.id to sub), payments = state.payments + (paid.id to paid))
+                }
+            }
+            try {
+                val original = runBlocking { store.state.first() }
+                val main = original.fx.baseCurrency
+                val foreign = if (main == "USD") "EUR" else "USD"
+                waitForDirectory()
+                val row = hasText(sub.name) and hasClickAction()
+                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                compose.onNode(row).performClick()
+                clickText(paymentAmountText(original.payments.getValue(paymentId)))
+                clickText("编辑付费")
+                replace("退款金额", "500")
+                if (main != "CNY") replace("退款折算金额（$main）", "500")
+                clickText("保存")
+                waitFor("退款金额不能超过这笔付款的原币实付金额")
+                assertEquals(null, runBlocking { store.state.first() }.payments.getValue(paymentId).refund)
+                replace("退款金额", "5")
+                if (main != "CNY") replace("退款折算金额（$main）", "5")
+                clickText("保存")
+                visibleNode("编辑付费", hasText("编辑付费") and hasClickAction()).assertIsDisplayed()
+                assertEquals("5", runBlocking { store.state.first() }.payments.getValue(paymentId).refund?.amount)
+                clickText("编辑付费")
+                replace("退款金额", "10")
+                replace("退款币种", foreign)
+                visibleNode(foreign, hasText(foreign) and hasClickAction() and !hasSetTextAction()).performClick()
+                replace("退款折算金额（$main）", "72")
+                clickText("保存")
+                waitFor("请核对跨币种退款的折算差额")
+                assertEquals("5", runBlocking { store.state.first() }.payments.getValue(paymentId).refund?.amount)
+                clickText("确认退款折算后多出 ${displayAmount(4.toBigDecimal(), main)}")
+                clickText("保存")
+                visibleNode("编辑付费", hasText("编辑付费") and hasClickAction()).assertIsDisplayed()
+                val committed = runBlocking { store.state.first() }.payments.getValue(paymentId)
+                assertEquals(foreign, committed.refund?.currency)
+                assertEquals("10", committed.refund?.amount)
+                assertEquals("72", committed.refund?.entryBase)
+                assertEquals(Billing.refundExcess(committed.amount, committed.refund), committed.confirmedRefundExcess)
+            } finally {
+                runBlocking {
+                    store.update("移除退款验收记录") { it.copy(subscriptions = it.subscriptions - sub.id, payments = it.payments - paymentId) }
+                }
             }
         }
     }

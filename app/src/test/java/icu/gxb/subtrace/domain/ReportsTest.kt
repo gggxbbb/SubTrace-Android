@@ -10,6 +10,31 @@ import java.time.LocalDate
 
 class ReportsTest {
     @Test
+    fun sharesAreAbsentForMixedSignedSubscriptionsEvenInsideTheSameCategory() {
+        val day = day("2026-12-02")
+        val gain = Subscription("gain", "已退订阅", "娱乐", day)
+        val cost = Subscription("cost", "正常订阅", "娱乐", day)
+        val refund = LedgerState().money("2", "USD", "15")
+        val refunded = Payment("refund", gain.id, day, day, day + 1, cny("10"), refund = refund, confirmedRefundExcess = "5")
+        fun report(amount: String): Report {
+            val payment = Payment("pay", cost.id, day, day, day + 1, cny(amount))
+            val state = LedgerState(listOf(cost, gain).associateBy(Subscription::id), listOf(refunded, payment).associateBy(Payment::id))
+            Billing.validateEdits(LedgerState(), state)
+            return Reports.calculate(state, day, day + 1)
+        }
+        for (amount in listOf("10", "5", "2")) {
+            val report = report(amount)
+            assertAmount((amount.toBigDecimal() - BigDecimal("5")).toPlainString(), report.categories.single().cost)
+            assertTrue(report.items.all { it.share == null })
+            assertTrue(report.categories.all { it.share == null })
+            val csv = CSVFormat.RFC4180.builder().setHeader().setSkipHeaderRecord(true).build()
+            csv.parse(Reports.itemsCsv(report).removePrefix("\uFEFF").reader()).use { rows ->
+                assertEquals(listOf("", ""), rows.map { it["占比%"] })
+            }
+        }
+    }
+
+    @Test
     fun reportUsesRegisteredServiceAndKeepsEmptyDaysZero() {
         val start = day("2025-04-01")
         val subscription = Subscription("music", "音乐会员", startDay = start, standardPrice = cny("36"))

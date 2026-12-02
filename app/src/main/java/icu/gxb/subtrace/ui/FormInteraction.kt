@@ -19,10 +19,22 @@ import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 import java.util.Base64
 
-internal val LocalFormBack = compositionLocalOf<FormBack?>(defaultFactory = { null })
+internal val LocalFormActions = compositionLocalOf<FormActions?>(defaultFactory = { null })
 
-internal class FormBack {
+internal class FormActions {
     var intercept: (() -> Boolean)? = null
+    var save by mutableStateOf<(() -> Unit)?>(null)
+}
+
+@Composable
+internal fun BindFormSave(onSave: () -> Unit) {
+    val actions = LocalFormActions.current
+    val currentSave by rememberUpdatedState(onSave)
+    DisposableEffect(actions) {
+        val save = { currentSave() }
+        actions?.save = save
+        onDispose { if (actions?.save === save) actions.save = null }
+    }
 }
 
 internal fun fingerprint(text: String): String =
@@ -35,7 +47,7 @@ internal fun GuardFormBack(id: String, busy: Boolean, back: () -> Unit, vararg v
     val initial = rememberSaveable(id) { current }
     val enabled = current != initial && !busy
     var confirmingDiscard by rememberSaveable(id) { mutableStateOf(false) }
-    val guard = LocalFormBack.current
+    val guard = LocalFormActions.current
     val canIntercept by rememberUpdatedState(enabled)
     DisposableEffect(guard) {
         val handler = {

@@ -3,11 +3,12 @@ package icu.gxb.subtrace.domain
 import java.math.BigDecimal
 import java.time.LocalDate
 
-internal data class Renewal(val subscription: Subscription, val day: Long)
+internal data class Renewal(val subscription: Subscription, val day: Long, val estimated: Boolean = false)
 
 internal data class Overview(
     val currency: String,
     val todayCost: BigDecimal,
+    val hasUnknownCostToday: Boolean,
     val monthPaid: BigDecimal,
     val changeFromLastMonth: BigDecimal,
     val recent: Report,
@@ -29,15 +30,18 @@ internal fun ledgerOverview(ledger: LedgerState, today: Long): Overview {
     val previousPaid = Reports.calculate(ledger, month.minusMonths(1).toEpochDay(), previous.toEpochDay() + 1).totalPaid
     val active = ledger.subscriptions.values.filter { it.status == SubscriptionStatus.ACTIVE }
     val bySubscription = ledger.payments.values.groupBy(Payment::subscriptionId)
+    val hasUnknownCostToday = ledger.subscriptions.values.any { subscription ->
+        subscription.includedInReports && Billing.costUnknownOn(subscription, bySubscription[subscription.id].orEmpty(), today)
+    }
     val activeIds = active.filter { subscription ->
-        subscription.expiryDay?.let { today in subscription.startDay until it } == true ||
-            bySubscription[subscription.id].orEmpty().any { today in it.startDay until it.endDay }
+        subscription.isEffectiveOn(today, bySubscription[subscription.id].orEmpty())
     }.mapTo(mutableSetOf(), Subscription::id)
     val renewals = active.mapNotNull { subscription ->
-        Billing.expiry(subscription, bySubscription[subscription.id].orEmpty())?.let { Renewal(subscription, it) }
+        val payments = bySubscription[subscription.id].orEmpty()
+        reminderDate(subscription, payments)?.let { Renewal(subscription, it, isEstimatedRenewal(subscription, payments)) }
     }.sortedWith(compareBy(Renewal::day, { it.subscription.name }, { it.subscription.id }))
     return Overview(
-        ledger.fx.baseCurrency, recent.days.last().amortized, monthly.totalPaid, monthly.totalPaid - previousPaid, recent,
+        ledger.fx.baseCurrency, recent.days.last().amortized, hasUnknownCostToday, monthly.totalPaid, monthly.totalPaid - previousPaid, recent,
         activeIds,
         renewals.filter { it.day in (today + 1)..(today + 30) },
         renewals.lastOrNull { it.day <= today },

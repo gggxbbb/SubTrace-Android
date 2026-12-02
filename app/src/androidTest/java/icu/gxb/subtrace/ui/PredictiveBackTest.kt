@@ -165,7 +165,7 @@ class PredictiveBackTest {
             val subscriptionName = "边缘手势验收 ${SystemClock.uptimeMillis()}"
             newSubscription.performClick()
             editField("订阅名称", subscriptionName)
-            compose.onNodeWithText("保存").performScrollTo().performClick()
+            compose.onNodeWithText("保存").assertIsDisplayed().performClick()
             waitForDirectory()
             val subscription = hasText(subscriptionName) and hasClickAction()
             directory.performScrollToNode(subscription)

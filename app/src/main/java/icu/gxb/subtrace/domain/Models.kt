@@ -1,5 +1,8 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package icu.gxb.subtrace.domain
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -13,6 +16,9 @@ enum class SubscriptionStatus { ACTIVE, CANCELLED, ARCHIVED }
 
 @Serializable
 enum class PaymentSource { AUTO, MANUAL, PROMO, BUNDLE }
+
+@Serializable
+enum class AllocationRule { COMPLETE_PRICES, EQUAL, KNOWN_PRICES }
 
 @Serializable
 data class Rate(
@@ -48,6 +54,8 @@ data class Subscription(
     val linkedPackage: String? = null,
     val icon: SubscriptionIcon? = null,
     val expiryDay: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val estimateFirstRenewal: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val reportIncluded: Boolean? = null,
 )
 
 @Serializable
@@ -64,6 +72,7 @@ data class Payment(
     val note: String = "",
     val bundleWeight: Money? = null,
     val bundleFixed: Money? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val confirmedRefundExcess: String? = null,
 ) {
     val refundedBase: String get() = refund?.base ?: "0"
 }
@@ -77,6 +86,7 @@ data class Bundle(
     val startDay: Long,
     val endDay: Long,
     val archived: Boolean = false,
+    val allocationRule: AllocationRule = AllocationRule.COMPLETE_PRICES,
 )
 
 @Serializable
@@ -96,6 +106,7 @@ data class BundleMemberFact(
     val fixed: Money?,
     val refund: Money?,
     val note: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val confirmedRefundExcess: String? = null,
 ) {
     val refundedBase: String get() = refund?.base ?: "0"
 }

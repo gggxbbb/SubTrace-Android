@@ -24,6 +24,7 @@ internal fun LedgerState.saveSubscription(
     subscription: Subscription,
     previous: Subscription?,
     firstPayment: Payment?,
+    confirmedAllocations: List<BundleShareChange> = emptyList(),
 ): LedgerState {
     require(firstPayment == null || (previous == null && firstPayment.subscriptionId == subscription.id)) {
         "首笔付款只能随所属订阅一起创建"
@@ -33,7 +34,19 @@ internal fun LedgerState.saveSubscription(
     if (current == subscription && (firstPayment == null || payments[firstPayment.id] == firstPayment)) return this
     require(current == previous) { "订阅已更新，请重新打开" }
     require(firstPayment == null || firstPayment.id !in payments) { "首笔付款标识已使用" }
-    return copy(subscriptions = subscriptions + (subscription.id to subscription), payments = nextPayments)
+    val changes = Billing.priceAllocationChanges(this, subscription)
+    require(changes == confirmedAllocations) { "联合会员分摊已变化，请重新保存并确认" }
+    val next = copy(subscriptions = subscriptions + (subscription.id to subscription), payments = nextPayments)
+    if (changes.isEmpty()) return next
+    val updatedPayments = nextPayments.toMutableMap()
+    val receipts = bundleReceipts.toMutableMap()
+    for (change in changes) {
+        updatedPayments[change.paymentId]?.let { updatedPayments[change.paymentId] = it.copy(confirmedRefundExcess = change.refundExcess) }
+        val receipt = receipts[change.bundleId] ?: continue
+        val member = receipt.members.getValue(change.paymentId).copy(confirmedRefundExcess = change.refundExcess)
+        receipts[change.bundleId] = receipt.copy(members = receipt.members + (change.paymentId to member))
+    }
+    return next.copy(payments = updatedPayments, bundleReceipts = receipts)
 }
 
 internal fun LedgerState.isBundleAllocation(payment: Payment): Boolean =
@@ -45,7 +58,7 @@ internal fun LedgerState.savePayment(payment: Payment, previous: Payment?): Ledg
     if (current == payment) return this
     require(current == previous) { "付费记录已更新，请重新打开" }
     if (previous != null && isBundleAllocation(previous)) {
-        require(payment == previous.copy(refund = payment.refund, note = payment.note)) {
+        require(payment == previous.copy(refund = payment.refund, note = payment.note, confirmedRefundExcess = payment.confirmedRefundExcess)) {
             "请在联合会员中修改该分摊记录"
         }
     }

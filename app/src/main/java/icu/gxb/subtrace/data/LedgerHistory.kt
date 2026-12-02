@@ -1,5 +1,6 @@
 package icu.gxb.subtrace.data
 
+import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundleReceipt
@@ -116,8 +117,8 @@ class ImportPreview internal constructor(
 
 class StalePreviewException : IllegalStateException("账本已更新，请重新预览")
 
-internal const val BACKUP_FORMAT = 2
-internal const val REVISION_FORMAT = 2
+internal const val BACKUP_FORMAT = 3
+internal const val REVISION_FORMAT = 3
 
 private const val FX_ID = "ledger-currency"
 
@@ -129,6 +130,16 @@ internal fun subscriptionRecord(payload: String): Subscription =
 private fun subscriptionRecord(payload: JsonObject): Subscription {
     val fields = payload - setOf("anchorDay", "autoRenew", "inactiveSinceDay")
     return ledgerJson.decodeFromJsonElement<Subscription>(JsonObject(fields))
+}
+
+internal fun bundleRecord(payload: JsonObject): Bundle {
+    val bundle = ledgerJson.decodeFromJsonElement<Bundle>(payload)
+    return if ("allocationRule" in payload) bundle else bundle.copy(allocationRule = AllocationRule.KNOWN_PRICES)
+}
+
+internal fun bundleReceiptRecord(payload: JsonObject): BundleReceipt {
+    val receipt = ledgerJson.decodeFromJsonElement<BundleReceipt>(payload)
+    return receipt.copy(bundle = bundleRecord(payload.getValue("bundle").jsonObject))
 }
 
 @Serializable
@@ -222,7 +233,7 @@ internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
                 payments[id] = value
             }
             RecordKind.BUNDLE -> {
-                val value = ledgerJson.decodeFromJsonElement<Bundle>(payload)
+                val value = bundleRecord(payload)
                 require(value.id == id) { "联合会员标识与历史记录不一致" }
                 bundles[id] = value
             }
@@ -236,7 +247,7 @@ internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
                 fx = ledgerJson.decodeFromJsonElement<FxSettings>(payload)
             }
             RecordKind.BUNDLE_RECEIPT -> {
-                val value = ledgerJson.decodeFromJsonElement<BundleReceipt>(payload)
+                val value = bundleReceiptRecord(payload)
                 require(id == value.bundle.id) { "联合会员付款凭证与历史标识不一致" }
                 receipts[id] = value
             }
@@ -288,6 +299,7 @@ internal fun List<RecordedRevision>.recordsAt(revisionId: String): Map<RecordRef
 
 internal fun validateBackup(archive: BackupArchive): LedgerBackup {
     require(archive.format in 1..BACKUP_FORMAT) { "备份格式版本不受支持" }
+    require(archive.format >= 3 || archive.revisions.none { it.version >= 3 }) { "备份格式与账目版本不匹配" }
     require(validUuid(archive.datasetId) && archive.exportedAt >= 0) { "备份标识或导出时间无效" }
     require(archive.headId == archive.revisions.lastOrNull()?.id) { "备份标记的最新版本与历史记录不一致" }
     return LedgerBackup(archive, archive.revisions.replay(validate = true).records)
@@ -300,16 +312,32 @@ internal fun List<RecordedRevision>.replay(includeHistory: Boolean = false, vali
     val sequences = mutableMapOf<String, Long>()
     val records = mutableMapOf<RecordRef, JsonObject>()
     var previous: String? = null
+    var previousState: LedgerState? = null
+    var currentFormatStarted = false
     for (revision in this) {
         if (includeHistory) history.add(revision.publicRevision(revision.changes.diffs(records)))
         if (validate) {
+            require(!currentFormatStarted || revision.version >= 3) { "历史版本格式出现倒退" }
+            currentFormatStarted = currentFormatStarted || revision.version >= 3
             validateRevision(revision, records, revisions, sequences, previous)
             revisions += revision.id
             sequences[revision.actorId] = revision.sequence
             previous = revision.id
         }
         records.applyChanges(revision.changes)
-        if (validate) Billing.validate(records.toState())
+        if (validate) {
+            val state = records.toState()
+            Billing.validate(state)
+            if (revision.version >= 3) {
+                val source = revision.restoredFrom?.let { recordsAt(it) }
+                if (revision.action == RevisionAction.RESTORE_BACKUP) {
+                    require(records == source.orEmpty()) { "恢复后的账本与所选备份版本不符" }
+                } else {
+                    Billing.validateEdits(previousState ?: LedgerState(), state, source?.toState())
+                }
+            }
+            previousState = state
+        }
     }
     return ReplayedLedger(records, history.asReversed())
 }
@@ -342,5 +370,22 @@ private fun validateRevision(
         require(changedRecords.add(change.record) && records[change.record] != change.after) {
             "历史版本包含重复或无效的记录变更"
         }
+        val payload = change.after ?: continue
+        if (revision.version < 3) {
+            when (change.record.kind) {
+                RecordKind.PAYMENT -> require("confirmedRefundExcess" !in payload) { "旧版本不支持退款汇差确认" }
+                RecordKind.SUBSCRIPTION -> require("estimateFirstRenewal" !in payload && "reportIncluded" !in payload) {
+                    "旧版本不支持这项订阅设置"
+                }
+                else -> Unit
+            }
+        }
+        val rule = when (change.record.kind) {
+            RecordKind.BUNDLE -> "allocationRule" in payload
+            RecordKind.BUNDLE_RECEIPT -> "allocationRule" in payload.getValue("bundle").jsonObject
+            else -> continue
+        }
+        if (revision.version < 3) require(!rule) { "旧版本不能写入新的分摊方式" }
+        else if (revision.action == RevisionAction.UPDATE) require(rule) { "联合会员缺少已确认的分摊方式" }
     }
 }

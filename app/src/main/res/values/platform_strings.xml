@@ -13,6 +13,12 @@
     <string name="renewal_notification_today">%1$s 今天到期</string>
     <string name="renewal_notification_in_days">%1$s 将在 %2$d 天后到期</string>
     <string name="renewal_notification_date">到期日 %1$s</string>
+    <string name="renewal_notification_past">%1$s 已到期 %2$d 天</string>
+    <string name="renewal_estimate_past">%1$s 的预计续费日已过 %2$d 天</string>
+    <string name="renewal_estimate_today">%1$s 预计今天续费</string>
+    <string name="renewal_estimate_in_days">%1$s 预计 %2$d 天后续费</string>
+    <string name="renewal_estimate_date">预计续费日 %1$s</string>
+    <string name="renewal_register">登记续费</string>
     <string name="renewal_permission_title">到期通知</string>
     <string name="renewal_permission_enabled">已启用</string>
     <string name="renewal_permission_disabled">已停用</string>

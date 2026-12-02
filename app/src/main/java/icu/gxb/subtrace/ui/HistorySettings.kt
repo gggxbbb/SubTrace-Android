@@ -33,6 +33,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TimeInput
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -81,15 +85,22 @@ import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.data.subscriptionRecord
+import icu.gxb.subtrace.data.bundleRecord
+import icu.gxb.subtrace.data.bundleReceiptRecord
+import icu.gxb.subtrace.domain.includedInReports
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.platform.RenewalNotificationPermission
+import icu.gxb.subtrace.platform.RenewalReminders
+import icu.gxb.subtrace.platform.rememberReminderPermission
 import icu.gxb.subtrace.platform.iconDescription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.io.IOException
 import java.time.Instant
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 @Composable
@@ -320,7 +331,7 @@ internal fun SettingsScreen(
 
     ScrollPage {
         ThemeSetting()
-        PreferenceSection("通知") { RenewalNotificationPermission() }
+        ReminderSettings()
         ExchangeSettings(state, actions)
         PreferenceSection("账本与备份") {
             SettingsAction("分类管理", 0, 4, icon = R.drawable.ic_filter_list, enabled = !actions.busy, onClick = showCategories)
@@ -390,6 +401,40 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Section(title)
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReminderSettings() {
+    val context = LocalContext.current
+    var timing by remember(context) { mutableStateOf(RenewalReminders.timing(context)) }
+    var picking by rememberSaveable { mutableStateOf(false) }
+    PreferenceSection("通知") {
+        RenewalNotificationPermission(rememberReminderPermission(), count = 3)
+        SettingsAction("提醒时间", 1, 3, value = timing.time.toString(), summary = "按设备当地时间发送") { picking = true }
+        SegmentedListItem(
+            checked = timing.afterExpiry, onCheckedChange = { checked ->
+                timing = timing.copy(afterExpiry = checked)
+                RenewalReminders.setTiming(context, timing)
+            },
+            shapes = ListItemDefaults.segmentedShapes(2, 3),
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            trailingContent = { Switch(checked = timing.afterExpiry, onCheckedChange = null) },
+            supportingContent = { Text("到期后七天内最多发送一次") },
+        ) { Text("到期后提醒") }
+    }
+    if (picking) {
+        val picker = rememberTimePickerState(timing.time.hour, timing.time.minute, is24Hour = true)
+        AlertDialog(onDismissRequest = { picking = false }, title = { Text("提醒时间") },
+            text = { TimeInput(picker) },
+            confirmButton = { TextButton(onClick = {
+                timing = timing.copy(time = LocalTime.of(picker.hour, picker.minute))
+                RenewalReminders.setTiming(context, timing)
+                picking = false
+            }) { Text("保存") } },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("取消") } },
+        )
     }
 }
 
@@ -510,7 +555,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
         val payload = difference.after ?: difference.before ?: continue
         when (difference.record.kind) {
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
-            RecordKind.BUNDLE -> put(difference.record, Json.decodeFromString<Bundle>(payload).name)
+            RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
             RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS -> Unit
         }
@@ -521,7 +566,7 @@ private fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): S
     val payload = requireNotNull(difference.after ?: difference.before)
     return when (difference.record.kind) {
         RecordKind.SUBSCRIPTION -> subscriptionRecord(payload).name
-        RecordKind.BUNDLE -> Json.decodeFromString<Bundle>(payload).name
+        RecordKind.BUNDLE -> historyBundle(payload).name
         RecordKind.PAYMENT -> {
             val payment = Json.decodeFromString<Payment>(payload)
             val subscription = names[RecordRef(RecordKind.SUBSCRIPTION, payment.subscriptionId)]
@@ -567,6 +612,9 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
                 TrackingMode.DATE_ONLY -> "仅记录到期日"
             },
             "计费周期" to if (it.mode == TrackingMode.CYCLE) "${it.cycleCount} ${cycleText(it.cycleUnit)}" else "",
+            "预计首次续费" to if (it.mode == TrackingMode.CYCLE) {
+                if (it.estimateFirstRenewal) "已启用" else "已关闭"
+            } else "",
             "到期日" to it.expiryDay?.let(::dateText).orEmpty(),
             "标准价" to (it.standardPrice?.let(::historyMoney) ?: ""),
             "状态" to when (it.status) {
@@ -575,6 +623,7 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
                 SubscriptionStatus.ARCHIVED -> "已归档"
             },
             "提醒天数" to it.remindDays.joinToString("、"),
+            "计入支出报表" to if (it.includedInReports) "计入" else "排除",
             "关联应用" to it.linkedPackage.orEmpty(),
             "订阅图标" to iconDescription(it.icon),
         )
@@ -594,10 +643,11 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
             "备注" to it.note,
         )
     }
-    RecordKind.BUNDLE -> Json.decodeFromString<Bundle>(payload).let {
+    RecordKind.BUNDLE -> historyBundle(payload).let {
         mapOf(
             "名称" to it.name,
             "总金额" to historyMoney(it.total),
+            "剩余金额分摊方式" to allocationRuleText(it.allocationRule),
             "付款日" to dateText(it.paidDay),
             "服务起始日" to dateText(it.startDay),
             "服务到期日" to dateText(it.endDay),
@@ -612,11 +662,14 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
     }
     RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).let {
         mapOf("名称" to it.bundle.name, "付款日" to dateText(it.bundle.paidDay), "总金额" to historyMoney(it.bundle.total),
+            "剩余金额分摊方式" to allocationRuleText(it.bundle.allocationRule),
             "待分摊金额（建账时的人民币）" to Billing.receiptUnallocated(it).toPlainString(), "子订阅数" to it.memberIds.size.toString())
     }
 }
 
-private fun historyReceipt(payload: String): BundleReceipt = Json.decodeFromString(payload)
+private fun historyBundle(payload: String): Bundle = bundleRecord(Json.parseToJsonElement(payload).jsonObject)
+
+private fun historyReceipt(payload: String): BundleReceipt = bundleReceiptRecord(Json.parseToJsonElement(payload).jsonObject)
 
 private fun historyMoney(money: Money): String = if (money.currency == money.entryCurrency) {
     "${money.currency} ${money.amount}"

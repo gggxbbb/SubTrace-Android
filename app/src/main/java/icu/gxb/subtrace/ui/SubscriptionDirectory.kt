@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -74,18 +75,21 @@ import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.ledgerOverview
+import icu.gxb.subtrace.domain.includedInReports
+import icu.gxb.subtrace.domain.isEstimatedRenewal
+import icu.gxb.subtrace.domain.reminderDate
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import java.math.BigDecimal
 import java.text.Collator
 import java.util.Locale
 
 internal enum class SubscriptionFilter(val label: String) {
-    ALL("全部"), ACTIVE("进行中"), DUE("临期"), EXPIRED("已到期"), UNKNOWN("待补金额"),
+    ALL("全部"), ACTIVE("今日有效"), DUE("临期"), EXPIRED("已到期"), UNKNOWN("待补金额"),
     CANCELLED("已取消"), ARCHIVED("已归档"),
 }
 
 internal enum class SubscriptionSort(val label: String) {
-    EXPIRY("到期日"), NAME("名称"), DAILY("今日摊销"), MONTHLY("本月摊销"),
+    ATTENTION("近期需关注"), EXPIRY("到期日"), NAME("名称"), DAILY("今日摊销"), MONTHLY("本月摊销"),
 }
 
 private const val ARCHIVED_MONTHLY_LABEL = "本月未计入报表"
@@ -97,7 +101,10 @@ internal data class SubscriptionRow(
     val monthly: BigDecimal?,
     val unknownPayments: Int,
     val activeToday: Boolean,
+    val estimatedDay: Long? = null,
 ) {
+    val attentionDay: Long? get() = estimatedDay ?: expiry
+
     fun matches(filter: SubscriptionFilter, today: Long): Boolean = when (filter) {
         SubscriptionFilter.ALL -> subscription.status != SubscriptionStatus.ARCHIVED
         SubscriptionFilter.ACTIVE -> activeToday
@@ -111,6 +118,21 @@ internal data class SubscriptionRow(
 
 internal data class DirectoryContent(val overview: Overview, val rows: List<SubscriptionRow>)
 
+private enum class AttentionGroup { UPCOMING, RECENTLY_DUE, LATER, UNSCHEDULED, PAST, CANCELLED, ARCHIVED }
+
+private fun SubscriptionRow.attentionGroup(today: Long): AttentionGroup {
+    val day = attentionDay
+    return when {
+        subscription.status == SubscriptionStatus.ARCHIVED -> AttentionGroup.ARCHIVED
+        subscription.status == SubscriptionStatus.CANCELLED -> AttentionGroup.CANCELLED
+        day == null -> AttentionGroup.UNSCHEDULED
+        day in today..(today + 14) -> AttentionGroup.UPCOMING
+        day in (today - 14) until today -> AttentionGroup.RECENTLY_DUE
+        day > today -> AttentionGroup.LATER
+        else -> AttentionGroup.PAST
+    }
+}
+
 internal fun directoryContent(state: LedgerState, today: Long): DirectoryContent {
     val overview = ledgerOverview(state, today)
     val payments = state.payments.values.groupBy(Payment::subscriptionId)
@@ -120,13 +142,14 @@ internal fun directoryContent(state: LedgerState, today: Long): DirectoryContent
         val daily = if (Billing.costUnknownOn(subscription, records, today)) null else state.fx.display(Billing.costOn(subscription, records, today))
         val monthUnknown = records.any { it.amount == null && it.startDay <= today && it.endDay > overview.month.startDay }
         SubscriptionRow(subscription, Billing.expiry(subscription, records), daily,
-            if (monthUnknown || subscription.status == SubscriptionStatus.ARCHIVED) null else monthly[subscription.id] ?: BigDecimal.ZERO,
-            records.count { it.amount == null && it.source != PaymentSource.BUNDLE }, subscription.id in overview.activeIds)
+            if (monthUnknown || !subscription.includedInReports) null else monthly[subscription.id] ?: BigDecimal.ZERO,
+            records.count { it.amount == null && it.source != PaymentSource.BUNDLE }, subscription.id in overview.activeIds,
+            if (isEstimatedRenewal(subscription, records)) reminderDate(subscription, records) else null)
     }
     return DirectoryContent(overview, rows)
 }
 
-internal fun subscriptionOrder(sort: SubscriptionSort, ascending: Boolean): Comparator<SubscriptionRow> {
+internal fun subscriptionOrder(sort: SubscriptionSort, ascending: Boolean, today: Long): Comparator<SubscriptionRow> {
     val names = Collator.getInstance(Locale.SIMPLIFIED_CHINESE)
     fun <T : Comparable<T>> compareAmounts(left: T?, right: T?): Int = when {
         left == null -> if (right == null) 0 else 1
@@ -136,6 +159,13 @@ internal fun subscriptionOrder(sort: SubscriptionSort, ascending: Boolean): Comp
     }
     return Comparator<SubscriptionRow> { left, right ->
         when (sort) {
+            SubscriptionSort.ATTENTION -> {
+                val group = left.attentionGroup(today)
+                val groups = group.compareTo(right.attentionGroup(today))
+                if (groups != 0) groups else if (group == AttentionGroup.RECENTLY_DUE || group == AttentionGroup.PAST) {
+                    compareValues(right.attentionDay, left.attentionDay)
+                } else compareAmounts(left.attentionDay, right.attentionDay)
+            }
             SubscriptionSort.EXPIRY -> compareAmounts(left.expiry, right.expiry)
             SubscriptionSort.NAME -> if (ascending) names.compare(left.subscription.name, right.subscription.name)
                 else names.compare(right.subscription.name, left.subscription.name)
@@ -151,6 +181,7 @@ internal fun SubscriptionList(
     state: LedgerState, today: Long, selectedId: String? = null,
     pages: LedgerPageCache = remember { LedgerPageCache() },
     create: (() -> Unit)? = null,
+    compactOverview: Boolean = false,
     open: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -159,7 +190,7 @@ internal fun SubscriptionList(
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(SubscriptionFilter.ALL) }
-    var sort by rememberSaveable { mutableStateOf(SubscriptionSort.EXPIRY) }
+    var sort by rememberSaveable { mutableStateOf(SubscriptionSort.ATTENTION) }
     var ascending by rememberSaveable { mutableStateOf(true) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(pages, state, today) {
@@ -178,14 +209,14 @@ internal fun SubscriptionList(
         rows.filter {
             it.matches(filter, today) && (category.isEmpty() || it.subscription.category == category) &&
                 (it.subscription.name.contains(query.trim(), true) || it.subscription.category.contains(query.trim(), true))
-        }.sortedWith(subscriptionOrder(sort, ascending))
+        }.sortedWith(subscriptionOrder(sort, ascending, today))
     }
     val fontScale = LocalDensity.current.fontScale
     val grid = rememberLazyGridState()
     val motion = MaterialTheme.motionScheme
     val scrollbar = grid.scrollIndicatorState?.let { Modifier.nonInteractiveScrollbar(it, Orientation.Vertical) } ?: Modifier
     val advancedState = filter != SubscriptionFilter.ALL && filter != SubscriptionFilter.DUE && filter != SubscriptionFilter.UNKNOWN
-    val customSort = sort != SubscriptionSort.EXPIRY || !ascending
+    val customSort = sort != SubscriptionSort.ATTENTION
     val filtering = advancedState || category.isNotEmpty() || customSort
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
       LazyVerticalGrid(
@@ -196,7 +227,7 @@ internal fun SubscriptionList(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(if (cards) 8.dp else 2.dp),
       ) {
-        item(key = "overview", span = { GridItemSpan(maxLineSpan) }) { LedgerOverview(directory.overview, today, open) }
+        item(key = "overview", span = { GridItemSpan(maxLineSpan) }) { LedgerOverview(directory.overview, today, compactOverview, open) }
         if (rows.isEmpty()) {
             item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                 EmptyPage("暂无订阅", Icons.Rounded.DateRange, "添加订阅后即可查看到期日和日均摊销。", "新建订阅", create)
@@ -227,7 +258,7 @@ internal fun SubscriptionList(
                 if (customSort) {
                     val direction = if (ascending) "升序" else "降序"
                     ActiveFilterChip("排序 · ${sort.label} $direction") {
-                        sort = SubscriptionSort.EXPIRY
+                        sort = SubscriptionSort.ATTENTION
                         ascending = true
                     }
                 }
@@ -235,7 +266,8 @@ internal fun SubscriptionList(
                     Triple(SubscriptionFilter.DUE, dueCount, "14 天内到期 $dueCount"),
                     Triple(SubscriptionFilter.UNKNOWN, unknownCount, "待补金额 $unknownCount 笔"),
                 )
-                for ((option, _, label) in shortcuts.sortedBy { (option, count) -> option != filter && count == 0 }) {
+                for ((option, count, label) in shortcuts) {
+                    if (count == 0 && filter != option) continue
                     FilterChip(filter == option, {
                         filter = if (filter == option) SubscriptionFilter.ALL else option
                         query = ""
@@ -252,7 +284,7 @@ internal fun SubscriptionList(
                     category = ""
                     query = ""
                     filter = SubscriptionFilter.ALL
-                    sort = SubscriptionSort.EXPIRY
+                    sort = SubscriptionSort.ATTENTION
                     ascending = true
                 }) { Text("清除筛选") }
             }
@@ -263,10 +295,11 @@ internal fun SubscriptionList(
             val summary = subscriptionRowSummary(row, today, selected = active)
             val daily = row.daily?.let { displayAmount(it, directory.overview.currency) }
             val monthly = row.monthly?.let { displayAmount(it, directory.overview.currency) }
-            val archived = subscription.status == SubscriptionStatus.ARCHIVED
+            val excluded = !subscription.includedInReports
             val showMonthly = sort == SubscriptionSort.MONTHLY
             val amount = if (showMonthly) monthly else daily
             val animation = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec())
+                .testTag("subscription-row")
             if (cards) Surface(
                     onClick = { open(subscription.id) },
                     modifier = animation.fillMaxWidth().semantics { if (selectedId != null) selected = active },
@@ -274,16 +307,26 @@ internal fun SubscriptionList(
                     color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                     contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
                 ) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            SubscriptionAvatar(subscription, size = 48.dp)
+                    Column(Modifier.padding(if (compactOverview) 12.dp else 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SubscriptionAvatar(subscription, size = if (compactOverview) 32.dp else 48.dp)
+                            if (compactOverview) {
+                                Text(subscription.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Column(Modifier.widthIn(max = 120.dp * fontScale.coerceAtLeast(1f)), horizontalAlignment = Alignment.End) {
+                                    Text(daily ?: "金额未知", style = MaterialTheme.typography.labelLarge.tabularNumbers())
+                                    Text("今日摊销", style = MaterialTheme.typography.labelSmall)
+                                }
+                            } else Box(Modifier.weight(1f))
                             if (active) Icon(Icons.Rounded.Check, null)
                         }
-                        Text(subscription.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (!compactOverview) Text(subscription.name, style = MaterialTheme.typography.titleLarge, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis)
                         Text(summary, style = MaterialTheme.typography.bodyMedium)
-                        val month = if (archived) ARCHIVED_MONTHLY_LABEL
+                        val month = if (excluded) ARCHIVED_MONTHLY_LABEL
                             else "本月摊销 ${monthly ?: "金额未知"}"
-                        Text("今日摊销 ${daily ?: "金额未知"} · $month", style = MaterialTheme.typography.labelLarge.tabularNumbers())
+                        Text(if (compactOverview) month else "今日摊销 ${daily ?: "金额未知"} · $month",
+                            style = MaterialTheme.typography.labelLarge.tabularNumbers())
                     }
                 } else SegmentedListItem(
                     selected = active, onClick = { open(subscription.id) },
@@ -304,7 +347,7 @@ internal fun SubscriptionList(
                                     Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
                             }
                             Text(
-                                if (showMonthly && archived) ARCHIVED_MONTHLY_LABEL else amount ?: "金额未知",
+                                if (showMonthly && excluded) ARCHIVED_MONTHLY_LABEL else amount ?: "金额未知",
                                 Modifier.fillMaxWidth(),
                                 style = MaterialTheme.typography.labelLarge.tabularNumbers(), textAlign = TextAlign.End,
                             )
@@ -321,8 +364,16 @@ internal fun SubscriptionList(
             Text("筛选与排序", style = MaterialTheme.typography.headlineSmall)
             SelectField("状态", filter, SubscriptionFilter.entries, SubscriptionFilter::label) { filter = it }
             if (categories.isNotEmpty()) SelectField("分类", category, listOf("") + categories, { it.ifEmpty { "全部" } }) { category = it }
-            SelectField("排序字段", sort, SubscriptionSort.entries, SubscriptionSort::label) { sort = it }
-            SelectField("顺序", ascending, listOf(true, false), { if (it) "升序" else "降序" }) { ascending = it }
+            Section("排序")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (option in SubscriptionSort.entries) {
+                    FilterChip(selected = sort == option, onClick = {
+                        sort = option
+                        if (option == SubscriptionSort.ATTENTION) ascending = true
+                    }, label = { Text(option.label) })
+                }
+            }
+            if (customSort) ConnectedChoices(listOf(true, false), ascending, { if (it) "升序" else "降序" }) { ascending = it }
             Button(onClick = { close { showFilters = false } }, shapes = ButtonDefaults.shapes(), modifier = Modifier.align(Alignment.End)) { Text("完成") }
         }
     }
@@ -343,6 +394,7 @@ private fun subscriptionRowSummary(row: SubscriptionRow, today: Long, selected: 
     val status = when {
         row.subscription.status == SubscriptionStatus.CANCELLED -> "已取消"
         row.subscription.status == SubscriptionStatus.ARCHIVED -> "已归档"
+        row.estimatedDay != null -> "预计续费 · ${dateText(row.estimatedDay)}"
         expiry == null -> "待登记到期日"
         expiry < today -> "已到期 · ${dateText(expiry)}"
         expiry == today -> "今天已到期"

@@ -17,6 +17,11 @@ data class BundlePart(
 
 data class BundleAllocation(val amounts: List<Money?>, val unallocated: BigDecimal)
 
+internal data class BundleShareChange(
+    val bundleId: String, val bundleName: String, val paymentId: String, val memberName: String,
+    val previous: Money?, val amount: Money?, val refund: Money?, val refundExcess: String?,
+)
+
 private data class SplitRule(val subscriptionId: String, val weight: String?, val fixed: String?)
 
 internal data class CostSegment(
@@ -91,12 +96,12 @@ object Billing {
         return state.copy(payments = updated)
     }
 
-    fun allocateBundle(totalMoney: Money, items: List<BundlePart>): BundleAllocation =
-        allocateFromRules(totalMoney, items.map {
+    fun allocateBundle(totalMoney: Money, items: List<BundlePart>, rule: AllocationRule = AllocationRule.COMPLETE_PRICES): BundleAllocation =
+        allocateFromRules(totalMoney, rule, items.map {
             SplitRule(it.subscription.id, (it.weight ?: it.subscription.standardPrice)?.base, it.fixed?.base)
         })
 
-    private fun allocateFromRules(totalMoney: Money, items: List<SplitRule>): BundleAllocation {
+    private fun allocateFromRules(totalMoney: Money, rule: AllocationRule, items: List<SplitRule>): BundleAllocation {
         val ids = items.map(SplitRule::subscriptionId)
         require(ids.distinct().size == ids.size) { "同一联合会员中的子订阅必须各不相同" }
         val fixed = items.map { it.fixed?.let { value -> nonNegative(value.trim(), "手填分摊金额") } }
@@ -106,45 +111,59 @@ object Billing {
         require(remaining.signum() >= 0) { "手填分摊金额不能超过联合会员总金额" }
         val baseScale = maxOf(2, total.scale(), fixed.filterNotNull().maxOfOrNull(BigDecimal::scale) ?: 0)
         val automaticWeights = weights.mapIndexed { index, weight ->
-            if (fixed[index] == null) weight ?: BigDecimal.ZERO else BigDecimal.ZERO
+            when {
+                fixed[index] != null -> BigDecimal.ZERO
+                rule == AllocationRule.EQUAL -> BigDecimal.ONE
+                else -> weight ?: BigDecimal.ZERO
+            }
         }
-        val hasWeights = automaticWeights.any { it.signum() > 0 }
-        val pending = if (hasWeights) BigDecimal.ZERO else remaining
+        val awaitingPrices = rule == AllocationRule.COMPLETE_PRICES && items.indices.any { fixed[it] == null && weights[it] == null }
+        val ready = !awaitingPrices && automaticWeights.any { it.signum() > 0 }
+        val pending = if (ready) BigDecimal.ZERO else remaining
         val automatic = allocate(remaining - pending, automaticWeights, baseScale, ids)
         val allocations = fixed.mapIndexed { index, amount -> amount ?: automatic[index] }
         val originalTotal = totalMoney.amount.toBigDecimal()
         val originalWeights = when {
             total.signum() > 0 -> allocations + pending
-            hasWeights -> automaticWeights + BigDecimal.ZERO
+            ready -> automaticWeights + BigDecimal.ZERO
             else -> items.map { BigDecimal.ZERO } + BigDecimal.ONE
         }
-        val original = if (totalMoney.currency == BASE_CURRENCY && originalTotal.compareTo(total) == 0) {
+        val original = if (rule == AllocationRule.KNOWN_PRICES && totalMoney.currency == BASE_CURRENCY && originalTotal.compareTo(total) == 0) {
             allocations
         } else {
             val scale = maxOf(currencyFractionDigits(totalMoney.currency), originalTotal.scale())
             allocate(originalTotal, originalWeights, scale, ids + "")
         }
         val amounts = items.indices.map { index ->
-            if (fixed[index] == null && weights[index] == null) null
+            if (fixed[index] == null && rule != AllocationRule.EQUAL &&
+                (weights[index] == null || (awaitingPrices && weights[index]?.signum() != 0))) null
             else totalMoney.allocatedPortion(original[index], allocations[index])
         }
         return BundleAllocation(amounts, pending)
     }
 
-    fun saveBundle(state: LedgerState, bundle: Bundle, items: List<BundlePart>): LedgerState {
+    fun saveBundle(state: LedgerState, bundle: Bundle, items: List<BundlePart>,
+                   confirmedRefundExcesses: Map<String, String> = emptyMap()): LedgerState {
         validateBundle(bundle)
         require(items.isNotEmpty()) { "请添加子订阅" }
         require(bundle.id !in state.bundleReceipts) { "请从修改历史找回联合会员" }
         val existingPayments = state.payments.values.filter { it.bundleId == bundle.id }.associateBy(Payment::subscriptionId)
+        val retainedMembers = items.mapTo(mutableSetOf()) { it.subscription.id }
+        require(existingPayments.none { (id, payment) -> id !in retainedMembers && payment.refund?.amount?.toBigDecimal()?.signum() == 1 }) {
+            "请先核对并移除子订阅的退款，再移除这项权益"
+        }
         val subscriptions = state.subscriptions.toMutableMap()
         val members = items.map { item ->
             item.copy(subscription = subscriptions.getOrPut(item.subscription.id) { item.subscription })
         }
-        val allocation = allocateBundle(bundle.total, members)
+        val allocation = allocateBundle(bundle.total, members, bundle.allocationRule)
         val payments = state.payments.filterValues { it.bundleId != bundle.id }.toMutableMap()
         for ((index, item) in members.withIndex()) {
             val subscription = item.subscription
             val previous = existingPayments[subscription.id]
+            val amount = allocation.amounts[index]
+            val confirmed = if (amount == previous?.amount) previous?.confirmedRefundExcess else confirmedRefundExcesses[subscription.id]
+            if (amount != previous?.amount) requireRefundPrincipal(amount, previous?.refund, confirmed)
             val id = previous?.id ?: UUID.nameUUIDFromBytes("bundle:${bundle.id.length}:${bundle.id}:${subscription.id}".toByteArray(Charsets.UTF_8)).toString()
             require(id !in payments) { "联合会员与已有付费记录标识冲突" }
             payments[id] = Payment(
@@ -153,8 +172,9 @@ object Billing {
                 paidDay = bundle.paidDay,
                 startDay = item.startDay,
                 endDay = item.endDay,
-                amount = allocation.amounts[index],
+                amount = amount,
                 refund = previous?.refund,
+                confirmedRefundExcess = confirmed,
                 source = PaymentSource.BUNDLE,
                 bundleId = bundle.id,
                 note = previous?.note.orEmpty(),
@@ -196,9 +216,9 @@ object Billing {
             .sumOf { it.amount?.base?.toBigDecimal() ?: BigDecimal.ZERO }
 
     private fun factOf(p: Payment) = BundleMemberFact(p.subscriptionId, p.startDay, p.endDay,
-        p.bundleWeight, p.bundleFixed, p.refund, p.note)
+        p.bundleWeight, p.bundleFixed, p.refund, p.note, p.confirmedRefundExcess)
 
-    private fun receiptAllocation(receipt: BundleReceipt): BundleAllocation = allocateFromRules(receipt.bundle.total,
+    private fun receiptAllocation(receipt: BundleReceipt): BundleAllocation = allocateFromRules(receipt.bundle.total, receipt.bundle.allocationRule,
         receipt.members.values.map { member ->
             SplitRule(member.subscriptionId, member.weight?.base, member.fixed?.base)
         })
@@ -212,7 +232,7 @@ object Billing {
                 SplitRule(p.subscriptionId, (p.bundleWeight ?: state.subscriptions[p.subscriptionId]?.standardPrice)?.base,
                     p.bundleFixed?.base)
             }
-            val allocation = allocateFromRules(purchase.total, rules)
+            val allocation = allocateFromRules(purchase.total, purchase.allocationRule, rules)
             rows.forEachIndexed { index, row ->
                 payments[row.id] = row.copy(amount = allocation.amounts[index])
             }
@@ -300,7 +320,8 @@ object Billing {
                         "联合会员付款凭证关联冲突"
                     }
                     require(row.paidDay == receipt.bundle.paidDay && row.startDay == member.startDay && row.endDay == member.endDay &&
-                        row.refund == member.refund && row.note == member.note) { "子订阅记录与购买凭证不一致" }
+                        row.refund == member.refund && row.note == member.note &&
+                        row.confirmedRefundExcess == member.confirmedRefundExcess) { "子订阅记录与购买凭证不一致" }
                 }
             }
         }
@@ -339,6 +360,34 @@ object Billing {
 
     internal fun receiptUnallocated(receipt: BundleReceipt): BigDecimal = receiptAllocation(receipt).unallocated
 
+    internal fun priceAllocationChanges(state: LedgerState, subscription: Subscription): List<BundleShareChange> {
+        val existing = state.subscriptions[subscription.id] ?: return emptyList()
+        if (existing.standardPrice == subscription.standardPrice) return emptyList()
+        val projected = retainReceiptFacts(state.copy(subscriptions = state.subscriptions + (subscription.id to subscription)))
+        val changes = mutableListOf<BundleShareChange>()
+        fun compare(bundle: Bundle, paymentId: String, memberId: String, before: Money?, after: Money?, refund: Money?) {
+            if (before == after) return
+            val excess = refundExcess(after, refund)
+            requireRefundPrincipal(after, refund, excess)
+            val member = projected.subscriptions[memberId]?.name ?: "已移除的子订阅"
+            changes += BundleShareChange(bundle.id, bundle.name, paymentId, member, before, after, refund, excess)
+        }
+        for ((id, payment) in projected.payments) {
+            val bundle = payment.bundleId?.let(projected.bundles::getValue) ?: continue
+            compare(bundle, id, payment.subscriptionId, state.payments.getValue(id).amount, payment.amount, payment.refund)
+        }
+        for ((id, receipt) in projected.bundleReceipts) {
+            val previous = state.bundleReceipts.getValue(id)
+            if (previous == receipt) continue
+            val oldAmounts = receiptAllocation(previous).amounts
+            val newAmounts = receiptAllocation(receipt).amounts
+            receipt.members.entries.forEachIndexed { index, (paymentId, member) ->
+                compare(receipt.bundle, paymentId, member.subscriptionId, oldAmounts[index], newAmounts[index], member.refund)
+            }
+        }
+        return changes.sortedWith(compareBy(BundleShareChange::bundleId, BundleShareChange::paymentId))
+    }
+
     internal fun retainReceiptFacts(state: LedgerState): LedgerState {
         if (state.bundleReceipts.isEmpty()) return deriveBundleShares(state)
         val receipts = state.bundleReceipts.mapValues { (_, receipt) ->
@@ -346,10 +395,84 @@ object Billing {
                 val row = state.payments[id]
                 val weight = saved.weight ?: state.subscriptions[saved.subscriptionId]?.standardPrice
                 if (row == null) saved.copy(weight = weight) else saved.copy(
-                    weight = weight, refund = row.refund, startDay = row.startDay, endDay = row.endDay, note = row.note)
+                    weight = weight, refund = row.refund, startDay = row.startDay, endDay = row.endDay, note = row.note,
+                    confirmedRefundExcess = row.confirmedRefundExcess)
             })
         }
         return deriveBundleShares(state.copy(bundleReceipts = receipts))
+    }
+
+    internal fun validateEdits(before: LedgerState, after: LedgerState, restored: LedgerState? = null) {
+        for ((id, subscription) in after.subscriptions) {
+            validateMoneyEdit(subscription.standardPrice, before.subscriptions[id]?.standardPrice, restored?.subscriptions?.get(id)?.standardPrice)
+        }
+        for ((id, bundle) in after.bundles) {
+            val historical = restored?.bundles?.get(id)
+            validateMoneyEdit(bundle.total, before.bundles[id]?.total, historical?.total)
+            if (bundle.allocationRule == AllocationRule.KNOWN_PRICES) {
+                require(before.bundles[id]?.allocationRule == bundle.allocationRule || historical?.allocationRule == bundle.allocationRule) {
+                    "新购联合会员须选择完整标准价或平均分摊"
+                }
+            }
+        }
+        for ((id, payment) in after.payments) {
+            val previous = before.payments[id]
+            val historical = restored?.payments?.get(id)
+            if (payment.source != PaymentSource.BUNDLE) validateMoneyEdit(payment.amount, previous?.amount, historical?.amount)
+            validateMoneyEdit(payment.bundleWeight, previous?.bundleWeight, historical?.bundleWeight)
+            validateMoneyEdit(payment.bundleFixed, previous?.bundleFixed, historical?.bundleFixed)
+            validateMoneyEdit(payment.refund, previous?.refund, historical?.refund)
+            validateRefundEdit(payment.refundFacts(), previous?.refundFacts(), historical?.refundFacts())
+        }
+        for ((id, receipt) in after.bundleReceipts) {
+            val previous = before.bundleReceipts[id]
+            if (previous == receipt) continue
+            val historical = restored?.bundleReceipts?.get(id)
+            validateMoneyEdit(receipt.bundle.total, previous?.bundle?.total ?: before.bundles[id]?.total,
+                historical?.bundle?.total ?: restored?.bundles?.get(id)?.total)
+            val allocation = receiptAllocation(receipt)
+            val previousAmounts = previous?.let { it.memberIds.zip(receiptAllocation(it).amounts).toMap() }.orEmpty()
+            val historicalAmounts = historical?.let { it.memberIds.zip(receiptAllocation(it).amounts).toMap() }.orEmpty()
+            receipt.members.entries.forEachIndexed { index, (paymentId, member) ->
+                val oldMember = previous?.members?.get(paymentId)
+                val oldPayment = before.payments[paymentId]
+                val historicalMember = historical?.members?.get(paymentId)
+                val historicalPayment = restored?.payments?.get(paymentId)
+                validateMoneyEdit(member.weight, oldMember?.weight ?: oldPayment?.bundleWeight, historicalMember?.weight ?: historicalPayment?.bundleWeight)
+                validateMoneyEdit(member.fixed, oldMember?.fixed ?: oldPayment?.bundleFixed, historicalMember?.fixed ?: historicalPayment?.bundleFixed)
+                validateMoneyEdit(member.refund, oldMember?.refund ?: oldPayment?.refund, historicalMember?.refund ?: historicalPayment?.refund)
+                validateRefundEdit(member.refundFacts(allocation.amounts[index]),
+                    oldMember?.refundFacts(previousAmounts[paymentId]) ?: oldPayment?.refundFacts(),
+                    historicalMember?.refundFacts(historicalAmounts[paymentId]) ?: historicalPayment?.refundFacts())
+            }
+        }
+    }
+
+    private data class RefundFacts(val amount: Money?, val refund: Money?, val confirmed: String?)
+    private fun Payment.refundFacts() = RefundFacts(amount, refund, confirmedRefundExcess)
+    private fun BundleMemberFact.refundFacts(amount: Money?) = RefundFacts(amount, refund, confirmedRefundExcess)
+
+    private fun validateRefundEdit(current: RefundFacts, previous: RefundFacts?, restored: RefundFacts?) {
+        if (current != previous && current != restored) requireRefundPrincipal(current.amount, current.refund, current.confirmed)
+    }
+
+    private fun validateMoneyEdit(value: Money?, previous: Money?, restored: Money?) {
+        if (value == null || value == previous || value == restored) return
+        requireCurrencyPrecision(enteredDecimal(value.amount, "金额"), value.currency)
+        value.terms.settled?.let { requireCurrencyPrecision(enteredDecimal(it, "折算金额"), value.entryCurrency) }
+    }
+
+    internal fun refundExcess(amount: Money?, refund: Money?): String? {
+        if (amount == null || refund == null || amount.currency == refund.currency) return null
+        return (refund.base.toBigDecimal() - amount.base.toBigDecimal()).takeIf { it.signum() > 0 }?.plain()
+    }
+
+    internal fun requireRefundPrincipal(amount: Money?, refund: Money?, confirmedExcess: String? = null) {
+        validateRefund(refund, amount != null)
+        if (refund != null && amount?.currency == refund.currency) {
+            require(refund.amount.toBigDecimal() <= amount.amount.toBigDecimal()) { "退款金额不能超过这笔付款的原币实付金额" }
+        }
+        require(confirmedExcess == refundExcess(amount, refund)) { "请核对跨币种退款的折算差额" }
     }
 
     private fun validateRefund(refund: Money?, amountKnown: Boolean) {

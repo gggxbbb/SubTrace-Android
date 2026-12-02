@@ -54,7 +54,7 @@ class SubscriptionIconFlowTest {
                 }
                 fun save(expected: SubscriptionIcon?) {
                     compose.onNodeWithText("使用图标").performClick()
-                    compose.onNodeWithText("保存").performScrollTo().performClick()
+                    compose.onNodeWithText("保存").performClick()
                     compose.waitUntil(15_000) { compose.onAllNodesWithText("编辑").fetchSemanticsNodes().isNotEmpty() }
                     assertEquals(subscription.copy(icon = expected), runBlocking { store.state.first().subscriptions[subscription.id] })
                 }

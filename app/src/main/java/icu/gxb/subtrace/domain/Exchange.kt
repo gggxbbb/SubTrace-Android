@@ -63,14 +63,15 @@ fun LedgerState.switchBase(newCode: String, oldUnitsPerNew: String): LedgerState
 }
 
 fun LedgerState.money(amount: String, currency: String, manualBase: String?, previous: Money? = null): Money {
-    val original = amount.trim().toBigDecimalOrNull()
-    require(original != null && original.signum() >= 0) { "金额须为非负数字" }
+    val original = enteredDecimal(amount, "金额")
     val code = originalCurrencyCode(currency.ifBlank { fx.baseCurrency })
     val manual = manualBase?.trim()?.takeIf(String::isNotEmpty)?.let { text ->
-        text.toBigDecimalOrNull()?.takeIf { it.signum() >= 0 } ?: throw IllegalArgumentException("折算金额须为非负数字")
+        enteredDecimal(text, "折算金额")
     }
     if (previous != null && previous.currency == code && previous.amount.toBigDecimal().compareTo(original) == 0 &&
         (manual == null || manual.compareTo(fx.display(previous.base.toBigDecimal())) == 0)) return previous
+    requireCurrencyPrecision(original, code)
+    if (code != fx.baseCurrency && manual != null) requireCurrencyPrecision(manual, fx.baseCurrency)
     val atEntry = fx.switches.toList()
     val terms = when {
         code == fx.baseCurrency -> BookingTerms(fx.baseCurrency, atEntry)
@@ -80,6 +81,21 @@ fun LedgerState.money(amount: String, currency: String, manualBase: String?, pre
             fractionDigits = currencyFractionDigits(fx.baseCurrency))
     }
     return Money(original.plain(), code, terms)
+}
+
+internal fun enteredDecimal(input: String, label: String): BigDecimal {
+    val text = input.trim()
+    require(!text.contains('e', ignoreCase = true)) { "${label}请使用普通十进制数字" }
+    val value = text.toBigDecimalOrNull()
+    require(value != null && value.signum() >= 0) { "${label}须为非负数字" }
+    val normalized = value.stripTrailingZeros()
+    require(normalized.precision() - minOf(0, normalized.scale()) <= 34) { "${label}超出支持的精度" }
+    return normalized
+}
+
+internal fun requireCurrencyPrecision(value: BigDecimal, currency: String) {
+    val digits = currencyFractionDigits(currency)
+    require(value.stripTrailingZeros().scale() <= digits) { "$currency 金额最多保留 ${digits} 位小数" }
 }
 
 internal fun positiveExchange(text: String): BigDecimal {

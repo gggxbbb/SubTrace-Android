@@ -43,7 +43,7 @@ data class ReportBucket(
     val hasAmounts: Boolean get() = amortized.signum() != 0 || paid.signum() != 0
 }
 
-data class ReportCategory(val name: String, val cost: BigDecimal, val share: BigDecimal?)
+data class ReportCategory(val name: String, val cost: BigDecimal, val share: BigDecimal?, val id: String?)
 
 data class ReportItem(
     val id: String,
@@ -54,6 +54,7 @@ data class ReportItem(
     val share: BigDecimal?,
     val planName: String?,
     val upgradeLoss: Boolean,
+    val categoryId: String?,
 )
 
 data class ReportPayment(
@@ -69,7 +70,7 @@ data class ReportPayment(
 object Reports {
     fun calculate(input: LedgerState, startDay: Long, endExclusive: Long): Report {
         require(endExclusive >= startDay) { "报表结束日期必须晚于开始日期" }
-        val state = Billing.retainReceiptFacts(input)
+        val state = Billing.retainReceiptFacts(input).withCategoryIdentities()
         val dayCount = Math.toIntExact(endExclusive - startDay)
         val activeSubscriptions = state.subscriptions.filterValues { it.includedInReports }
         val paymentsBySubscription = state.payments.values.groupBy(Payment::subscriptionId)
@@ -148,7 +149,8 @@ object Reports {
             ReportItem(
                 id = subscription.id,
                 name = planLabel(subscription.name, group.plan) + if (group.loss) " · 升级未抵扣成本" else "",
-                category = subscription.category.ifBlank { "未分类" },
+                category = subscription.categoryId?.let { state.categories.getValue(it).displayName } ?: "未分类",
+                categoryId = subscription.categoryId,
                 cost = cost,
                 daily = ratio(cost, dayCount.toBigDecimal()),
                 share = share(cost),
@@ -156,9 +158,9 @@ object Reports {
                 upgradeLoss = group.loss,
             )
         }.sortedWith(compareByDescending(ReportItem::cost).thenBy(ReportItem::name).thenBy(ReportItem::id))
-        val categories = items.groupBy(ReportItem::category).map { (name, rows) ->
+        val categories = items.groupBy(ReportItem::categoryId).map { (id, rows) ->
             val cost = rows.sumOf(ReportItem::cost)
-            ReportCategory(name, cost, share(cost))
+            ReportCategory(rows.first().category, cost, share(cost), id)
         }.sortedWith(compareByDescending(ReportCategory::cost).thenBy(ReportCategory::name))
 
         val days = List(dayCount) { index ->

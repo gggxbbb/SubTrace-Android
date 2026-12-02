@@ -1,12 +1,16 @@
 package icu.gxb.subtrace.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -20,6 +24,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
+import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Reports
@@ -38,6 +43,10 @@ import org.junit.Test
 class SubscriptionCategoryFlowTest {
     @get:Rule val compose = createEmptyComposeRule()
 
+    private fun awaitNode(matcher: SemanticsMatcher) {
+        compose.waitUntil(35_000) { compose.onAllNodes(matcher).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty() }
+    }
+
     @Test
     fun reusesRenamesMergesAndRemovesCategoriesInTheLedger() {
         val suffix = newId().take(8)
@@ -51,7 +60,11 @@ class SubscriptionCategoryFlowTest {
         val destination = Subscription(newId(), "其他订阅 $suffix", target, today)
         val fixtures = listOf(existing, archived, destination).associateBy(Subscription::id)
         val payment = Payment(newId(), existing.id, today, today, today + 1, Money("12.00", "CNY"))
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        if (Build.VERSION.SDK_INT >= 33) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
         LedgerStore.open(context).use { store ->
             runBlocking {
                 store.update("登记分类测试订阅") {
@@ -77,6 +90,7 @@ class SubscriptionCategoryFlowTest {
                     assertEquals(source, newSubscription.category)
 
                     val directory = compose.onNodeWithTag("subscription-directory")
+                    awaitNode(hasTestTag("subscription-directory"))
                     directory.performScrollToNode(hasText("搜索订阅"))
                     compose.onNodeWithContentDescription("筛选与排序").performClick()
                     compose.onNodeWithText("分类").performScrollTo().performClick()
@@ -86,6 +100,8 @@ class SubscriptionCategoryFlowTest {
                     compose.onNodeWithContentDescription("设置").performClick()
                     compose.onNode(hasText("分类管理") and hasClickAction()).performScrollTo().performClick()
                     compose.onNode(hasText(source) and hasText("3 项") and hasClickAction()).performScrollTo().performClick()
+                    compose.onNodeWithContentDescription("分类菜单").performClick()
+                    compose.onNodeWithText("重命名分类").performClick()
                     val nameField = compose.onNode(hasText("分类名称") and hasSetTextAction())
                     nameField.performTextReplacement(target)
                     compose.onNodeWithText("已有同名分类，请使用合并").assertIsDisplayed()
@@ -99,11 +115,12 @@ class SubscriptionCategoryFlowTest {
                     val renameDescription = "重命名分类 $source → $renamed"
                     val afterRename = snapshot(renameDescription)
                     assertEquals(setOf(renamed), members.map { afterRename.state.subscriptions.getValue(it).category }.toSet())
-                    assertEquals(members, afterRename.history.single { it.description == renameDescription }.changes.map { it.record.id }.toSet())
+                    assertEquals(members, afterRename.history.single { it.description == renameDescription }.changes
+                        .filter { it.record.kind == RecordKind.SUBSCRIPTION }.map { it.record.id }.toSet())
                     assertEquals(renamed, Reports.calculate(afterRename.state, today, today + 1).items.single { it.id == existing.id }.category)
 
-                    compose.onNode(hasText(renamed) and hasText("3 项") and hasClickAction()).performScrollTo().performClick()
-                    compose.onNodeWithText("合并到其他分类").performClick()
+                    compose.onNodeWithContentDescription("分类菜单").performClick()
+                    compose.onNodeWithText("合并分类").performClick()
                     compose.onNodeWithText("目标分类").performClick()
                     compose.onNode(hasText(target) and hasAnyAncestor(isPopup())).performClick()
                     compose.onNodeWithText("合并").performClick()
@@ -111,7 +128,10 @@ class SubscriptionCategoryFlowTest {
                     val merged = members + destination.id
                     assertEquals(setOf(target), merged.map { afterMerge.subscriptions.getValue(it).category }.toSet())
 
-                    compose.onNode(hasText(target) and hasText("4 项") and hasClickAction()).performScrollTo().performClick()
+                    val mergedCategory = hasText(target) and hasText("4 项") and hasClickAction()
+                    awaitNode(mergedCategory)
+                    compose.onNode(mergedCategory).performScrollTo().performClick()
+                    compose.onNodeWithContentDescription("分类菜单").performClick()
                     compose.onNodeWithText("移除分类").performClick()
                     compose.onNodeWithText("「$target」下的 4 项订阅将变为未分类。").assertIsDisplayed()
                     compose.onNodeWithText("移除").performClick()
@@ -121,9 +141,33 @@ class SubscriptionCategoryFlowTest {
                     assertEquals(SubscriptionStatus.ARCHIVED, afterRemove.subscriptions.getValue(archived.id).status)
                     assertFalse(afterRemove.subscriptions.values.any { it.category in setOf(source, renamed, target) })
 
+                    val study = "学习 $suffix"
+                    awaitNode(hasText("未分类") and hasClickAction())
+                    compose.onNode(hasText("未分类") and hasClickAction()).performClick()
+                    compose.onNodeWithText(existing.name).performScrollTo().performClick()
+                    compose.onNodeWithText(archived.name).performScrollTo().performClick()
+                    compose.onNodeWithText("移动订阅（2）").performClick()
+                    compose.onNodeWithText("目标分类").performClick()
+                    compose.onNode(hasText("新建分类") and hasAnyAncestor(isPopup())).performClick()
+                    compose.onNode(hasText("分类名称") and hasSetTextAction()).performTextReplacement(study)
+                    compose.onNodeWithText("移动").performClick()
+                    val moved = snapshot("移动 2 项订阅：未分类 → $study").state
+                    assertEquals(setOf(existing.id, archived.id), moved.subscriptions.filterValues { it.category == study }.keys)
+                    compose.onNodeWithContentDescription("返回").performClick()
+                    compose.onNode(hasText(study) and hasText("2 项")).performClick()
+                    compose.onNodeWithText(existing.name).performClick()
+                    compose.onNodeWithText(archived.name).performClick()
+                    compose.onNodeWithText("移动订阅（2）").performClick()
+                    compose.onNodeWithText("目标分类").performClick()
+                    compose.onNode(hasText("未分类") and hasAnyAncestor(isPopup())).performClick()
+                    compose.onNodeWithText("移动").performClick()
+                    snapshot("移动 2 项订阅：$study → 未分类")
+                    compose.onNodeWithContentDescription("返回").performClick()
+                    compose.onNode(hasText(study) and hasText("0 项")).assertIsDisplayed()
                     compose.onNodeWithContentDescription("返回").performClick()
                     compose.onNodeWithContentDescription("返回").performClick()
                     val destinationRow = hasText(destination.name) and hasClickAction()
+                    awaitNode(hasTestTag("subscription-directory"))
                     directory.performScrollToNode(destinationRow)
                     compose.onNode(destinationRow).assertIsDisplayed()
                 }
@@ -131,7 +175,8 @@ class SubscriptionCategoryFlowTest {
                 runBlocking {
                     store.update("清理分类测试订阅") { state ->
                         val subscriptions = state.subscriptions.filterValues { it.id !in fixtures && it.name != newName }
-                        state.copy(subscriptions = subscriptions, payments = state.payments.filterValues { it.subscriptionId in subscriptions })
+                        state.copy(subscriptions = subscriptions, payments = state.payments.filterValues { it.subscriptionId in subscriptions },
+                            categories = state.categories.filterValues { !it.name.endsWith(suffix) })
                     }
                 }
             }

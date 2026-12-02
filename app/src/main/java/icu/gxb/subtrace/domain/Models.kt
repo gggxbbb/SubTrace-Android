@@ -56,7 +56,13 @@ data class Subscription(
     val expiryDay: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val estimateFirstRenewal: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val reportIncluded: Boolean? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val categoryId: String? = null,
 )
+
+@Serializable
+data class SubscriptionCategory(val id: String, val name: String) {
+    val displayName: String get() = if (name == "未分类") "未分类（自定义分类）" else name
+}
 
 @Serializable
 data class ServiceTerm(val unit: CycleUnit, val count: Int = 1)
@@ -133,4 +139,5 @@ data class LedgerState(
     val rates: Map<String, Rate> = emptyMap(),
     val fx: FxSettings = FxSettings(),
     val bundleReceipts: Map<String, BundleReceipt> = emptyMap(),
+    val categories: Map<String, SubscriptionCategory> = emptyMap(),
 )

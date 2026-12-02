@@ -2,8 +2,17 @@ package icu.gxb.subtrace.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -12,6 +21,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.SelectableDropdownMenuItem
@@ -30,100 +45,172 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Subscription
-import icu.gxb.subtrace.domain.changeSubscriptionCategory
-import icu.gxb.subtrace.domain.subscriptionCategories
+import icu.gxb.subtrace.domain.SubscriptionCategory
+import icu.gxb.subtrace.domain.createCategory
+import icu.gxb.subtrace.domain.removeCategory
+import icu.gxb.subtrace.domain.renameCategory
+import icu.gxb.subtrace.domain.moveCategoryMembers
+import icu.gxb.subtrace.platform.newId
 
 private enum class CategoryEdit(val title: String, val confirmLabel: String) {
+    CREATE("新建分类", "创建"), MOVE("移动订阅", "移动"),
     RENAME("重命名分类", "保存"), MERGE("合并分类", "合并"), REMOVE("移除分类", "移除"),
 }
 
+private const val UNCATEGORIZED = "@uncategorized"
+private const val NEW_CATEGORY = "@new"
+
 @Composable
-internal fun SubscriptionCategoriesScreen(state: LedgerState, actions: LedgerActions) {
-    val categories = remember(state.subscriptions) { state.subscriptions.values.subscriptionCategories() }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var edit by rememberSaveable { mutableStateOf(CategoryEdit.RENAME) }
-    if (categories.isEmpty()) {
-        EmptyPage("在订阅表单中填写分类后，即可在这里管理。")
+internal fun SubscriptionCategoriesScreen(
+    state: LedgerState, actions: LedgerActions, id: String?, open: (String) -> Unit, back: () -> Unit,
+) {
+    val categories = remember(state.categories) { state.categories.values.sortedBy(SubscriptionCategory::name) }
+    val groups = remember(state.subscriptions) { state.subscriptions.values.groupBy(Subscription::categoryId) }
+    val listing = id.isNullOrEmpty()
+    val source = state.categories[id]
+    if (!listing && id != UNCATEGORIZED && source == null) {
+        EmptyPage("此分类已移除", actionLabel = "返回分类列表", onAction = back)
         return
     }
-    ScrollPage {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            categories.entries.forEachIndexed { index, (name, members) ->
-                SettingsAction(name, index, categories.size, value = "${members.size} 项", enabled = !actions.busy) {
-                    selected = name
-                    edit = CategoryEdit.RENAME
+    val members = remember(groups, source?.id) { groups[source?.id].orEmpty().sortedBy(Subscription::name) }
+    var selected by rememberSaveable(id) { mutableStateOf(emptyList<String>()) }
+    var edit by rememberSaveable(id) { mutableStateOf<CategoryEdit?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    val memberIds = remember(members) { members.mapTo(mutableSetOf(), Subscription::id) }
+    val selection = selected.filterTo(mutableSetOf()) { it in memberIds }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 16.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                if (listing) {
+                    FilledTonalButton(onClick = { edit = CategoryEdit.CREATE }, enabled = !actions.busy) { Text("新建分类") }
+                } else {
+                    FilledTonalButton(onClick = { edit = CategoryEdit.MOVE }, enabled = selection.isNotEmpty() && !actions.busy) {
+                        Text(if (selection.isEmpty()) "移动订阅" else "移动订阅（${selection.size}）")
+                    }
+                    if (source != null) Box {
+                        IconButton(onClick = { menu = true }, enabled = !actions.busy) { Icon(Icons.Rounded.MoreVert, "分类菜单") }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            listOf(CategoryEdit.RENAME, CategoryEdit.MERGE, CategoryEdit.REMOVE).forEach { operation ->
+                                DropdownMenuItem(text = { Text(operation.title) }, enabled = operation != CategoryEdit.MERGE || categories.size > 1,
+                                    onClick = { menu = false; edit = operation })
+                            }
+                        }
+                    }
+                }
+            }
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+                if (listing) {
+                    item(key = UNCATEGORIZED) {
+                        SettingsAction("未分类", 0, categories.size + 1, value = "${groups[null].orEmpty().size} 项") { open(UNCATEGORIZED) }
+                    }
+                    itemsIndexed(categories, key = { _, category -> category.id }) { index, category ->
+                        SettingsAction(category.displayName, index + 1, categories.size + 1, value = "${groups[category.id].orEmpty().size} 项") {
+                            open(category.id)
+                        }
+                    }
+                } else if (members.isEmpty()) {
+                    item { Text("暂无订阅", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                } else {
+                    itemsIndexed(members, key = { _, sub -> sub.id }) { _, sub ->
+                        val checked = sub.id in selection
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = checked, enabled = !actions.busy, role = Role.Checkbox) {
+                            selected = if (it) selected + sub.id else selected - sub.id
+                        }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Checkbox(checked = checked, onCheckedChange = null, enabled = !actions.busy)
+                            Text(sub.name, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
                 }
             }
         }
     }
-
-    val source = selected ?: return
-    val members = categories[source] ?: return
-    val destinations = categories.keys.filter { it != source }
-    CategoryDialog(source, members.size, destinations, edit, actions.busy, onEdit = { edit = it }, dismiss = { selected = null }) { target ->
-        val description = when (edit) {
-            CategoryEdit.RENAME -> "重命名分类 $source → $target"
-            CategoryEdit.MERGE -> "合并分类 $source → $target"
-            CategoryEdit.REMOVE -> "移除分类 $source"
+    val operation = edit ?: return
+    val confirmedMembers = rememberSaveable(operation) {
+        ArrayList(if (operation == CategoryEdit.MOVE) selection else memberIds)
+    }.toSet()
+    CategoryDialog(operation, source, categories, confirmedMembers.size,
+        actions.busy, dismiss = { edit = null }) { name, destinationId ->
+        val creating = operation == CategoryEdit.CREATE || destinationId == NEW_CATEGORY
+        val destination = if (creating) SubscriptionCategory(newId(), name) else state.categories[destinationId]
+        val description = when (operation) {
+            CategoryEdit.CREATE -> "新建分类 $name"
+            CategoryEdit.RENAME -> "重命名分类 ${source!!.name} → $name"
+            CategoryEdit.MERGE -> "合并分类 ${source!!.name} → ${destination!!.name}"
+            CategoryEdit.REMOVE -> "移除分类 ${source!!.name}"
+            CategoryEdit.MOVE -> "移动 ${confirmedMembers.size} 项订阅：${source?.name ?: "未分类"} → ${destination?.name ?: "未分类"}"
         }
-        val memberIds = members.mapTo(mutableSetOf(), Subscription::id)
-        val merging = edit == CategoryEdit.MERGE
-        actions.update(description, done = { selected = null }) { current ->
-            current.changeSubscriptionCategory(source, target, memberIds, merging)
+        actions.update(description, done = {
+            edit = null
+            selected = emptyList()
+            if (operation == CategoryEdit.MERGE || operation == CategoryEdit.REMOVE) back()
+        }) { current ->
+            val next = if (creating) current.createCategory(checkNotNull(destination)) else current
+            when (operation) {
+                CategoryEdit.CREATE -> next
+                CategoryEdit.RENAME -> next.renameCategory(checkNotNull(source), name)
+                CategoryEdit.MERGE, CategoryEdit.REMOVE -> next.removeCategory(checkNotNull(source), destination, confirmedMembers)
+                CategoryEdit.MOVE -> next.moveCategoryMembers(source, destination, confirmedMembers)
+            }
         }
     }
 }
 
 @Composable
 private fun CategoryDialog(
-    source: String,
-    count: Int,
-    destinations: List<String>,
     edit: CategoryEdit,
+    source: SubscriptionCategory?,
+    categories: List<SubscriptionCategory>,
+    count: Int,
     busy: Boolean,
-    onEdit: (CategoryEdit) -> Unit,
     dismiss: () -> Unit,
-    save: (String) -> Unit,
+    save: (String, String?) -> Unit,
 ) {
-    var name by rememberSaveable(source) { mutableStateOf(source) }
-    var mergeTarget by rememberSaveable(source) { mutableStateOf("") }
+    var name by rememberSaveable(edit) { mutableStateOf(if (edit == CategoryEdit.RENAME) source!!.name else "") }
+    var target by rememberSaveable(edit) { mutableStateOf("") }
+    val destinations = buildList {
+        categories.filter { it.id != source?.id }.forEach { add(it.id) }
+        if (edit == CategoryEdit.MOVE) {
+            if (source != null) add(UNCATEGORIZED)
+            add(NEW_CATEGORY)
+        }
+    }
     val renamed = name.trim()
-    val nameTaken = renamed in destinations
-    val enabled = when (edit) {
-        CategoryEdit.RENAME -> name != source && renamed.isNotEmpty() && renamed != source && !nameTaken
-        CategoryEdit.MERGE -> mergeTarget in destinations
-        CategoryEdit.REMOVE -> true
+    val needsName = edit == CategoryEdit.RENAME || edit == CategoryEdit.CREATE || target == NEW_CATEGORY
+    val nameTaken = categories.any { it.name == renamed && (edit != CategoryEdit.RENAME || it.id != source?.id) }
+    val enabled = when {
+        needsName -> renamed.isNotEmpty() && !nameTaken && (edit != CategoryEdit.RENAME || renamed != source?.name)
+        edit == CategoryEdit.REMOVE -> true
+        else -> target in destinations && (edit != CategoryEdit.MOVE || count > 0)
     }
     AlertDialog(
         onDismissRequest = { if (!busy) dismiss() },
         title = { Text(edit.title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                when (edit) {
-                    CategoryEdit.RENAME -> {
-                        TextField("分类名称", name, { name = it }, enabled = !busy,
-                            error = "已有同名分类，请使用合并".takeIf { nameTaken })
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (destinations.isNotEmpty()) {
-                                TextButton(enabled = !busy, onClick = { onEdit(CategoryEdit.MERGE) }) { Text("合并到其他分类") }
-                            }
-                            TextButton(enabled = !busy, onClick = { onEdit(CategoryEdit.REMOVE) }) {
-                                Text("移除分类", color = MaterialTheme.colorScheme.error)
-                            }
-                        }
-                    }
-                    CategoryEdit.MERGE -> {
-                        Text("将「$source」下的 $count 项订阅移到所选分类。")
-                        SelectField("目标分类", mergeTarget, destinations, { it.ifEmpty { "请选择分类" } }) { mergeTarget = it }
-                    }
-                    CategoryEdit.REMOVE -> Text("「$source」下的 $count 项订阅将变为未分类。")
+                if (edit == CategoryEdit.REMOVE) Text("「${source!!.name}」下的 $count 项订阅将变为未分类。")
+                if (edit == CategoryEdit.MERGE || edit == CategoryEdit.MOVE) {
+                    if (edit == CategoryEdit.MERGE) Text("将「${source!!.name}」下的 $count 项订阅移到所选分类。")
+                    SelectField("目标分类", target.takeIf { it in destinations }.orEmpty(), destinations, { id -> when (id) {
+                        "" -> "请选择分类"
+                        UNCATEGORIZED -> "未分类"
+                        NEW_CATEGORY -> "新建分类"
+                        else -> categories.first { it.id == id }.displayName
+                    } }) { target = it }
+                }
+                if (needsName) {
+                    TextField("分类名称", name, { name = it }, enabled = !busy,
+                        error = if (nameTaken && edit == CategoryEdit.RENAME) "已有同名分类，请使用合并" else "已有同名分类".takeIf { nameTaken })
                 }
             }
         },
@@ -131,17 +218,11 @@ private fun CategoryDialog(
             val colors = if (edit == CategoryEdit.REMOVE) ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 else ButtonDefaults.textButtonColors()
             TextButton(enabled = enabled && !busy, colors = colors, onClick = {
-                save(when (edit) {
-                    CategoryEdit.RENAME -> renamed
-                    CategoryEdit.MERGE -> mergeTarget
-                    CategoryEdit.REMOVE -> ""
-                })
+                save(renamed, target.takeIf(String::isNotEmpty))
             }) { Text(edit.confirmLabel) }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = { if (edit == CategoryEdit.RENAME) dismiss() else onEdit(CategoryEdit.RENAME) }) {
-                Text(if (edit == CategoryEdit.RENAME) "取消" else "返回")
-            }
+            TextButton(enabled = !busy, onClick = dismiss) { Text("取消") }
         },
     )
 }

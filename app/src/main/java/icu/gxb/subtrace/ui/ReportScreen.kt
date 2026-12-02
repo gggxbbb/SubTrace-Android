@@ -297,7 +297,7 @@ internal fun ReportScreen(
                     item { Box(Modifier.padding(top = 12.dp)) {
                         Section(if (report.categories.first().share == null) "分类净摊销（占比不适用）" else "分类占比")
                     } }
-                    items(report.categories, key = { "category:${it.name}" }) { category ->
+                    items(report.categories, key = { "category:${it.id ?: "@uncategorized"}" }) { category ->
                         Column(Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec())
                             .padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             val share = category.share

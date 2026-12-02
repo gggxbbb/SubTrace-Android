@@ -78,7 +78,7 @@ class LedgerStoreTest {
             val restored = store.state.first()
             assertEquals(current.payments + (independent.id to independent), restored.payments)
             val archive = store.parseBackup(store.exportBackup())
-            assertEquals(4, archive.archive.format)
+            assertEquals(5, archive.archive.format)
             assertEquals(restored, archive.records.toState())
             val forged = archive.archive.copy(format = 3, revisions = archive.archive.revisions.map { it.copy(version = 3) })
             expect<IllegalArgumentException> { store.parseBackup(ledgerJson.encodeToString(forged)) }
@@ -168,22 +168,22 @@ class LedgerStoreTest {
     }
 
     @Test
-    fun undoAppendsRestoreAndRejectsReceiptsAfterAnotherWrite() = runBlocking {
+    fun undoAppendsRevertAndRejectsReceiptsAfterAnotherWrite() = runBlocking {
         store().use { store ->
             val seeded = Subscription("music", "音乐", startDay = START)
             val first = requireNotNull(store.updateWithReceipt("新建订阅") {
                 it.copy(subscriptions = mapOf(seeded.id to seeded))
             })
-            assertFalse(store.undoRevision(first))
             val before = store.snapshot.first()
             val removed = requireNotNull(store.updateWithReceipt("删除订阅") {
                 it.copy(subscriptions = it.subscriptions - seeded.id)
             })
+            assertFalse(store.undoRevision(first))
             assertTrue(store.undoRevision(removed))
             val restored = store.snapshot.first()
             assertEquals(before.state, restored.state)
-            assertEquals(RevisionAction.RESTORE, restored.newestRevision?.action)
-            assertEquals(first.appliedHead, restored.newestRevision?.restoredFrom)
+            assertEquals(RevisionAction.REVERT, restored.newestRevision?.action)
+            assertEquals(removed.appliedHead, restored.newestRevision?.restoredFrom)
             assertEquals(listOf(removed.appliedHead, first.appliedHead), restored.history.drop(1).map(Revision::id))
 
             val stale = requireNotNull(store.updateWithReceipt("删除订阅") {
@@ -463,7 +463,7 @@ class LedgerStoreTest {
                     val tables = reopened.openHelper.readableDatabase.query(
                         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'ledger_%'"
                     ).use { rows -> buildSet { while (rows.moveToNext()) add(rows.getString(0)) } }
-                    assertEquals(setOf("ledger_metadata", "ledger_revisions"), tables)
+                    assertEquals(setOf("ledger_metadata", "ledger_revisions", "ledger_snapshot_objects"), tables)
                 }
                 recorded
             }

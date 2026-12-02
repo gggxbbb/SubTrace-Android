@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icu.gxb.subtrace.R
@@ -78,6 +79,7 @@ import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.RestorePreview
 import icu.gxb.subtrace.data.Revision
+import icu.gxb.subtrace.data.RevisionAction
 import icu.gxb.subtrace.data.relatedPlanPayments
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.platform.BeijingCalendar
@@ -94,6 +96,7 @@ import icu.gxb.subtrace.data.bundleRecord
 import icu.gxb.subtrace.data.bundleReceiptRecord
 import icu.gxb.subtrace.domain.includedInReports
 import icu.gxb.subtrace.domain.SubscriptionStatus
+import icu.gxb.subtrace.domain.SubscriptionCategory
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.platform.RenewalNotificationPermission
 import icu.gxb.subtrace.platform.RenewalReminders
@@ -109,7 +112,8 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
+internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRevisionId: String?,
+                          openRevision: (String) -> Unit, openSnapshot: (Revision) -> Unit) {
     val history by actions.store.history.collectAsStateWithLifecycle(initialValue = null)
     val revisions = history
     if (revisions == null) {
@@ -118,7 +122,9 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
     }
     var selectedKind by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedId by rememberSaveable { mutableStateOf("") }
-    var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var expandedId by rememberSaveable { mutableStateOf(initialRevisionId) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var revertingId by rememberSaveable { mutableStateOf<String?>(null) }
     val selected = record ?: selectedKind?.let { RecordRef(RecordKind.valueOf(it), selectedId) }
     var restoringRevisionId by rememberSaveable { mutableStateOf<String?>(null) }
     var restoringHead by rememberSaveable { mutableStateOf<String?>(null) }
@@ -154,7 +160,15 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
         }
     }
     val names = remember(revisions) { historyNames(revisions) }
-    val days = remember(revisions, selected) {
+    val searchIndex = remember(revisions, names) { lazy { historySearchIndex(revisions, names) } }
+    val terms = remember(query) { query.trim().split(Regex("\\s+")).filter(String::isNotEmpty) }
+    var matches by remember(terms, searchIndex) { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(terms, searchIndex) {
+        if (terms.isNotEmpty()) matches = withContext(Dispatchers.Default) {
+            searchIndex.value.filterValues { words -> terms.all { words.contains(it, ignoreCase = true) } }.keys
+        }
+    }
+    val days = remember(revisions, selected, matches, terms) {
         val related = if (selected?.kind == RecordKind.PAYMENT) {
             val upgraded = revisions.asSequence().flatMap { it.changes }.filter { it.record.kind == RecordKind.PAYMENT }
                 .flatMap { sequenceOf(it.before, it.after).filterNotNull() }
@@ -162,15 +176,32 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
             relatedPlanPayments(setOf(selected.id), upgraded, includeSources = true)
         } else emptySet()
         revisions.mapNotNull { revision ->
+            if (terms.isNotEmpty() && matches?.contains(revision.id) != true) return@mapNotNull null
             revision.changesFor(selected, related).takeIf { it.isNotEmpty() || selected == null }?.let { revision to it }
         }.groupBy { (revision, _) -> HISTORY_DAY.format(Instant.ofEpochMilli(revision.occurredAt)) }
     }
-    if (days.isEmpty() && selected == null) {
+    if (revisions.isEmpty()) {
         EmptyPage("暂无修改记录", ImageVector.vectorResource(R.drawable.ic_history))
         return
     }
 
     val list = rememberLazyListState()
+    var positioned by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(initialRevisionId, days) {
+        if (initialRevisionId != null && !positioned) {
+            var index = 1
+            for (rows in days.values) {
+                index++
+                val row = rows.indexOfFirst { it.first.id == initialRevisionId }
+                if (row >= 0) {
+                    list.scrollToItem(index + row)
+                    positioned = true
+                    break
+                }
+                index += rows.size
+            }
+        }
+    }
     val indicator = list.scrollIndicatorState
     val scrollbar = if (indicator == null) Modifier else Modifier.nonInteractiveScrollbar(indicator, Orientation.Vertical)
     val motion = MaterialTheme.motionScheme
@@ -180,6 +211,9 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
         LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxWidth().then(scrollbar), state = list,
             contentPadding = PaddingValues(start = side, end = side, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            item(key = "search") {
+                TextField("搜索修改历史", query, { query = it }, imeAction = ImeAction.Done)
+            }
             if (selected != null) item {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     itemVerticalAlignment = Alignment.CenterVertically) {
@@ -190,7 +224,11 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
                     }) { Text("全部记录") }
                 }
             }
-            if (days.isEmpty()) item { Text("暂无修改记录", Modifier.padding(vertical = 16.dp)) }
+            if (days.isEmpty()) item { Text(when {
+                terms.isEmpty() -> "暂无修改记录"
+                matches == null -> "正在查找…"
+                else -> "没有匹配的操作"
+            }, Modifier.padding(vertical = 16.dp)) }
             days.forEach { (day, revisionsOfDay) ->
                 item(key = "day/$day") {
                     Column(Modifier.padding(top = 12.dp, bottom = 8.dp)) { Section(day) }
@@ -211,10 +249,23 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
                         item(key = "restore/${revision.id}") {
                             val deleted = differences.any { it.record == selected && it.kind == ChangeKind.DELETED }
                             expansion.RevisionSection(revision.id) {
-                                FilledTonalButton(enabled = !actions.busy, shapes = ButtonDefaults.shapes(),
-                                    modifier = Modifier.padding(horizontal = 12.dp), onClick = {
-                                        restoringRevisionId = revision.id
-                                    }) { Text(if (deleted) "恢复删除前版本" else "恢复此版本") }
+                                Column(Modifier.padding(horizontal = 12.dp)) {
+                                    if (revision.action == RevisionAction.REVERT) {
+                                        revisions.find { it.id == revision.restoredFrom }?.let { original ->
+                                            TextButton(onClick = { openRevision(original.id) }) { Text("原操作 · ${original.description}") }
+                                        }
+                                    }
+                                    revisions.filter { it.action == RevisionAction.REVERT && it.restoredFrom == revision.id }.forEach { undo ->
+                                        TextButton(onClick = { openRevision(undo.id) }) { Text("撤销记录 · ${revisionTime(undo.occurredAt)}") }
+                                    }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        FilledTonalButton(enabled = !actions.busy, onClick = { revertingId = revision.id }) { Text("撤销此次操作") }
+                                        TextButton(onClick = { openSnapshot(revision) }) { Text("查看当时账本") }
+                                        TextButton(enabled = !actions.busy, onClick = { restoringRevisionId = revision.id }) {
+                                            Text(if (deleted) "恢复删除前版本" else "恢复此版本")
+                                        }
+                                    }
+                                }
                             }
                         }
                         items(differences, key = { "${revision.id}/${it.record.kind}/${it.record.id}" }) { difference ->
@@ -235,6 +286,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
         }
     }
 
+    revertingId?.let { id -> RevertDialog(id, actions, names) { revertingId = null } }
     restoration?.let { preview ->
         AlertDialog(
             onDismissRequest = { if (!actions.busy) dismissRestore() },
@@ -289,7 +341,7 @@ private fun Transition<String?>.RevisionSection(id: String, content: @Composable
 }
 
 @Composable
-private fun HistoryDifference(difference: RecordDiff, names: Map<RecordRef, String>) {
+internal fun HistoryDifference(difference: RecordDiff, names: Map<RecordRef, String>) {
     val fields = remember(difference, names) { fieldsChanged(difference, names) }
     val action = when (difference.kind) {
         ChangeKind.ADDED -> "新增"
@@ -573,7 +625,8 @@ private fun readDocument(resolver: ContentResolver, uri: Uri): String {
     return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
 }
 
-private fun RecordKind.title(): String = when (this) {
+internal fun RecordKind.title(): String = when (this) {
+    RecordKind.CATEGORY -> "分类"
     RecordKind.SUBSCRIPTION -> "订阅"
     RecordKind.PAYMENT -> "付费记录"
     RecordKind.BUNDLE -> "联合会员"
@@ -592,6 +645,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
     for (revision in revisions.asReversed()) for (difference in revision.changes) {
         val payload = difference.after ?: difference.before ?: continue
         when (difference.record.kind) {
+            RecordKind.CATEGORY -> put(difference.record, Json.decodeFromString<SubscriptionCategory>(payload).name)
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
@@ -600,9 +654,10 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
     }
 }
 
-private fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): String {
+internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): String {
     val payload = requireNotNull(difference.after ?: difference.before)
     return when (difference.record.kind) {
+        RecordKind.CATEGORY -> Json.decodeFromString<SubscriptionCategory>(payload).name
         RecordKind.SUBSCRIPTION -> subscriptionRecord(payload).name
         RecordKind.BUNDLE -> historyBundle(payload).name
         RecordKind.PAYMENT -> {
@@ -621,7 +676,7 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>)
     val before = difference.before?.let { fields(difference.record.kind, it, names) }.orEmpty()
     val after = difference.after?.let { fields(difference.record.kind, it, names) }.orEmpty()
     val titleFields = when (difference.record.kind) {
-        RecordKind.SUBSCRIPTION, RecordKind.BUNDLE -> setOf("名称")
+        RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY -> setOf("名称")
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
         RecordKind.RATE -> setOf("币种")
         RecordKind.FX_SETTINGS -> emptySet()
@@ -639,7 +694,8 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>)
     }
 }
 
-private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, String>): Map<String, String> = when (kind) {
+internal fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, String>): Map<String, String> = when (kind) {
+    RecordKind.CATEGORY -> mapOf("名称" to Json.decodeFromString<SubscriptionCategory>(payload).name)
     RecordKind.SUBSCRIPTION -> subscriptionRecord(payload).let {
         mapOf(
             "名称" to it.name,
@@ -721,7 +777,7 @@ private fun historyMoney(money: Money): String = if (money.currency == money.ent
     "${money.currency} ${money.amount}（录入时 ${money.entryCurrency} ${money.entryBase}）"
 }
 
-private fun revisionTime(epochMillis: Long): String = HISTORY_TIME.format(Instant.ofEpochMilli(epochMillis))
+internal fun revisionTime(epochMillis: Long): String = HISTORY_TIME.format(Instant.ofEpochMilli(epochMillis))
 
 private val HISTORY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(BeijingCalendar.zone)
 private val HISTORY_DAY = DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日").withZone(BeijingCalendar.zone)

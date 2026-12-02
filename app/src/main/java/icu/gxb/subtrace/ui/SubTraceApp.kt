@@ -146,7 +146,7 @@ internal enum class Page(val title: String) {
     SUBSCRIPTIONS("订阅"), SUBSCRIPTION("订阅详情"), EDIT_SUBSCRIPTION("编辑订阅"),
     PAYMENT("付费详情"), EDIT_PAYMENT("编辑付费"), BUNDLES("联合会员"),
     BUNDLE("联合会员详情"), EDIT_BUNDLE("编辑联合会员"), REPORTS("报表"),
-    SETTINGS("设置"), HISTORY("修改历史"), CATEGORIES("分类管理"),
+    SETTINGS("设置"), HISTORY("修改历史"), HISTORICAL_LEDGER("历史账本"), CATEGORIES("分类管理"),
 }
 
 @Serializable
@@ -211,7 +211,7 @@ internal class LedgerActions(
                         if (store.undoRevision(receipt)) {
                             changed()
                             tell("已撤销")
-                        } else tell("账本已有新变更，请在修改历史中恢复")
+                        } else tell("账本已有新变更，请在修改历史中撤销此次操作")
                     }
                 }
             }
@@ -395,7 +395,13 @@ internal fun SubTraceApp(
     val largeTitle = !wide && overview && !compactOverview
     val pinnedScroll = key(home, screen) { TopAppBarDefaults.pinnedScrollBehavior() }
     val title: @Composable () -> Unit = {
-        Text(if (dual) home.title else screenTitle(screen), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val pageTitle = when {
+            dual -> home.title
+            screen.page == Page.CATEGORIES && screen.id.isNotEmpty() -> state?.categories?.get(screen.id)?.displayName
+                ?: if (screen.id == "@uncategorized") "未分类" else screen.page.title
+            else -> screenTitle(screen)
+        }
+        Text(pageTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     val topActions: @Composable () -> Unit = {
         formBack.save?.let { SaveButton(actions.busy, it) }
@@ -554,10 +560,16 @@ internal fun SubTraceApp(
                                             Page.SETTINGS -> SettingsScreen(ledger, actions, pendingImport,
                                                 showHistory = { navigate(Screen(Page.HISTORY)) },
                                                 showCategories = { navigate(Screen(Page.CATEGORIES)) })
-                                            Page.CATEGORIES -> SubscriptionCategoriesScreen(ledger, actions)
-                                            Page.HISTORY -> HistoryScreen(actions, route.id.takeIf(String::isNotEmpty)?.let {
-                                                RecordRef(RecordKind.valueOf(route.related), it)
-                                            })
+                                            Page.CATEGORIES -> SubscriptionCategoriesScreen(ledger, actions, route.id,
+                                                open = { navigate(Screen(Page.CATEGORIES, it)) }, back = back)
+                                            Page.HISTORY -> HistoryScreen(actions,
+                                                record = route.related.takeIf { it.isNotEmpty() && it != "revision" }?.let {
+                                                    RecordRef(RecordKind.valueOf(it), route.id)
+                                                },
+                                                initialRevisionId = route.id.takeIf { route.related == "revision" },
+                                                openRevision = { navigate(Screen(Page.HISTORY, it, "revision")) },
+                                                openSnapshot = { navigate(Screen(Page.HISTORICAL_LEDGER, it.id, it.occurredAt.toString())) })
+                                            Page.HISTORICAL_LEDGER -> HistoricalLedgerScreen(actions, route.id, route.related.toLong())
                                         }
                                     }
                                 }

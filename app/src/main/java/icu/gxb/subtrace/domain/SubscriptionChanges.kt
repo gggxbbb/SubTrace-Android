@@ -1,23 +1,81 @@
 package icu.gxb.subtrace.domain
 
-internal fun Collection<Subscription>.subscriptionCategories(): Map<String, List<Subscription>> =
-    filter { it.category.isNotBlank() }.groupBy(Subscription::category).toSortedMap()
+import java.util.UUID
 
-internal fun LedgerState.changeSubscriptionCategory(
-    source: String,
-    target: String,
-    members: Set<String>,
-    merging: Boolean,
-): LedgerState {
-    require(source.isNotBlank() && source != target) { "请选择要修改的分类" }
-    val current = subscriptions.filterValues { it.category == source }
-    require(members.isNotEmpty() && current.keys == members) { "分类下的订阅已变更，请重新确认" }
-    if (merging) {
-        require(target.isNotBlank() && subscriptions.values.any { it.category == target }) { "目标分类已变更，请重新选择" }
-    } else if (target.isNotEmpty()) {
-        require(target.isNotBlank() && subscriptions.values.none { it.category == target }) { "已有同名分类，请使用合并" }
+/** 旧账本只在订阅上保存分类名称。相同历史版本每次打开时应得到相同标识。 */
+internal fun LedgerState.withCategoryIdentities(): LedgerState {
+    val byName = categories.values.associateBy(SubscriptionCategory::name).toMutableMap()
+    require(byName.size == categories.size) { "分类名称重复" }
+    categories.forEach { (id, category) ->
+        require(id.isNotBlank() && id == category.id && category.name.isNotBlank()) { "分类记录无效" }
     }
-    return copy(subscriptions = subscriptions + current.mapValues { (_, subscription) -> subscription.copy(category = target) })
+    val catalog = categories.toMutableMap()
+    val members = subscriptions.mapValues { (_, sub) ->
+        if (sub.categoryId != null) {
+            val category = requireNotNull(catalog[sub.categoryId]) { "订阅指向的分类不存在" }
+            require(sub.category == category.name) { "订阅分类名称与分类记录不一致" }
+            sub
+        } else if (sub.category.isNotBlank()) {
+            val category = byName.getOrPut(sub.category) {
+                val id = UUID.nameUUIDFromBytes("subtrace:legacy-category:${sub.category}".toByteArray(Charsets.UTF_8)).toString()
+                require(id !in catalog) { "原分类标识已被使用" }
+                SubscriptionCategory(id, sub.category).also { catalog[id] = it }
+            }
+            sub.copy(categoryId = category.id)
+        } else sub
+    }
+    return if (catalog == categories && members == subscriptions) this else copy(subscriptions = members, categories = catalog)
+}
+
+internal fun LedgerState.createCategory(category: SubscriptionCategory): LedgerState {
+    require(category.id.isNotBlank() && category.id !in categories) { "分类标识已使用" }
+    require(category.name.isNotBlank() && category.name == category.name.trim()) { "请输入分类名称" }
+    require(categories.values.none { it.name == category.name }) { "已有同名分类" }
+    return copy(categories = categories + (category.id to category))
+}
+
+internal fun LedgerState.applyFormCategories(original: LedgerState, choices: Collection<SubscriptionCategory>): LedgerState {
+    var result = this
+    for (category in choices) {
+        if (result.categories[category.id] == category) continue
+        require(category.id !in original.categories) { "所选分类已变更，请重新选择" }
+        result = result.createCategory(category)
+    }
+    return result
+}
+
+internal fun LedgerState.moveCategoryMembers(
+    source: SubscriptionCategory?, destination: SubscriptionCategory?, members: Set<String>,
+): LedgerState {
+    require(source != destination && members.isNotEmpty()) { "请选择要移动的订阅和目标分类" }
+    require(source == null || categories[source.id] == source) { "原分类已变更，请重新选择" }
+    require(destination == null || categories[destination.id] == destination) { "目标分类已变更，请重新选择" }
+    val moved = members.associateWith { id ->
+        val sub = requireNotNull(subscriptions[id]) { "所选订阅已移除" }
+        require(sub.categoryId == source?.id) { "所选订阅的分类已变更，请重新选择" }
+        sub.copy(categoryId = destination?.id, category = destination?.name.orEmpty())
+    }
+    return copy(subscriptions = subscriptions + moved)
+}
+
+internal fun LedgerState.renameCategory(source: SubscriptionCategory, name: String): LedgerState {
+    require(categories[source.id] == source) { "分类已变更，请重新选择" }
+    val renamed = source.copy(name = name)
+    val result = copy(categories = categories - source.id).createCategory(renamed)
+    return result.copy(subscriptions = subscriptions.mapValues { (_, sub) ->
+        if (sub.categoryId == source.id) sub.copy(category = name) else sub
+    })
+}
+
+internal fun LedgerState.removeCategory(
+    source: SubscriptionCategory, destination: SubscriptionCategory?, expectedMembers: Set<String>,
+): LedgerState {
+    require(categories[source.id] == source && source != destination) { "分类已变更，请重新选择" }
+    require(destination == null || categories[destination.id] == destination) { "目标分类已变更，请重新选择" }
+    val members = subscriptions.filterValues { it.categoryId == source.id }.keys
+    require(members == expectedMembers) { "分类下的订阅已变更，请重新确认" }
+    val moved = if (members.isEmpty()) this else moveCategoryMembers(source, destination, members)
+    return moved.copy(categories = categories - source.id)
 }
 
 internal fun LedgerState.saveSubscription(

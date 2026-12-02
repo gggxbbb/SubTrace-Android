@@ -83,6 +83,8 @@ import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.SubscriptionCategory
+import icu.gxb.subtrace.domain.applyFormCategories
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.domain.money
@@ -385,7 +387,16 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     fun prepare(): PlanChangePreview {
         val bundle = Bundle(purchaseId, name.trim(), state.money(amount, currency, base, existing?.total),
             paid, start, end, existing?.archived ?: false, rule)
-        val parts = drafts.map { it.part(state, rule) }
+        val draftParts = drafts.map { it.part(state, rule) }
+        val choices = draftParts.map(BundlePart::subscription).filter { it.id !in state.subscriptions && it.category.isNotBlank() }
+            .associateBy(Subscription::category).mapValues { (name, _) ->
+                state.categories.values.firstOrNull { it.name == name } ?: SubscriptionCategory(newId(), name)
+            }
+        val parts = draftParts.map { part ->
+            val sub = part.subscription
+            val choice = choices[sub.category]
+            if (sub.id in state.subscriptions || choice == null) part else part.copy(subscription = sub.copy(categoryId = choice.id))
+        }
         val linked = drafts.filter(BundleMemberDraft::existing).map(BundleMemberDraft::id)
         val reviewedAllocation = allocation
         return state.previewBundleChange(purchaseId, parts.mapTo(mutableSetOf()) { it.subscription.id }) { current ->
@@ -394,7 +405,7 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             require(linked.all(current.subscriptions::containsKey)) { "关联的订阅已变更，请重新选择" }
             val currentParts = parts.map { part -> part.copy(subscription = current.subscriptions[part.subscription.id] ?: part.subscription) }
             require(Billing.allocateBundle(bundle.total, currentParts, bundle.allocationRule) == reviewedAllocation) { "分摊金额已变化，请重新核对" }
-            Billing.saveBundle(current, bundle, currentParts, refundExcesses)
+            Billing.saveBundle(current.applyFormCategories(state, choices.values), bundle, currentParts, refundExcesses)
         }
     }
     fun save(preview: PlanChangePreview) {
@@ -427,7 +438,8 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             val share = estimated?.let(::moneyText)
             key(draft.id) {
                 val issues = if (submitted) memberErrors.getValue(draft.id) else emptyMap()
-                MemberForm(draft, state.fx.baseCurrency, share, rule, !draft.existing || drafts.size == 1,
+                val categories = remember(state.categories) { state.categories.values.map(SubscriptionCategory::name).sorted() }
+                MemberForm(draft, categories, state.fx.baseCurrency, share, rule, !draft.existing || drafts.size == 1,
                     issues, errors, attempts.takeIf { issues.isNotEmpty() },
                     { updated -> drafts = drafts.map { if (it.id == draft.id) updated else it } }) {
                     drafts = drafts.filterNot { it.id == draft.id }
@@ -539,7 +551,7 @@ private fun MemberPicker(candidates: List<Subscription>, dismiss: () -> Unit, se
 }
 
 @Composable
-private fun MemberForm(draft: BundleMemberDraft, currency: String, share: String?, rule: AllocationRule, initiallyExpanded: Boolean,
+private fun MemberForm(draft: BundleMemberDraft, categories: List<String>, currency: String, share: String?, rule: AllocationRule, initiallyExpanded: Boolean,
                        issues: Map<String, String>, errors: FormErrors, invalidAttempt: Int?,
                        change: (BundleMemberDraft) -> Unit, remove: () -> Unit) {
     var expanded by rememberSaveable(draft.id) { mutableStateOf(initiallyExpanded) }
@@ -568,7 +580,7 @@ private fun MemberForm(draft: BundleMemberDraft, currency: String, share: String
                     if (!draft.existing) {
                         TextField("子订阅名称", draft.name, { change(draft.copy(name = it)) },
                             error = issues["name"], modifier = field("name"))
-                        TextField("分类", draft.category, { change(draft.copy(category = it)) })
+                        SubscriptionCategoryField(draft.category, categories) { change(draft.copy(category = it)) }
                     }
                     issues["member"]?.let { Text(it, field("member"), color = MaterialTheme.colorScheme.error) }
                     DateField("服务起始日", draft.startDay) { change(draft.copy(startDay = it)) }
@@ -635,7 +647,7 @@ private fun BundleMemberDraft.part(state: LedgerState, rule: AllocationRule): Bu
     val end = if (duration == null) endDay else requireNotNull(durationEnd()) { "请输入有效的权益天数" }
     require(end > startDay) { "子订阅到期日必须晚于服务起始日" }
     val sub = if (existing) requireNotNull(state.subscriptions[id]) { "找不到子订阅 $name" }
-        else Subscription(id, name.trim(), category.trim(), startDay, TrackingMode.MANUAL)
+        else Subscription(id, name.trim(), if (state.categories.values.any { it.name == category }) category else category.trim(), startDay, TrackingMode.MANUAL)
     val memberWeight = if (rule == AllocationRule.EQUAL) previousWeight else state.memberAmount(weight, previousWeight)
     return BundlePart(sub, startDay, end, memberWeight, state.memberAmount(fixed, previousFixed))
 }

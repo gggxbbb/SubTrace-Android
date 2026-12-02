@@ -10,9 +10,12 @@ import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.SubscriptionCategory
+import icu.gxb.subtrace.domain.withCategoryIdentities
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
@@ -20,7 +23,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Serializable
-enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT }
+enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY }
 
 @Serializable
 data class RecordRef(val kind: RecordKind, val id: String)
@@ -28,7 +31,7 @@ data class RecordRef(val kind: RecordKind, val id: String)
 enum class ChangeKind { ADDED, UPDATED, DELETED }
 
 @Serializable
-enum class RevisionAction { UPDATE, RESTORE, RESTORE_BACKUP }
+enum class RevisionAction { UPDATE, RESTORE, RESTORE_BACKUP, REVERT }
 
 data class RecordDiff(
     val record: RecordRef,
@@ -121,8 +124,8 @@ class ImportPreview internal constructor(
 
 class StalePreviewException : IllegalStateException("账本已更新，请重新预览")
 
-internal const val BACKUP_FORMAT = 4
-internal const val REVISION_FORMAT = 4
+internal const val BACKUP_FORMAT = 5
+internal const val REVISION_FORMAT = 5
 
 private const val FX_ID = "ledger-currency"
 private val planPaymentFields = setOf("planName", "upgrade", "onlyExpiry", "term")
@@ -168,9 +171,7 @@ internal data class RecordedRevision(
     val restoredFrom: String?,
     val changes: List<RecordedChange>,
     val action: RevisionAction,
-) {
-    fun row(position: Long) = LedgerRevisionRow(id, position, actorId, sequence, ledgerJson.encodeToString(this))
-}
+)
 
 @Serializable
 internal data class RecordedChange(
@@ -178,20 +179,15 @@ internal data class RecordedChange(
     val after: JsonObject?,
 )
 
-internal fun List<RevisionPart>.recorded(): List<RecordedRevision> = groupBy(RevisionPart::position).values.map { parts ->
-    val bytes = if (parts.size == 1) parts.first().bytes else {
-        val collected = java.io.ByteArrayOutputStream(parts.sumOf { it.bytes.size })
-        for (part in parts) collected.write(part.bytes)
-        collected.toByteArray()
-    }
-    ledgerJson.decodeFromString(bytes.toString(Charsets.UTF_8))
-}
-
 internal fun validUuid(value: String): Boolean =
     value.length == 36 && runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 
 internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
-    subscriptions.forEach { (id, value) ->
+    val categorized = this@toRecords.withCategoryIdentities()
+    categorized.categories.forEach { (id, value) ->
+        put(RecordRef(RecordKind.CATEGORY, id), ledgerJson.encodeToJsonElement(value).jsonObject)
+    }
+    categorized.subscriptions.forEach { (id, value) ->
         require(id.isNotBlank() && id == value.id) { "订阅标识与索引不一致" }
         put(RecordRef(RecordKind.SUBSCRIPTION, id), ledgerJson.encodeToJsonElement(value).jsonObject)
     }
@@ -217,6 +213,7 @@ internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
 
 internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
     val subscriptions = mutableMapOf<String, Subscription>()
+    val categories = mutableMapOf<String, SubscriptionCategory>()
     val payments = mutableMapOf<String, Payment>()
     val bundles = mutableMapOf<String, Bundle>()
     val rates = mutableMapOf<String, Rate>()
@@ -226,6 +223,11 @@ internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
         val id = record.id
         require(id.isNotBlank()) { "记录缺少标识" }
         when (record.kind) {
+            RecordKind.CATEGORY -> {
+                val value = ledgerJson.decodeFromJsonElement<SubscriptionCategory>(payload)
+                require(value.id == id) { "分类标识与历史记录不一致" }
+                categories[id] = value
+            }
             RecordKind.SUBSCRIPTION -> {
                 val value = subscriptionRecord(payload)
                 require(value.id == id) { "订阅标识与历史记录不一致" }
@@ -259,7 +261,52 @@ internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
         }
     }
     return Billing.deriveBundleShares(LedgerState(subscriptions = subscriptions, payments = payments,
-        bundles = bundles, rates = rates, fx = fx, bundleReceipts = receipts))
+        bundles = bundles, rates = rates, fx = fx, bundleReceipts = receipts, categories = categories).withCategoryIdentities())
+}
+
+/** 首次写入格式 5 时补齐分类记录，原有订阅的其他历史字段保持原样。 */
+internal fun Map<RecordRef, JsonObject>.withCategoryIdentities(): Map<RecordRef, JsonObject> {
+    val state = toState()
+    return toMutableMap().apply {
+        state.categories.forEach { (id, category) ->
+            putIfAbsent(RecordRef(RecordKind.CATEGORY, id), ledgerJson.encodeToJsonElement(category).jsonObject)
+        }
+        state.subscriptions.forEach { (id, sub) ->
+            val ref = RecordRef(RecordKind.SUBSCRIPTION, id)
+            val original = getValue(ref)
+            if (sub.categoryId != null && "categoryId" !in original) {
+                put(ref, JsonObject(original + ("categoryId" to JsonPrimitive(sub.categoryId))))
+            }
+        }
+    }
+}
+
+internal fun restoreCategoryRecords(ref: RecordRef, result: MutableMap<RecordRef, JsonObject>, historical: Map<RecordRef, JsonObject>) {
+    val earlier = historical.toState()
+    fun restoreCategory(category: SubscriptionCategory): JsonObject {
+        val key = RecordRef(RecordKind.CATEGORY, category.id)
+        require(result.none { (other, payload) ->
+            other.kind == RecordKind.CATEGORY && other != key && ledgerJson.decodeFromJsonElement<SubscriptionCategory>(payload).name == category.name
+        }) { "请先重命名当前同名分类「${category.name}」" }
+        return ledgerJson.encodeToJsonElement(category).jsonObject.also { result[key] = it }
+    }
+    if (ref.kind == RecordKind.SUBSCRIPTION) {
+        val member = earlier.subscriptions[ref.id] ?: return
+        val id = member.categoryId ?: return
+        val category = RecordRef(RecordKind.CATEGORY, id)
+        val payload = result[category] ?: restoreCategory(earlier.categories.getValue(id))
+        val name = ledgerJson.decodeFromJsonElement<SubscriptionCategory>(payload).name
+        result[ref] = JsonObject(result.getValue(ref) + mapOf("categoryId" to JsonPrimitive(id), "category" to JsonPrimitive(name)))
+    } else if (ref.kind == RecordKind.CATEGORY) {
+        val category = earlier.categories[ref.id]
+        if (category != null) restoreCategory(category)
+        for ((key, payload) in result.toMap()) {
+            if (key.kind != RecordKind.SUBSCRIPTION || subscriptionRecord(payload).categoryId != ref.id) continue
+            val updated = if (category != null) payload + ("category" to JsonPrimitive(category.name))
+                else (payload - "categoryId") + ("category" to JsonPrimitive(""))
+            result[key] = JsonObject(updated)
+        }
+    }
 }
 
 internal fun recordChanges(
@@ -319,7 +366,11 @@ internal fun List<RecordedRevision>.replay(includeHistory: Boolean = false, vali
     var previous: String? = null
     var previousState: LedgerState? = null
     var minimumVersion = 1
+    var checkLegacyCategories = false
     for (revision in this) {
+        val restoring = revision.action == RevisionAction.RESTORE || revision.action == RevisionAction.RESTORE_BACKUP
+        if (checkLegacyCategories && revision.version >= 5 && !restoring) records.putAll(records.withCategoryIdentities())
+        checkLegacyCategories = revision.version < 5 || restoring
         if (includeHistory) history.add(revision.publicRevision(revision.changes.diffs(records)))
         if (validate) {
             require(revision.version >= minimumVersion) { "历史版本格式出现倒退" }
@@ -334,7 +385,10 @@ internal fun List<RecordedRevision>.replay(includeHistory: Boolean = false, vali
             val state = records.toState()
             Billing.validate(state)
             if (revision.version >= 3) {
-                val source = revision.restoredFrom?.let { recordsAt(it) }
+                val sourceId = if (revision.action == RevisionAction.REVERT) {
+                    first { it.id == revision.restoredFrom }.parents.singleOrNull()
+                } else revision.restoredFrom
+                val source = sourceId?.let { recordsAt(it) }
                 if (revision.action == RevisionAction.RESTORE_BACKUP) {
                     require(records == source.orEmpty()) { "恢复后的账本与所选备份版本不符" }
                 } else {
@@ -368,14 +422,23 @@ private fun validateRevision(
         RevisionAction.UPDATE -> revision.restoredFrom == null && revision.changes.isNotEmpty()
         RevisionAction.RESTORE -> revision.restoredFrom != null
         RevisionAction.RESTORE_BACKUP -> true
+        RevisionAction.REVERT -> revision.version >= 5 && revision.restoredFrom != null && revision.changes.isNotEmpty()
     }
     require(hasValidAction) { "历史版本的操作类型或恢复来源无效" }
     val changedRecords = mutableSetOf<RecordRef>()
     for (change in revision.changes) {
+        if (revision.version < 5) require(change.record.kind != RecordKind.CATEGORY) { "旧版本不支持独立分类" }
         require(changedRecords.add(change.record) && records[change.record] != change.after) {
             "历史版本包含重复或无效的记录变更"
         }
         val payload = change.after ?: continue
+        if (change.record.kind == RecordKind.SUBSCRIPTION) {
+            if (revision.version < 5) require("categoryId" !in payload) { "旧版本不支持分类标识" }
+            else if (revision.action == RevisionAction.UPDATE || revision.action == RevisionAction.REVERT) {
+                val sub = subscriptionRecord(payload)
+                require(sub.category.isBlank() == (sub.categoryId == null)) { "订阅分类名称与标识不一致" }
+            }
+        }
         if (revision.version < 4 && change.record.kind == RecordKind.PAYMENT) {
             require(payload.keys.none { it in planPaymentFields }) { "旧版本不能写入套餐或新服务期限记录" }
         }

@@ -35,20 +35,48 @@ class SubscriptionChangesTest {
         val member = Subscription("video", "视频", "影音", startDay = 10)
         val added = Subscription("music", "音乐", "影音", startDay = 10)
         val destination = Subscription("game", "游戏", "娱乐", startDay = 10)
-        val ledger = LedgerState(subscriptions = listOf(member, added, destination).associateBy(Subscription::id))
+        val ledger = LedgerState(subscriptions = listOf(member, added, destination).associateBy(Subscription::id)).withCategoryIdentities()
+        val source = ledger.categories.values.single { it.name == "影音" }
+        val target = ledger.categories.values.single { it.name == "娱乐" }
         val members = setOf(member.id, added.id)
 
         assertThrows(IllegalArgumentException::class.java) {
-            ledger.changeSubscriptionCategory("影音", "娱乐", setOf(member.id), merging = true)
+            ledger.removeCategory(source, target, setOf(member.id))
         }
         assertThrows(IllegalArgumentException::class.java) {
-            ledger.changeSubscriptionCategory("影音", "娱乐", members, merging = false)
+            ledger.renameCategory(source, target.name)
         }
         assertThrows(IllegalArgumentException::class.java) {
-            ledger.changeSubscriptionCategory("影音", "媒体", members, merging = true)
+            ledger.removeCategory(source, target.copy(name = "媒体"), members)
         }
-        val merged = ledger.changeSubscriptionCategory("影音", "娱乐", members, merging = true)
-        assertEquals(3, merged.subscriptions.values.subscriptionCategories().getValue("娱乐").size)
+        val merged = ledger.removeCategory(source, target, members)
+        assertEquals(setOf(target.id), merged.categories.keys)
+        assertEquals(3, merged.subscriptions.values.count { it.categoryId == target.id })
+    }
+
+    @Test
+    fun movesSelectedMembersRetainsEmptyCategoriesAndReportsUsingTheOpenedLedger() {
+        val ten = (1..10).map { Subscription("s$it", "订阅 $it", startDay = 1) }
+        val first = Payment("p", "s1", 1, 1, 31, Money("30", "CNY"))
+        val initial = LedgerState(ten.associateBy(Subscription::id), mapOf(first.id to first))
+        val study = SubscriptionCategory("study", "学习")
+        val work = SubscriptionCategory("work", "工作")
+        val selected = setOf("s1", "s2", "s3")
+        val november = initial.createCategory(study).moveCategoryMembers(null, study, selected)
+        val december = november.createCategory(work).moveCategoryMembers(study, work, selected)
+        assertEquals(7, december.subscriptions.values.count { it.categoryId == null })
+        assertEquals(study, december.categories[study.id])
+        assertEquals(0, december.subscriptions.values.count { it.categoryId == study.id })
+        assertEquals("学习", Reports.calculate(november, 1, 31).categories.single().name)
+        assertEquals("工作", Reports.calculate(december, 1, 31).categories.single().name)
+        assertThrows(IllegalArgumentException::class.java) { december.moveCategoryMembers(study, work, selected) }
+        val renamed = december.renameCategory(work, "办公")
+        assertEquals(work.id, renamed.subscriptions.getValue("s1").categoryId)
+        assertEquals("办公", renamed.subscriptions.getValue("s1").category)
+        val cleared = renamed.removeCategory(renamed.categories.getValue(work.id), null, selected)
+        assertEquals(setOf(study.id), cleared.categories.keys)
+        assertEquals(10, cleared.subscriptions.values.count { it.categoryId == null })
+        assertEquals(first, cleared.payments.getValue(first.id))
     }
 
     @Test

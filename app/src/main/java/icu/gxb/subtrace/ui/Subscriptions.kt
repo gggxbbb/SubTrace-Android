@@ -60,7 +60,8 @@ import icu.gxb.subtrace.platform.newId
 import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.domain.savePayment
 import icu.gxb.subtrace.domain.saveSubscription
-import icu.gxb.subtrace.domain.subscriptionCategories
+import icu.gxb.subtrace.domain.SubscriptionCategory
+import icu.gxb.subtrace.domain.applyFormCategories
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import icu.gxb.subtrace.platform.SubscriptionIconField
 import icu.gxb.subtrace.platform.rememberIconDraft
@@ -228,7 +229,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     }.orEmpty()
     var name by rememberSaveable(id) { mutableStateOf(existing?.name.orEmpty()) }
     var category by rememberSaveable(id) { mutableStateOf(existing?.category.orEmpty()) }
-    val categories = remember(state.subscriptions) { state.subscriptions.values.subscriptionCategories().keys.toList() }
+    val categories = remember(state.categories) { state.categories.values.map(SubscriptionCategory::name).sorted() }
     var more by rememberSaveable(id) { mutableStateOf(false) }
     var remindersExpanded by rememberSaveable(id) { mutableStateOf(false) }
     var linkedPackage by rememberSaveable(id) { mutableStateOf(existing?.linkedPackage) }
@@ -346,8 +347,12 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 return@BindFormSave
             }
             val materialize = legacyEntry && (!onlyExpiry || planChanged)
+            val categoryName = if (category in categories) category else category.trim()
+            val choice = categoryName.takeIf(String::isNotBlank)?.let { selected ->
+                state.categories.values.firstOrNull { it.name == selected } ?: SubscriptionCategory(newId(), selected)
+            }
             val updated = (existing ?: Subscription(subscriptionId, name.trim(), startDay = start, mode = TrackingMode.MANUAL)).copy(
-                name = name.trim(), category = if (category in categories) category else category.trim(),
+                name = name.trim(), category = categoryName, categoryId = choice?.id,
                 standardPrice = standard.takeIf(String::isNotBlank)?.let { state.money(it, standardCurrency, standardBase, existing?.standardPrice) },
                 remindDays = parseReminders(reminderDays), linkedPackage = linkedPackage, icon = chosenIcon,
                 mode = if (materialize) TrackingMode.MANUAL else existing?.mode ?: TrackingMode.MANUAL,
@@ -361,7 +366,8 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 val changes = if (updated.standardPrice == existing?.standardPrice || existing == null) emptyList()
                     else withContext(Dispatchers.Default) { Billing.priceAllocationChanges(state, updated) }
                 val preview = state.previewPlanChange(subscriptionId) { current ->
-                    val saved = current.saveSubscription(updated, existing, entry.takeIf { existing == null }, changes)
+                    val saved = current.applyFormCategories(state, listOfNotNull(choice))
+                        .saveSubscription(updated, existing, entry.takeIf { existing == null }, changes)
                     if (planRow != null && planChanged) {
                         val row = saved.payments.getValue(planRow.id)
                         saved.savePayment(row.copy(planName = editedPlan.ifBlank { null }), row, planNameEdited = true)

@@ -1,0 +1,64 @@
+package icu.gxb.subtrace.ui
+
+import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.Money
+import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.Reports
+import icu.gxb.subtrace.domain.Subscription
+import java.time.LocalDate
+import org.apache.commons.csv.CSVFormat
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class ReportPeriodTest {
+    private fun day(value: String) = LocalDate.parse(value).toEpochDay()
+
+    @Test
+    fun currentMonthEndsTodayAndComparesTheSameDatesInPreviousMonth() {
+        val today = day("2026-12-02")
+        val month = reportRange(ReportPeriod.MONTH, today, today, today)
+        val partial = month.through(today)
+        assertEquals(day("2026-12-03"), partial.endExclusive)
+        assertEquals(day("2026-11-03"), previousRange(ReportPeriod.MONTH, partial).endExclusive)
+        assertEquals(day("2026-12-01"), previousRange(ReportPeriod.MONTH, month).endExclusive)
+        assertEquals(month, month.through(day("2027-01-02")))
+    }
+
+    @Test
+    fun partialLeapYearComparisonEndsAtTheSameCalendarDate() {
+        val today = day("2024-02-29")
+        val year = reportRange(ReportPeriod.YEAR, today, today, today).through(today)
+        assertEquals(day("2024-03-01"), year.endExclusive)
+        assertEquals(day("2023-03-01"), previousRange(ReportPeriod.YEAR, year).endExclusive)
+        val custom = reportRange(ReportPeriod.CUSTOM, today, today - 5, today)
+        assertEquals(custom.start, previousRange(ReportPeriod.CUSTOM, custom).endExclusive)
+    }
+
+    @Test
+    fun screenTrendAndCsvUseTheSelectedDaysAndRegisteredPayments() {
+        val today = day("2026-12-02")
+        val month = reportRange(ReportPeriod.MONTH, today, today, today)
+        val november = day("2026-11-01")
+        val subscription = Subscription("music", "音乐", startDay = november)
+        val payments = listOf(
+            Payment("last", "music", november, november, month.start, Money("30", "CNY")),
+            Payment("this", "music", month.start, month.start, month.endExclusive, Money("31", "CNY")),
+            Payment("next", "music", month.start + 20, month.endExclusive, month.endExclusive + 7, Money("7", "CNY")),
+        )
+        val state = LedgerState(subscriptions = mapOf("music" to subscription), payments = payments.associateBy(Payment::id))
+        val partial = ReportRequest(state, ReportPeriod.MONTH, month.through(today)).calculate()
+        val full = ReportRequest(state, ReportPeriod.MONTH, month).calculate()
+        assertEquals(0, partial.report.totalAmortized.compareTo("2".toBigDecimal()))
+        assertEquals(0, requireNotNull(partial.difference).signum())
+        assertEquals(2, partial.report.trend.size)
+        assertEquals(31, full.report.trend.size)
+        assertEquals(0, full.report.totalAmortized.compareTo("31".toBigDecimal()))
+        val csv = CSVFormat.RFC4180.builder().setHeader().setSkipHeaderRecord(true).build()
+        fun csvAmounts(text: String, column: String) = csv.parse(text.removePrefix("\uFEFF").reader()).use { rows ->
+            rows.map { it[column] }
+        }
+        assertEquals(listOf("2.00"), csvAmounts(Reports.itemsCsv(partial.report), "摊销成本（CNY）"))
+        assertEquals(listOf("31.00"), csvAmounts(Reports.paymentsCsv(partial.report), "原币金额"))
+        assertEquals(listOf("31.00", "7.00"), csvAmounts(Reports.paymentsCsv(full.report), "原币金额").sorted())
+    }
+}

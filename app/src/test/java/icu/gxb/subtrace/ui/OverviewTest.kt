@@ -1,14 +1,20 @@
 package icu.gxb.subtrace.ui
 
 import icu.gxb.subtrace.domain.CycleUnit
+import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Reports
 import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.domain.ledgerOverview
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 
@@ -24,6 +30,24 @@ class OverviewTest {
         val lines = summaryLines(overview, day)
         assertEquals(listOf("音乐会员明天到期，续费后请登记", "有 1 笔付款待补金额"), lines.map { it.text })
         assertEquals(listOf(subscription.id, subscription.id), lines.map { it.subscriptionId })
+    }
+
+    @Test
+    fun unknownDailyCostFollowsReportSelectionIndependentlyOfPendingPaymentTasks() {
+        val unknown = Payment("unknown", subscription.id, day, day, day + 2)
+        fun overview(sub: Subscription) = ledgerOverview(LedgerState(mapOf(sub.id to sub), mapOf(unknown.id to unknown)), day)
+        val archived = overview(subscription.copy(status = SubscriptionStatus.ARCHIVED, reportIncluded = true))
+        assertTrue(archived.hasUnknownCostToday)
+        assertTrue(archived.missingPayments.isEmpty())
+        val excluded = overview(subscription.copy(reportIncluded = false))
+        assertFalse(excluded.hasUnknownCostToday)
+        assertEquals(listOf(unknown), excluded.missingPayments)
+        val bundle = Bundle("bundle", "联合会员", Money("10", "CNY"), day, day, day + 2)
+        val unallocated = Billing.saveBundle(state, bundle, listOf(BundlePart(subscription, day, day + 2)))
+        val current = ledgerOverview(unallocated, day)
+        assertTrue(current.hasUnknownCostToday)
+        assertTrue(current.missingPayments.isEmpty())
+        assertFalse(ledgerOverview(unallocated, day + 2).hasUnknownCostToday)
     }
 
     @Test

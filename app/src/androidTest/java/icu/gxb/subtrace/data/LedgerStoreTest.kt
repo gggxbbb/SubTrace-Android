@@ -3,6 +3,7 @@ package icu.gxb.subtrace.data
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BookingTerms
 import icu.gxb.subtrace.domain.Bundle
@@ -18,6 +19,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,6 +33,67 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LedgerStoreTest {
+    @Test
+    fun versionTwoBackupPreservesPartialAllocationsAndAllowsCorrectingHistoricalRefunds() = runBlocking {
+        val music = Subscription("music", "音乐", startDay = START, standardPrice = Money("15", "CNY"))
+        val video = Subscription("video", "视频", startDay = START)
+        val bundle = Bundle("pack", "联名权益", Money("148", "CNY"), START, START, START + 30)
+        val oldPayment = payment("p", music.id).copy(amount = Money("68.0049", "CNY"), refund = Money("500", "CNY"))
+        val versionTwo = store().use { source ->
+            source.update("登记权益") { ledger ->
+                val parts = listOf(music, video).map { BundlePart(it, START, START + 30) }
+                val state = Billing.saveBundle(ledger, bundle, parts)
+                state.copy(payments = state.payments + ("p" to payment("p", music.id)))
+            }
+            source.update("移除联合会员") { Billing.removeBundle(it, bundle.id) }
+            val archive = source.parseBackup(source.exportBackup()).archive
+            archive.copy(format = 2, revisions = archive.revisions.map { revision ->
+                revision.copy(version = 2, changes = revision.changes.map oldChange@{ change ->
+                    val fields = change.after ?: return@oldChange change
+                    val oldFields = when {
+                        change.record.kind == RecordKind.BUNDLE -> JsonObject(fields - "allocationRule")
+                        change.record.kind == RecordKind.BUNDLE_RECEIPT ->
+                            JsonObject(fields + ("bundle" to JsonObject(fields.getValue("bundle").jsonObject - "allocationRule")))
+                        change.record == RecordRef(RecordKind.PAYMENT, "p") -> ledgerJson.encodeToJsonElement(oldPayment).jsonObject
+                        else -> fields
+                    }
+                    change.copy(after = oldFields)
+                })
+            })
+        }
+        store().use { target ->
+            val backup = target.parseBackup(ledgerJson.encodeToString(versionTwo))
+            target.applyImport(target.previewImport(backup))
+            val imported = target.state.first()
+            assertEquals(AllocationRule.KNOWN_PRICES, imported.bundleReceipts.getValue("pack").bundle.allocationRule)
+            assertEquals("148", imported.payments.values.single { it.subscriptionId == music.id && it.id != "p" }.amount?.amount)
+            target.addSubscription("another", "其他")
+            target.update("更正退款和实付精度") { state ->
+                val corrected = oldPayment.copy(amount = Money("68", "CNY"), refund = Money("50", "CNY"))
+                state.copy(payments = state.payments + (corrected.id to corrected))
+            }
+            val current = target.parseBackup(target.exportBackup())
+            assertEquals(versionTwo.revisions, current.archive.revisions.take(2))
+            assertEquals("50", current.records.toState().payments.getValue("p").refund?.amount)
+            val last = current.archive.revisions.last()
+            val paymentRef = RecordRef(RecordKind.PAYMENT, "p")
+            val invalid = oldPayment.copy(amount = Money("1e3", "CNY"))
+            val invalidChange = RecordedChange(paymentRef, ledgerJson.encodeToJsonElement(invalid).jsonObject)
+            for (action in RevisionAction.entries) {
+                val changed = last.copy(action = action, changes = listOf(invalidChange),
+                    restoredFrom = versionTwo.headId.takeIf { action != RevisionAction.UPDATE })
+                val archive = current.archive.copy(revisions = current.archive.revisions.dropLast(1) + changed)
+                expect<IllegalArgumentException> { target.parseBackup(ledgerJson.encodeToString(archive)) }
+            }
+            val downgraded = current.archive.copy(revisions = current.archive.revisions.dropLast(1) + last.copy(version = 2))
+            expect<IllegalArgumentException> { target.parseBackup(ledgerJson.encodeToString(downgraded)) }
+            target.restore(target.previewRestore(versionTwo.revisions.first().id, null))
+            val restored = target.parseBackup(target.exportBackup()).records.toState()
+            assertEquals(AllocationRule.KNOWN_PRICES, restored.bundles.getValue("pack").allocationRule)
+            assertEquals(oldPayment, restored.payments.getValue("p"))
+        }
+    }
+
     @Test
     fun undoAppendsRestoreAndRejectsReceiptsAfterAnotherWrite() = runBlocking {
         store().use { store ->

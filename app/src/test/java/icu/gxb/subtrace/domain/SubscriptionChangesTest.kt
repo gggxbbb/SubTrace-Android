@@ -56,6 +56,28 @@ class SubscriptionChangesTest {
     }
 
     @Test
+    fun priceEditRequiresCurrentSharesForLiveAndDetachedPurchases() {
+        val known = Subscription("music", "音乐", startDay = 1, standardPrice = Money("15", "CNY"))
+        val unknown = known.copy(id = "video", name = "视频", standardPrice = null)
+        val parts = listOf(known, unknown).map { BundlePart(it, 1, 31) }
+        val bundle = Bundle("live", "联合会员", Money("148", "CNY"), 1, 1, 31)
+        val first = Billing.saveBundle(LedgerState(), bundle, parts)
+        val detached = Billing.removeBundle(Billing.saveBundle(first, bundle.copy(id = "receipt"), parts), "receipt")
+        val removedId = detached.bundleReceipts.getValue("receipt").memberIds.first()
+        val state = detached.copy(payments = detached.payments - removedId)
+        val priced = unknown.copy(standardPrice = Money("15", "CNY"))
+        val changes = Billing.priceAllocationChanges(state, priced)
+        assertEquals(listOf("live", "live", "receipt", "receipt"), changes.map { it.bundleId })
+        assertEquals(setOf("74"), changes.map { it.amount?.amount }.toSet())
+        assertThrows(IllegalArgumentException::class.java) { state.saveSubscription(priced, unknown, null) }
+        val concurrent = Billing.saveBundle(state, bundle.copy(id = "extra"), parts)
+        assertThrows(IllegalArgumentException::class.java) { concurrent.saveSubscription(priced, unknown, null, changes) }
+        val saved = Billing.retainReceiptFacts(state.saveSubscription(priced, unknown, null, changes))
+        assertEquals(setOf("74"), saved.payments.values.map { it.amount?.amount }.toSet())
+        assertEquals(0, Billing.receiptUnallocated(saved.bundleReceipts.getValue("receipt")).signum())
+    }
+
+    @Test
     fun refundPreservesCurrencyAndConversionWhenDisplayCurrencyChanges() {
         val ledger = LedgerState()
         val refund = ledger.money("2", "USD", "14.50")

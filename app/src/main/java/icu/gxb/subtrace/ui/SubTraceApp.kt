@@ -128,6 +128,9 @@ import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.platform.RenewalReminders
+import icu.gxb.subtrace.platform.ReminderDestination
+import icu.gxb.subtrace.platform.rememberReminderPermission
+import icu.gxb.subtrace.platform.matchesReminder
 import icu.gxb.subtrace.platform.ExchangeUpdates
 import icu.gxb.subtrace.platform.rememberBusinessDay
 import kotlinx.coroutines.CoroutineScope
@@ -147,7 +150,7 @@ internal enum class Page(val title: String) {
 }
 
 @Serializable
-internal data class Screen(val page: Page, val id: String = "", val related: String = "") : NavKey
+internal data class Screen(val page: Page, val id: String = "", val related: String = "", val renewalDay: Long? = null) : NavKey
 
 internal val LocalLedgerBottomInset = compositionLocalOf { 0.dp }
 
@@ -238,12 +241,13 @@ private val destinations = listOf(
 internal fun SubTraceApp(
     store: LedgerStore,
     ledgerState: StateFlow<LedgerState?>,
-    requestedSubscription: String?,
+    requestedSubscription: ReminderDestination?,
     pages: LedgerPageCache,
     pendingImport: PendingImport,
     requestHandled: () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
+    val reminderPermission = rememberReminderPermission()
     val state by ledgerState.collectAsStateWithLifecycle()
     val today = rememberBusinessDay()
     val subscriptions = rememberNavBackStack(Screen(Page.SUBSCRIPTIONS))
@@ -268,19 +272,26 @@ internal fun SubTraceApp(
         if (stack.last() != destination) stack.add(destination)
     }
     val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
-    val formBack = remember(home, screen) { FormBack() }
+    val formBack = remember(home, screen) { FormActions() }
     val activeForm by rememberUpdatedState(Triple(home, screen, formBack))
     val requestBack: () -> Unit = { if (formBack.intercept?.invoke() != true) back() }
     val showHistory: (RecordKind, String) -> Unit = { kind, id ->
         navigate(Screen(Page.HISTORY, id, kind.name))
     }
-    LaunchedEffect(requestedSubscription) {
-        if (requestedSubscription != null) {
+    LaunchedEffect(requestedSubscription, state != null) {
+        val ledger = state
+        if (requestedSubscription != null && ledger != null) {
             home = Page.SUBSCRIPTIONS
-            val destination = Screen(Page.SUBSCRIPTION, requestedSubscription)
-            if (subscriptions.last() != destination) {
+            val id = requestedSubscription.subscriptionId
+            val subscription = ledger.subscriptions[id]
+            val detail = Screen(Page.SUBSCRIPTION, id)
+            val day = requestedSubscription.registerFor
+            val register = day != null && ledger.matchesReminder(id, day)
+            val target = if (register) Screen(Page.EDIT_PAYMENT, related = id, renewalDay = day) else detail
+            if (subscriptions.last() != target) {
                 while (subscriptions.size > 1) subscriptions.removeAt(subscriptions.lastIndex)
-                subscriptions.add(destination)
+                if (subscription != null) subscriptions.add(detail)
+                if (register) subscriptions.add(target)
             }
             requestHandled()
         }
@@ -359,7 +370,7 @@ internal fun SubTraceApp(
     }
     var reportPeriod by rememberSaveable { mutableStateOf("") }
     val subtitle = when (home) {
-        Page.SUBSCRIPTIONS -> pages.directory.current?.overview?.activeCount?.let { "进行中 $it 项" }
+        Page.SUBSCRIPTIONS -> pages.directory.current?.overview?.activeCount?.let { "今日有效 $it 项" }
         Page.BUNDLES -> state?.bundles?.values?.count { !it.archived && today in it.startDay until it.endDay }?.let { "进行中 $it 组" }
         else -> reportPeriod.takeIf(String::isNotBlank)?.let { "统计周期 · $it" }
     }
@@ -376,12 +387,19 @@ internal fun SubTraceApp(
     }
     val railState = rememberWideNavigationRailState(initialValue = initialRailValue)
     val railExpanded = railState.currentValue == WideNavigationRailValue.Expanded
-    val largeTitle = !wide && overview && window.height >= 520.dp
+    val shortWindow = window.height < 520.dp
+    val compactOverview = shortWindow || LocalDensity.current.fontScale >= 1.4f
+    val createInTopBar = shortWindow || (!wide && compactOverview)
+    val largeTitle = !wide && overview && !compactOverview
     val pinnedScroll = key(home, screen) { TopAppBarDefaults.pinnedScrollBehavior() }
     val title: @Composable () -> Unit = {
         Text(if (dual) home.title else screenTitle(screen), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-    val settings: @Composable () -> Unit = {
+    val topActions: @Composable () -> Unit = {
+        formBack.save?.let { SaveButton(actions.busy, it) }
+        if (canCreate && createInTopBar) ActionHint(createLabel) {
+            IconButton(onClick = create) { Icon(Icons.Rounded.Add, createLabel) }
+        }
         if (overview) ActionHint("设置") {
             IconButton(onClick = { navigate(Screen(Page.SETTINGS)) }) { Icon(Icons.Rounded.Settings, "设置") }
         }
@@ -390,7 +408,8 @@ internal fun SubTraceApp(
         it.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ESCAPE && shortcut(it.nativeKeyEvent)
     }.onPreviewKeyEvent { shortcut(it.nativeKeyEvent) }) {
         if (wide) {
-            WideNavigationRail(state = railState, colors = WideNavigationRailDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), header = {
+            WideNavigationRail(state = railState, colors = WideNavigationRailDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                arrangement = if (shortWindow) Arrangement.Top else WideNavigationRailDefaults.arrangement, header = {
                 Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val toggleLabel = if (railExpanded) "收起导航栏" else "展开导航栏"
                     ActionHint(toggleLabel) {
@@ -399,7 +418,7 @@ internal fun SubTraceApp(
                             scope.launch { railState.toggle() }
                         }) { Icon(Icons.Rounded.Menu, toggleLabel) }
                     }
-                    CreationFab(canCreate, railExpanded, createLabel, create)
+                    CreationFab(canCreate && !createInTopBar, railExpanded, createLabel, create)
                 }
             }) {
                 destinations.forEach { destination ->
@@ -422,7 +441,7 @@ internal fun SubTraceApp(
                 }, label = "顶栏") { flexible ->
                     if (flexible) MediumFlexibleTopAppBar(title = title,
                         subtitle = { if (subtitle != null) Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        actions = { settings() }, scrollBehavior = scroll)
+                        actions = { topActions() }, scrollBehavior = scroll)
                     else TopAppBar(
                         title = title,
                         navigationIcon = {
@@ -430,7 +449,7 @@ internal fun SubTraceApp(
                                 IconButton(onClick = requestBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
                             }
                         },
-                        actions = { settings() },
+                        actions = { topActions() },
                         scrollBehavior = pinnedScroll,
                     )
                 }
@@ -439,7 +458,7 @@ internal fun SubTraceApp(
                 if (!wide) CompactBottomBar(stack.size == 1, home, tab)
             },
             floatingActionButton = {
-                CreationFab(!wide && canCreate, LocalDensity.current.fontScale < 1.4f && fabExpanded.value, createLabel, create)
+                CreationFab(!wide && canCreate && !compactOverview, fabExpanded.value, createLabel, create)
             },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { padding ->
@@ -503,18 +522,18 @@ internal fun SubTraceApp(
                                     CompositionLocalProvider(
                                         LocalLedger provides ledger,
                                         LocalLedgerBottomInset provides listInset,
-                                        LocalFormBack provides activeGuard.takeIf { isActiveRoute },
+                                        LocalFormActions provides activeGuard.takeIf { isActiveRoute },
                                     ) {
                                         when (route.page) {
-                                            Page.SUBSCRIPTIONS -> SubscriptionList(ledger, businessDay, selectedId, pages = pages, create = create) {
+                                            Page.SUBSCRIPTIONS -> SubscriptionList(ledger, businessDay, selectedId, pages = pages, create = create, compactOverview = compactOverview) {
                                                 openDetail(Page.SUBSCRIPTION, it)
                                             }
                                             Page.SUBSCRIPTION -> LedgerDetailContent(route.id, primaryDetail && multiPane) { id ->
                                                 SubscriptionDetail(ledger, id, businessDay, actions, navigate, back, showHistory, closeDetail)
                                             }
-                                            Page.EDIT_SUBSCRIPTION -> SubscriptionForm(ledger, route.id, actions, back)
+                                            Page.EDIT_SUBSCRIPTION -> SubscriptionForm(ledger, route.id, actions, back, reminderPermission)
                                             Page.PAYMENT -> PaymentDetail(ledger, route.id, actions, navigate, back, showHistory)
-                                            Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back)
+                                            Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back, route.renewalDay)
                                             Page.BUNDLES -> BundleList(ledger, selectedId, create) { openDetail(Page.BUNDLE, it) }
                                             Page.BUNDLE -> LedgerDetailContent(route.id, primaryDetail && multiPane) { id ->
                                                 BundleDetail(ledger, id, actions, navigate, back, showHistory, closeDetail)

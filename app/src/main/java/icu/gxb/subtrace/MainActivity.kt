@@ -18,6 +18,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import icu.gxb.subtrace.platform.ObserveInstalledApps
 import icu.gxb.subtrace.platform.RenewalReminders
+import icu.gxb.subtrace.platform.ReminderDestination
 import icu.gxb.subtrace.ui.SubTraceApp
 import icu.gxb.subtrace.ui.SubTraceTheme
 import icu.gxb.subtrace.ui.ThemeChoice
@@ -26,13 +27,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    private val requestedSubscription = mutableStateOf<String?>(null)
+    private val requestedSubscription = mutableStateOf<ReminderDestination?>(null)
     private val ledger: LedgerViewModel by viewModels()
     internal var ledgerShortcut: ((KeyEvent) -> Boolean)? = null
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (hasWindowFocus() && ledgerShortcut?.invoke(event) == true) return true
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
+        if (hasWindowFocus() && ledgerShortcut?.invoke(event) == true) return true
+        return super.onKeyShortcut(keyCode, event)
     }
 
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>?, menu: Menu?, deviceId: Int) {
@@ -47,7 +53,9 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) requestedSubscription.value = subscriptionFrom(intent)
+        if (savedInstanceState == null || savedInstanceState.getBoolean("pendingReminder")) {
+            requestedSubscription.value = subscriptionFrom(intent)
+        }
         setContent {
             val dark = when (themeChoice()) {
                 ThemeChoice.SYSTEM -> isSystemInDarkTheme()
@@ -77,6 +85,15 @@ class MainActivity : ComponentActivity() {
         requestedSubscription.value = subscriptionFrom(intent)
     }
 
-    private fun subscriptionFrom(intent: Intent): String? =
-        intent.getStringExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID)
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("pendingReminder", requestedSubscription.value != null)
+    }
+
+    private fun subscriptionFrom(intent: Intent): ReminderDestination? {
+        val id = intent.getStringExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID) ?: return null
+        val registerFor = if (intent.action == RenewalReminders.REGISTER_RENEWAL && intent.hasExtra(RenewalReminders.EXTRA_RENEWAL_DAY))
+            intent.getLongExtra(RenewalReminders.EXTRA_RENEWAL_DAY, Long.MIN_VALUE) else null
+        return ReminderDestination(id, registerFor)
+    }
 }

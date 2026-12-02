@@ -65,6 +65,20 @@ class ExchangeTest {
     }
 
     @Test
+    fun moneyEntryChecksCurrencyPrecisionWithoutChangingHistoricalAmountsOrRates() {
+        val ledger = LedgerState()
+        assertThrows(IllegalArgumentException::class.java) { ledger.money("1e3", "CNY", null) }
+        assertThrows(IllegalArgumentException::class.java) { ledger.money("0.0049", "CNY", null) }
+        assertThrows(IllegalArgumentException::class.java) { ledger.money("1.5", "JPY", "5") }
+        assertThrows(IllegalArgumentException::class.java) { ledger.money("1", "KWD", "1.007") }
+        assertEquals("0.005", ledger.money("0.005", "KWD", "0.12").amount)
+        assertEquals("4", ledger.money("4.00", "JPY", "0.20").amount)
+        val legacy = Money("0.0049", "CNY")
+        assertEquals(legacy, ledger.money(legacy.amount, legacy.currency, null, legacy))
+        assertEquals("0.01", ledger.money("0.01", legacy.currency, null, legacy).amount)
+    }
+
+    @Test
     fun snapshotsAndQuotesUseCurrentCurrencyPrecision() {
         val yen = LedgerState().switchBase("JPY", "0.05")
             .copy(rates = mapOf("USD" to Rate("USD", "7.039")))

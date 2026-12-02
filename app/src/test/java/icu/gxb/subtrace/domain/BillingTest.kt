@@ -140,11 +140,15 @@ class BillingTest {
         val third = first.copy(subscription = sub.copy(id = "third"))
         val updated = Billing.saveBundle(state, bundle, listOf(first.copy(weight = cny("4")), fixed, third))
         val shares = updated.payments.values.associateBy(Payment::subscriptionId)
-        assertEquals("7", shares.getValue(sub.id).amount?.base)
+        assertNull(shares.getValue(sub.id).amount)
         assertEquals("3", shares.getValue("fixed").amount?.base)
         assertNull(shares.getValue("third").amount)
         assertEquals(state.payments.values.single { it.subscriptionId == sub.id }.id, shares.getValue(sub.id).id)
-        assertEquals(0, Billing.unallocated(bundle, updated.payments.values).signum())
+        assertEquals(BigDecimal("7"), Billing.unallocated(bundle, updated.payments.values))
+        val complete = Billing.saveBundle(updated, bundle, listOf(first.copy(weight = cny("4")), fixed, third.copy(weight = cny("3"))))
+        assertEquals("4", complete.payments.values.single { it.subscriptionId == sub.id }.amount?.base)
+        assertEquals("3", complete.payments.values.single { it.subscriptionId == "third" }.amount?.base)
+        assertEquals(0, Billing.unallocated(bundle, complete.payments.values).signum())
         val detached = Billing.removeBundle(state, bundle.id)
         val member = detached.bundleReceipts.getValue(bundle.id).members.entries.single { it.value.subscriptionId == sub.id }
         val receipt = detached.bundleReceipts.getValue(bundle.id)
@@ -158,6 +162,67 @@ class BillingTest {
         val projected = Billing.retainReceiptFacts(entered)
         assertEquals("7", projected.payments.getValue(member.key).amount?.base)
         assertEquals("4", projected.bundleReceipts.getValue(bundle.id).members.getValue(member.key).weight?.amount)
+    }
+
+    @Test
+    fun equalAllocationHonorsGiftsFixedAmountsAndCurrencyRemainders() {
+        val ledger = LedgerState()
+        val total = ledger.money("10.01", "USD", "70.03")
+        val members = listOf("a", "b", "gift", "fixed").map { id ->
+            val fixed = when (id) { "gift" -> cny("0"); "fixed" -> cny("20"); else -> null }
+            BundlePart(Subscription(id, id, startDay = 1), 1, 30, fixed = fixed)
+        }
+        val bundle = Bundle("bundle", "均摊", total, 1, 1, 30, allocationRule = AllocationRule.EQUAL)
+        val shared = Billing.saveBundle(ledger, bundle, members)
+        val amounts = shared.payments.values.associate { it.subscriptionId to requireNotNull(it.amount) }
+        assertEquals("0", amounts.getValue("gift").amount)
+        assertEquals("20", amounts.getValue("fixed").base)
+        assertEquals("25.02", amounts.getValue("a").base)
+        assertEquals("25.01", amounts.getValue("b").base)
+        assertEquals(BigDecimal("10.01"), amounts.values.sumOf { it.amount.toBigDecimal() })
+        assertEquals(shared, Billing.deriveBundleShares(shared))
+        val detached = Billing.removeBundle(shared, bundle.id)
+        assertEquals(detached, Billing.deriveBundleShares(detached))
+    }
+
+    @Test
+    fun reallocatingRefundedMembersUsesTheRevisedPrincipalAndExactConfirmedDifference() {
+        val member = BundlePart(Subscription("first", "音乐", startDay = 1), 1, 30, fixed = cny("80"))
+        val other = member.copy(subscription = member.subscription.copy(id = "second"), fixed = null, weight = cny("1"))
+        val bundle = Bundle("pack", "联合权益", cny("100"), 1, 1, 30)
+        val state = Billing.saveBundle(LedgerState(), bundle, listOf(member, other))
+        val payment = state.payments.values.single { it.subscriptionId == "first" }
+        fun withRefund(refund: Money): LedgerState =
+            state.copy(payments = state.payments + (payment.id to payment.copy(refund = refund)))
+        val smaller = listOf(member.copy(fixed = cny("10")), other)
+        assertThrows(IllegalArgumentException::class.java) { Billing.saveBundle(withRefund(cny("50")), bundle, smaller) }
+        assertThrows(IllegalArgumentException::class.java) { Billing.saveBundle(withRefund(cny("50")), bundle, listOf(other)) }
+        val foreign = withRefund(Money("5", "USD", BookingTerms("CNY", settled = "35")))
+        assertThrows(IllegalArgumentException::class.java) { Billing.saveBundle(foreign, bundle, smaller, mapOf("first" to "24")) }
+        val corrected = Billing.saveBundle(foreign, bundle, smaller, mapOf("first" to "25"))
+        Billing.validateEdits(foreign, corrected)
+        assertEquals("25", corrected.payments.getValue(payment.id).confirmedRefundExcess)
+        val detached = Billing.removeBundle(corrected, bundle.id)
+        Billing.validateEdits(corrected, detached)
+        assertEquals("25", detached.bundleReceipts.getValue(bundle.id).members.getValue(payment.id).confirmedRefundExcess)
+    }
+
+    @Test
+    fun refundUsesOriginalCurrencyPrincipalAndPreservesHistoricalEntries() {
+        val paid = Money("68", "USD", BookingTerms("CNY", settled = "476"))
+        val refund = Money("68", "USD", BookingTerms("CNY", settled = "480"))
+        Billing.requireRefundPrincipal(paid, refund)
+        assertThrows(IllegalArgumentException::class.java) { Billing.requireRefundPrincipal(paid, cny("480")) }
+        Billing.requireRefundPrincipal(paid, cny("480"), "4")
+        val excessive = refund.copy(amount = "500")
+        assertThrows(IllegalArgumentException::class.java) { Billing.requireRefundPrincipal(paid, excessive) }
+        val sub = Subscription("a", "订阅", startDay = 1)
+        val payment = Payment("p", sub.id, 1, 1, 30, paid, excessive)
+        val old = LedgerState(mapOf(sub.id to sub), mapOf(payment.id to payment))
+        Billing.validate(old)
+        Billing.validateEdits(old, old.copy(payments = mapOf(payment.id to payment.copy(note = "核对历史"))))
+        assertThrows(IllegalArgumentException::class.java) { Billing.validateEdits(LedgerState(), old) }
+        Billing.validateEdits(old, old.copy(payments = mapOf(payment.id to payment.copy(refund = refund))))
     }
 
     @Test

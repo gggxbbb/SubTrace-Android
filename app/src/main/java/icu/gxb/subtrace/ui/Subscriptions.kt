@@ -14,6 +14,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.Icon
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -37,7 +39,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.BundleShareChange
 import icu.gxb.subtrace.domain.CycleUnit
+import icu.gxb.subtrace.domain.editableServiceDates
+import icu.gxb.subtrace.domain.includedInReports
+import icu.gxb.subtrace.domain.isEffectiveOn
+import icu.gxb.subtrace.domain.isEstimatedRenewal
+import icu.gxb.subtrace.domain.withStatus
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
@@ -54,6 +62,11 @@ import icu.gxb.subtrace.platform.SubscriptionIconField
 import icu.gxb.subtrace.platform.rememberIconDraft
 import icu.gxb.subtrace.platform.LinkedAppField
 import icu.gxb.subtrace.platform.LinkedAppOpenButton
+import icu.gxb.subtrace.platform.ReminderPermission
+import icu.gxb.subtrace.platform.RenewalNotificationPermission
+import icu.gxb.subtrace.domain.reminderDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun SubscriptionDetail(
@@ -69,6 +82,7 @@ internal fun SubscriptionDetail(
     val subscription = state.subscriptions[id] ?: return EmptyPage("找不到这笔订阅")
     val payments = remember(state.payments, id) { state.payments.values.filter { it.subscriptionId == id }.sortedByDescending(Payment::paidDay) }
     val expiry = Billing.expiry(subscription, payments)
+    val estimated = isEstimatedRenewal(subscription, payments)
     val todayCost = Billing.costOn(subscription, payments, today)
     val unknownCost = Billing.costUnknownOn(subscription, payments, today)
     val unknownCount = payments.count { it.amount == null && it.source != PaymentSource.BUNDLE }
@@ -80,6 +94,8 @@ internal fun SubscriptionDetail(
                 Text(subscription.name, style = MaterialTheme.typography.headlineSmall)
                 if (expiry != null) {
                     Text("${dateText(expiry)} 到期")
+                } else if (estimated && subscription.status == SubscriptionStatus.ACTIVE) {
+                    Text("预计续费 · ${dateText(requireNotNull(reminderDate(subscription, payments)))}")
                 } else if (subscription.status == SubscriptionStatus.ACTIVE) {
                     Text("待登记到期日")
                 }
@@ -96,7 +112,10 @@ internal fun SubscriptionDetail(
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Button(onClick = { navigate(Screen(Page.EDIT_PAYMENT, related = id)) }, shapes = ButtonDefaults.shapes()) { Text("登记付费") }
-            FilledTonalButton(onClick = { navigate(Screen(Page.EDIT_SUBSCRIPTION, id)) }, shapes = ButtonDefaults.shapes()) { Text("编辑") }
+            FilledTonalButton(onClick = { navigate(Screen(Page.EDIT_SUBSCRIPTION, id)) }, shapes = ButtonDefaults.shapes()) {
+                Icon(Icons.Rounded.Edit, null)
+                Text("编辑", Modifier.padding(start = 8.dp))
+            }
             FilledTonalButton(onClick = { history(RecordKind.SUBSCRIPTION, id) }, shapes = ButtonDefaults.shapes()) { Text("修改历史") }
             LinkedAppOpenButton(subscription.linkedPackage)
         }
@@ -105,8 +124,7 @@ internal fun SubscriptionDetail(
                 subscription.status != SubscriptionStatus.ACTIVE -> statusText(subscription.status)
                 expiry == null -> "待登记服务区间"
                 expiry <= today -> "已到期"
-                subscription.expiryDay?.let { it > today } == true -> "有效期内"
-                payments.any { today >= it.startDay && today < it.endDay } -> "进行中"
+                subscription.isEffectiveOn(today, payments) -> "今日有效"
                 else -> "等待服务开始"
             })
             if (subscription.category.isNotEmpty()) DetailLine("分类", subscription.category)
@@ -132,6 +150,15 @@ internal fun SubscriptionDetail(
                 updateStatus(actions, id, SubscriptionStatus.ARCHIVED)
             }
             ManagementAction("删除", Icons.Rounded.Delete, count - 1, count, !actions.busy, destructive = true) { confirmingDelete = true }
+        }
+        FormGroup("账目统计") {
+            ToggleLine("计入报表", subscription.includedInReports, enabled = !actions.busy) { include ->
+                actions.updateWithUndo("更改报表范围", if (include) "已计入报表" else "已从报表排除") { current ->
+                    val row = requireNotNull(current.subscriptions[id]) { "找不到订阅" }
+                    current.copy(subscriptions = current.subscriptions + (id to row.copy(reportIncluded = include)))
+                }
+            }
+            Text("归档会收起订阅并停止提醒。取消状态仅记录在本机，商户端需单独退订。", style = MaterialTheme.typography.bodySmall)
         }
     }
     if (confirmingDelete) ConfirmDialog(
@@ -172,7 +199,7 @@ private fun updateStatus(actions: LedgerActions, id: String, status: Subscriptio
     }
     actions.updateWithUndo(description, message) { state ->
         val row = requireNotNull(state.subscriptions[id]) { "找不到订阅" }
-        state.copy(subscriptions = state.subscriptions + (id to row.copy(status = status)))
+        state.copy(subscriptions = state.subscriptions + (id to row.withStatus(status)))
     }
 }
 
@@ -186,8 +213,16 @@ private enum class FirstAmount(val label: String) {
     STANDARD("采用标准价"), ENTER("填写实付"), UNKNOWN("金额未知"),
 }
 
+private enum class CycleEntry(val label: String) {
+    RULE("仅存规则"), ESTIMATE("预计续费"), PAYMENT("登记首期"),
+}
+
+private data class SubscriptionSave(
+    val subscription: Subscription, val previous: Subscription?, val firstPayment: Payment?, val changes: List<BundleShareChange>,
+)
+
 @Composable
-internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerActions, back: () -> Unit) {
+internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerActions, back: () -> Unit, permission: ReminderPermission) {
     val existing = state.subscriptions[id]
     if (id.isNotEmpty() && existing == null) return EmptyPage("找不到这笔订阅")
     val today = BeijingCalendar.today()
@@ -205,7 +240,9 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     var currency by rememberSaveable(id) { mutableStateOf(existing?.standardPrice?.currency ?: state.fx.baseCurrency) }
     var base by rememberSaveable(id) { mutableStateOf(existing?.standardPrice?.let(state.fx::inputBase).orEmpty()) }
     var reminderDays by rememberSaveable(id) { mutableStateOf(existing?.remindDays?.joinToString(",") ?: "7,3,0") }
-    var recordFirst by rememberSaveable(id) { mutableStateOf(false) }
+    var cycleEntry by rememberSaveable(id) { mutableStateOf(
+        if (existing == null || existing.estimateFirstRenewal) CycleEntry.ESTIMATE else CycleEntry.RULE
+    ) }
     var firstPaidDay by rememberSaveable(id) { mutableStateOf(today) }
     var firstStartOverride by rememberSaveable(id) { mutableStateOf<Long?>(null) }
     val firstStart = firstStartOverride ?: start
@@ -218,14 +255,20 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     val newEntry = existing == null
     val cyclic = mode == TrackingMode.CYCLE
     val dateOnly = mode == TrackingMode.DATE_ONLY
-    val showFirst = newEntry && !dateOnly && (recordFirst || mode == TrackingMode.MANUAL)
+    val showFirst = newEntry && !dateOnly && (cycleEntry == CycleEntry.PAYMENT || mode == TrackingMode.MANUAL)
     val standardAvailable = cyclic && amount.isNotBlank()
     val choices = FirstAmount.entries.filter { it != FirstAmount.STANDARD || standardAvailable }
     val firstMode = amountChoice?.takeIf { it in choices } ?: if (standardAvailable) FirstAmount.STANDARD else FirstAmount.UNKNOWN
     val length = count.trim().toIntOrNull()?.takeIf { it > 0 }
+    var nextCycle: Long? = null
     var suggestedEnd: Long? = null
     val dayError = if (cyclic && length != null) inputError {
-        Billing.advance(start, cycle, length)
+        val next = Billing.advance(start, cycle, length)
+        if (existing == null || existing.startDay != start || existing.cycleUnit != cycle ||
+            existing.cycleCount != length || (cycleEntry == CycleEntry.ESTIMATE && !existing.estimateFirstRenewal)) {
+            require(next in editableServiceDates) { "推算日期超出可编辑范围（1900 至 2100 年），请调整周期" }
+        }
+        nextCycle = next
         if (showFirst && end == null) suggestedEnd = Billing.suggestedEnd(start, cycle, length, firstStart)
     } else null
     val firstEnd = end ?: suggestedEnd
@@ -242,13 +285,27 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         !showFirst -> null
         firstEnd == null -> "请选择到期日"
         firstEnd <= firstStart -> "到期日必须晚于服务开始日期"
+        firstEnd !in editableServiceDates -> "到期日须在 1900 至 2100 年之间"
         else -> null
     }
     val reminderError = inputError { parseReminders(reminderDays) }
     GuardFormBack(id, actions.busy, back, name, category, linkedPackage, chosenIcon, mode, expiryDay, start, cycle,
-        count, amount, currency, base, reminderDays, recordFirst, firstPaidDay, firstStartOverride, firstSource,
+        count, amount, currency, base, reminderDays, cycleEntry, firstPaidDay, firstStartOverride, firstSource,
         amountChoice, firstAmount, firstCurrency, firstBase, end)
     val errors = rememberFormErrors(id)
+    var priceReview by remember(id) { mutableStateOf<SubscriptionSave?>(null) }
+    suspend fun save(draft: SubscriptionSave) {
+        val subscription = draft.subscription
+        val description = if (draft.previous == null) "新建订阅 ${subscription.name}" else "编辑订阅 ${subscription.name}"
+        actions.store.update(description) { current ->
+            current.saveSubscription(subscription, draft.previous, draft.firstPayment, draft.changes)
+        }
+        actions.changed()
+        val payments = state.payments.values.filter { it.subscriptionId == subscription.id } + listOfNotNull(draft.firstPayment)
+        if (subscription.status == SubscriptionStatus.ACTIVE && subscription.remindDays.isNotEmpty() &&
+            reminderDate(subscription, payments) != null) permission.requestFirst()
+        back()
+    }
 
     ScrollPage {
         FormGroup("基本信息") {
@@ -270,7 +327,12 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                         error = countError.takeIf { submitted }, modifier = errors.field("cycle"))
                     MoneyFields("标准价（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" },
                         base, { base = it }, error = standardError.takeIf { submitted }, modifier = errors.field("standard"))
-                    if (newEntry) ToggleLine("同时登记首笔付费", recordFirst) { recordFirst = it }
+                    if (newEntry || state.payments.values.none { it.subscriptionId == id }) {
+                        val choices = if (newEntry) CycleEntry.entries else listOf(CycleEntry.RULE, CycleEntry.ESTIMATE)
+                        ConnectedChoices(choices, cycleEntry, CycleEntry::label) { cycleEntry = it }
+                        if (cycleEntry == CycleEntry.ESTIMATE) nextCycle?.let { DetailLine("预计续费日", dateText(it)) }
+                        if (cycleEntry == CycleEntry.RULE) Text("登记本期服务后即可按到期日提醒。", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
@@ -279,7 +341,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 DateField("首笔服务开始日期", firstStart) { firstStartOverride = it }
                 DateField("到期日", firstEnd, periodError.takeIf { submitted && showFirst }, errors.field("firstEnd")) { end = it }
                 DateField("付款日期", firstPaidDay) { firstPaidDay = it }
-                SelectField("付款来源", firstSource, listOf(PaymentSource.MANUAL, PaymentSource.PROMO), ::paymentSourceText) { firstSource = it }
+                SelectField("付款来源", firstSource, individualPaymentSources, ::paymentSourceText) { firstSource = it }
                 SelectField("首笔金额", firstMode, choices, FirstAmount::label) { amountChoice = it }
                 RevealSection(firstMode == FirstAmount.ENTER) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -292,6 +354,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         FormGroup("到期提醒") {
             val tokens = reminderTokens(reminderDays)
             val selectedDays = tokens.mapNotNull(String::toIntOrNull).toSet()
+            if (selectedDays.any { it >= 0 } && !permission.enabled) RenewalNotificationPermission(permission)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (day in listOf(0, 1, 3, 7, 14, 30)) {
                     FilterChip(day in selectedDays, onClick = {
@@ -305,7 +368,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 modifier = errors.field("reminders"), imeAction = ImeAction.Done)
             Text("用逗号分隔，0 表示当天。", style = MaterialTheme.typography.bodySmall)
         }
-        SaveButton(actions.busy) {
+        BindFormSave {
             submitted = true
             val firstError = when {
                 nameError != null -> "name"
@@ -319,7 +382,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
             }
             if (firstError != null) {
                 errors.reveal(firstError)
-                return@SaveButton
+                return@BindFormSave
             }
             val subscription = Subscription(
                 id = existing?.id ?: newId(), name = name.trim(), category = if (category in categories) category else category.trim(),
@@ -330,6 +393,8 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 status = existing?.status ?: SubscriptionStatus.ACTIVE,
                 remindDays = parseReminders(reminderDays), linkedPackage = linkedPackage,
                 icon = chosenIcon,
+                estimateFirstRenewal = cyclic && cycleEntry == CycleEntry.ESTIMATE,
+                reportIncluded = existing?.reportIncluded,
             )
             val firstPayment = if (showFirst) {
                 val paid = when (firstMode) {
@@ -339,21 +404,38 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 }
                 Payment(newId(), subscription.id, firstPaidDay, firstStart, requireNotNull(firstEnd), paid, source = firstSource)
             } else null
-            actions.update(if (newEntry) "新建订阅 ${subscription.name}" else "编辑订阅 ${subscription.name}", done = back) { current ->
-                current.saveSubscription(subscription, existing, firstPayment)
+            actions.run {
+                val changes = if (existing == null || subscription.standardPrice == existing.standardPrice) emptyList()
+                    else withContext(Dispatchers.Default) { Billing.priceAllocationChanges(state, subscription) }
+                val draft = SubscriptionSave(subscription, existing, firstPayment, changes)
+                if (changes.isEmpty()) save(draft) else priceReview = draft
             }
+        }
+    }
+    priceReview?.let { draft ->
+        val lines = draft.changes.joinToString("\n") { change ->
+            val previous = change.previous?.let(::moneyText) ?: "待确定"
+            val amount = change.amount?.let(::moneyText) ?: "待确定"
+            val difference = change.refundExcess?.let { "，退款折算后多出 ${displayAmount(state.fx.display(it.toBigDecimal()), state.fx.baseCurrency)}" }.orEmpty()
+            "${change.bundleName} · ${change.memberName}：$previous → $amount$difference"
+        }
+        ConfirmDialog("标准价将调整联合会员分摊", lines, "确认分摊", { priceReview = null }) {
+            priceReview = null
+            actions.run { save(draft) }
         }
     }
 }
 
 @Composable
-private fun ToggleLine(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch, onValueChange = onChange),
+private fun ToggleLine(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = null)
     }
 }
+
+internal val individualPaymentSources = listOf(PaymentSource.MANUAL, PaymentSource.AUTO, PaymentSource.PROMO)
 
 private fun reminderTokens(text: String): List<String> =
     if (text.isBlank()) emptyList() else text.split(',', '，').map(String::trim)

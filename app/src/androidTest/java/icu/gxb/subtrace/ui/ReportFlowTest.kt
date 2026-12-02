@@ -86,8 +86,13 @@ class ReportFlowTest {
         compose.onNodeWithContentDescription("上一年").performClick()
         compose.onNodeWithText("回到今年").performClick()
         compose.onNodeWithText("${date.year} 年").assertIsDisplayed()
+        if (date.dayOfYear < date.lengthOfYear()) {
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("完整期间"))
+            compose.onNodeWithText("完整期间").performClick()
+        }
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(hasContentDescription(trendLabel)).fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodesWithText(if (date.dayOfYear < date.lengthOfYear()) "已登记服务摊销" else "摊销成本").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("trend-paid"))
         val trend = compose.onNodeWithContentDescription(trendLabel)

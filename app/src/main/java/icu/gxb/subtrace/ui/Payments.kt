@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.Delete
@@ -26,12 +27,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.editableServiceDates
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.domain.isBundleAllocation
 import icu.gxb.subtrace.domain.savePayment
+import icu.gxb.subtrace.platform.matchesReminder
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import icu.gxb.subtrace.platform.newId
@@ -117,20 +120,22 @@ internal fun PaymentDetail(
 }
 
 @Composable
-internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String, actions: LedgerActions, back: () -> Unit) {
+internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String, actions: LedgerActions, back: () -> Unit,
+    renewalDay: Long? = null) {
     val payment = state.payments[id]
     if (id.isNotEmpty() && payment == null) return EmptyPage("找不到这笔付费记录")
     val subscription = state.subscriptions[payment?.subscriptionId ?: subscriptionId] ?: return EmptyPage("找不到这笔订阅")
     val related = state.payments.values.filter { it.subscriptionId == subscription.id }
     val today = BeijingCalendar.today()
-    val defaultStart = Billing.nextPaymentStart(subscription, related)
+    val defaultStart = renewalDay ?: Billing.nextPaymentStart(subscription, related)
+    val previousEnd = Billing.expiry(subscription, related)
     val defaultPrice = if (payment == null) subscription.standardPrice else payment.amount
     var amount by rememberSaveable(id) { mutableStateOf(defaultPrice?.amount.orEmpty()) }
     var currency by rememberSaveable(id) { mutableStateOf(defaultPrice?.currency ?: state.fx.baseCurrency) }
     var base by rememberSaveable(id) { mutableStateOf(payment?.amount?.let(state.fx::inputBase).orEmpty()) }
     val originalRefund = payment?.refund
     var refund by rememberSaveable(id) { mutableStateOf(originalRefund?.amount.orEmpty()) }
-    var refundCurrency by rememberSaveable(id) { mutableStateOf(originalRefund?.currency ?: state.fx.baseCurrency) }
+    var refundCurrency by rememberSaveable(id) { mutableStateOf(originalRefund?.currency ?: currency) }
     var refundBase by rememberSaveable(id) { mutableStateOf(originalRefund?.let(state.fx::inputBase).orEmpty()) }
     var paidDay by rememberSaveable(id) { mutableStateOf(payment?.paidDay ?: today) }
     var start by rememberSaveable(id) { mutableStateOf(payment?.startDay ?: defaultStart) }
@@ -146,12 +151,27 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         suggestionError != null -> suggestionError
         selectedEnd == null -> "请选择到期日"
         selectedEnd <= start -> "到期日必须晚于服务开始日期"
+        selectedEnd !in editableServiceDates && selectedEnd != payment?.endDay ->
+            "到期日须在 1900 至 2100 年之间"
         else -> null
     }
     val moneyError = if (!linkedBundle && amount.isNotBlank()) inputError { state.money(amount, currency, base, payment?.amount) } else null
-    val refundError = if (refund.isBlank()) null else inputError {
+    var confirmedFxDifference by rememberSaveable(id, amount, currency, base, refund, refundCurrency, refundBase) { mutableStateOf(false) }
+    var fxDifference: String? = null
+    var confirmedExcess: String? = null
+    val refundError = if (refund.isBlank() || moneyError != null) null else inputError {
         val entered = state.money(refund, refundCurrency, refundBase, originalRefund)
-        require(amount.isNotBlank() || entered.amount.toBigDecimal().signum() == 0) { "请先补录付费金额，再填写退款金额" }
+        val principal = if (linkedBundle) payment?.amount else amount.takeIf(String::isNotBlank)?.let {
+            state.money(it, currency, base, payment?.amount)
+        }
+        if (entered == originalRefund && principal == payment?.amount) {
+            confirmedExcess = payment?.confirmedRefundExcess
+        } else {
+            val difference = Billing.refundExcess(principal, entered)
+            fxDifference = difference?.let { displayAmount(state.fx.display(it.toBigDecimal()), state.fx.baseCurrency) }
+            confirmedExcess = difference.takeIf { confirmedFxDifference }
+            Billing.requireRefundPrincipal(principal, entered, confirmedExcess)
+        }
     }
     GuardFormBack(id, actions.busy, back, amount, currency, base, refund, refundCurrency, refundBase,
         paidDay, start, end, source, note)
@@ -169,12 +189,24 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             }
         } else {
             FormGroup("付费信息") {
-                MoneyFields("实付金额（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" },
+                MoneyFields("实付金额（可留空）", amount, { amount = it; base = "" }, currency, {
+                    currency = it
+                    base = ""
+                    if (refund.isBlank()) refundCurrency = it
+                },
                     base, { base = it }, error = moneyError.takeIf { submitted }, modifier = errors.field("money"))
                 DateField("付款日期", paidDay) { paidDay = it }
-                SelectField("付款来源", source, listOf(PaymentSource.MANUAL, PaymentSource.PROMO), ::paymentSourceText) { source = it }
+                SelectField("付款来源", source, individualPaymentSources, ::paymentSourceText) { source = it }
             }
             FormGroup("服务区间") {
+                if (payment == null && previousEnd != null && previousEnd < paidDay) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = start == previousEnd, onClick = { start = previousEnd; end = null },
+                            label = { Text("接续上期 · ${dateText(previousEnd)}") })
+                        FilterChip(selected = start == paidDay, onClick = { start = paidDay; end = null },
+                            label = { Text("从付款日开始 · ${dateText(paidDay)}") })
+                    }
+                }
                 DateField("服务开始日期", start) { start = it }
                 DateField("到期日", selectedEnd, endError.takeIf { submitted }, errors.field("end")) { end = it }
             }
@@ -183,9 +215,15 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             MoneyFields("退款金额", refund, { refund = it; refundBase = "" }, refundCurrency, { refundCurrency = it; refundBase = "" },
                 refundBase, { refundBase = it }, error = refundError.takeIf { submitted }, currencyLabel = "退款币种",
                 conversionLabel = "退款折算金额（${state.fx.baseCurrency}）", modifier = errors.field("refund"))
+            fxDifference?.let { difference ->
+                FilterChip(
+                    selected = confirmedFxDifference, onClick = { confirmedFxDifference = !confirmedFxDifference },
+                    label = { Text("确认退款折算后多出 $difference") },
+                )
+            }
             TextField("备注", note, { note = it }, imeAction = ImeAction.Done)
         }
-        SaveButton(actions.busy) {
+        BindFormSave {
             submitted = true
             val firstError = when {
                 moneyError != null -> "money"
@@ -195,21 +233,25 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             }
             if (firstError != null) {
                 errors.reveal(firstError)
-                return@SaveButton
+                return@BindFormSave
             }
             val refunded = if (refund.isBlank()) null else state.money(refund, refundCurrency, refundBase, originalRefund)
             val row = if (payment != null && linkedBundle) {
-                payment.copy(refund = refunded, note = note.trim())
+                payment.copy(refund = refunded, note = note.trim(), confirmedRefundExcess = confirmedExcess)
             } else {
                 Payment(
                     id = payment?.id ?: newId(), subscriptionId = subscription.id, paidDay = paidDay,
                     startDay = start, endDay = requireNotNull(selectedEnd),
                     amount = amount.trim().takeIf(String::isNotEmpty)?.let { state.money(it, currency, base, payment?.amount) },
                     refund = refunded, source = source, note = note.trim(),
+                    confirmedRefundExcess = confirmedExcess,
                     bundleWeight = payment?.bundleWeight, bundleFixed = payment?.bundleFixed,
                 )
             }
             actions.update(if (payment == null) "登记付费 · ${subscription.name}" else "编辑付费 · ${subscription.name}", done = back) { current ->
+                require(renewalDay == null || current.matchesReminder(subscription.id, renewalDay)) {
+                    "这期提醒已更新，请从订阅详情重新登记"
+                }
                 current.savePayment(row, payment)
             }
         }

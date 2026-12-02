@@ -68,6 +68,7 @@ class LedgerStore private constructor(
             val before = journal.replay().records.toState()
             val next = Billing.retainReceiptFacts(transform(before))
             Billing.validate(next)
+            Billing.validateEdits(before, next)
             val changes = recordChanges(before.toRecords(), next.toRecords())
             if (changes.isEmpty()) return@withTransaction null
             val applied = appendRevision(description, changes)
@@ -338,7 +339,9 @@ private fun restoreTarget(
 ): Map<RecordRef, JsonObject> {
     val historical = journal.recordsAt(revisionId)
     val result = if (ref == null) historical else restoreRecord(journal, revisionId, ref, current, historical)
-    Billing.validate(result.toState())
+    val state = result.toState()
+    Billing.validate(state)
+    if (ref != null) Billing.validateEdits(current.toState(), state, historical.toState())
     return result
 }
 

@@ -24,8 +24,8 @@ class SubscriptionDirectoryTest {
         val unknown = SubscriptionRow(sub.copy(id = "other", name = "其他"), null, null, null, 1, false)
         val rows = listOf(unknown, higher, lower)
         for (sort in listOf(SubscriptionSort.EXPIRY, SubscriptionSort.DAILY, SubscriptionSort.MONTHLY)) {
-            assertEquals(listOf(lower, higher, unknown), rows.sortedWith(subscriptionOrder(sort, true)))
-            assertEquals(listOf(higher, lower, unknown), rows.sortedWith(subscriptionOrder(sort, false)))
+            assertEquals(listOf(lower, higher, unknown), rows.sortedWith(subscriptionOrder(sort, true, 10)))
+            assertEquals(listOf(higher, lower, unknown), rows.sortedWith(subscriptionOrder(sort, false, 10)))
         }
         assertTrue(lower.matches(SubscriptionFilter.EXPIRED, 10))
         assertFalse(lower.matches(SubscriptionFilter.DUE, 10))
@@ -34,6 +34,21 @@ class SubscriptionDirectoryTest {
         assertTrue(higher.matches(SubscriptionFilter.DUE, 10))
         assertTrue(unknown.matches(SubscriptionFilter.UNKNOWN, 10))
         assertFalse(lower.copy(subscription = sub.copy(status = SubscriptionStatus.ARCHIVED)).matches(SubscriptionFilter.ALL, 10))
+    }
+
+    @Test
+    fun attentionOrderKeepsUpcomingAndRecentRenewalsAheadOfOldAndCancelledEntries() {
+        val due = SubscriptionRow(sub, 100, null, null, 0, false)
+        val estimated = due.copy(subscription = sub.copy(id = "estimated"), expiry = null, estimatedDay = 102)
+        val recent = due.copy(subscription = sub.copy(id = "recent"), expiry = 99)
+        val later = due.copy(subscription = sub.copy(id = "later"), expiry = 130)
+        val old = due.copy(subscription = sub.copy(id = "old"), expiry = 1)
+        val cancelled = old.copy(subscription = sub.copy(id = "cancelled", status = SubscriptionStatus.CANCELLED))
+        val rows = listOf(cancelled, old, later, recent, estimated, due)
+        assertEquals(listOf(due, estimated, recent, later, old, cancelled),
+            rows.sortedWith(subscriptionOrder(SubscriptionSort.ATTENTION, true, 100)))
+        assertEquals(estimated, rows.sortedWith(subscriptionOrder(SubscriptionSort.EXPIRY, true, 100)).last())
+        assertFalse(estimated.matches(SubscriptionFilter.EXPIRED, 105))
     }
 
     @Test

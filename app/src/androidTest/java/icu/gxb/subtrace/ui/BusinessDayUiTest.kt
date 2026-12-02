@@ -39,7 +39,7 @@ class BusinessDayUiTest {
         awaitText("视频会员今天已到期，续费后请登记")
         compose.runOnIdle { day.longValue = december31 + 2 }
         awaitText("视频会员已于 2027-01-01 到期，续费后请登记")
-        awaitText("14 天内到期 0")
+        compose.onNodeWithText("14 天内到期 0").assertDoesNotExist()
     }
 
     @Test

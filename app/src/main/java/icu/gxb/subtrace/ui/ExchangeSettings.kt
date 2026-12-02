@@ -11,8 +11,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +56,7 @@ internal fun ExchangeSettings(state: LedgerState, actions: LedgerActions) {
     val hasAutomatic = rates.any(Rate::automatic)
     val usesDefaultSource = state.fx.apiTemplate == DEFAULT_EXCHANGE_SOURCE
     PreferenceSection("币种与汇率") {
-        val count = rates.size + 2
+        val count = rates.size + 3
         SettingsAction("账本主币种", 0, count, value = state.fx.baseCurrency) { page = "base" }
         SettingsAction("汇率接口", 1, count, value = if (usesDefaultSource) "默认" else "自定义") { page = "source" }
         rates.forEachIndexed { index, rate ->
@@ -69,8 +67,8 @@ internal fun ExchangeSettings(state: LedgerState, actions: LedgerActions) {
                 page = "rate"
             }
         }
+        SettingsAction("添加汇率", count - 1, count) { code = ""; page = "rate" }
         FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = { code = ""; page = "rate" }, shapes = ButtonDefaults.shapes()) { Text("添加汇率") }
             if (hasAutomatic) TextButton(enabled = !actions.busy, onClick = {
                 actions.run { actions.tell(ExchangeUpdates.refresh(actions.store, context).message) }
             }) { Text("立即刷新自动汇率") }

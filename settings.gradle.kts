@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "SubTrace-Android"
 include(":app")
+include(":baselineprofile")

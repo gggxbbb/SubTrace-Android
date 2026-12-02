@@ -5,6 +5,7 @@ plugins {
     kotlin("plugin.compose")
     kotlin("plugin.serialization")
     id("com.google.devtools.ksp")
+    id("androidx.baselineprofile")
 }
 
 val localSigning = Properties()
@@ -48,6 +49,12 @@ android {
         buildTypes.getByName("release").signingConfig = signingConfigs.getByName("release")
     }
 
+    buildTypes.named("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+    }
+
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -60,7 +67,12 @@ kotlin { jvmToolchain(17) }
 
 ksp { arg("room.schemaLocation", file("schemas").absolutePath) }
 
+baselineProfile {
+    filter { include("icu.gxb.subtrace.**") }
+}
+
 dependencies {
+    baselineProfile(project(":baselineprofile"))
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.compose.foundation:foundation")

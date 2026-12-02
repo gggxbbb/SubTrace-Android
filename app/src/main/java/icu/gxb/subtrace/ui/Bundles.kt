@@ -1,6 +1,7 @@
 package icu.gxb.subtrace.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -29,20 +31,23 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.nonInteractiveScrollbar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.listSaver
@@ -59,11 +64,13 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.BundleAllocation
 import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.LedgerState
@@ -81,28 +88,56 @@ import kotlinx.serialization.json.Json
 import java.time.LocalDate
 
 @Composable
-internal fun BundleList(state: LedgerState, selectedId: String? = null, open: (String) -> Unit) {
-    if (state.bundles.isEmpty()) return EmptyPage("暂无联合会员", ImageVector.vectorResource(R.drawable.ic_layers))
+internal fun BundleList(state: LedgerState, selectedId: String? = null, create: () -> Unit, open: (String) -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var includeArchived by rememberSaveable { mutableStateOf(true) }
+    if (state.bundles.isEmpty()) return EmptyPage("暂无联合会员", ImageVector.vectorResource(R.drawable.ic_layers),
+        "登记一次打包付费，再分摊给各项子订阅。", "新建联合会员", create)
     val ordered = remember(state.bundles) {
         state.bundles.values.sortedWith(compareByDescending(Bundle::paidDay).thenBy(Bundle::name))
     }
-    val members = remember(state.payments) { state.payments.values.groupBy(Payment::bundleId) }
+    val members = remember(state.payments, state.subscriptions) {
+        state.payments.values.filter { it.bundleId != null }.groupBy(Payment::bundleId).mapValues { (_, rows) ->
+            rows.map { state.subscriptions.getValue(it.subscriptionId) }.sortedBy(Subscription::name)
+        }
+    }
+    val matching = remember(ordered, members, query, includeArchived) {
+        val text = query.trim()
+        ordered.filter { bundle ->
+            (includeArchived || !bundle.archived) && (bundle.name.contains(text, ignoreCase = true) ||
+                members[bundle.id].orEmpty().any { it.name.contains(text, ignoreCase = true) })
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val side = if (maxWidth >= 600.dp) 24.dp else 16.dp
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(280.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)),
-            modifier = Modifier.widthIn(max = 1140.dp).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(start = side, top = 12.dp, end = side, bottom = 100.dp + LocalLedgerBottomInset.current),
-        ) {
-            for (archived in listOf(false, true)) {
-                val group = ordered.filter { it.archived == archived }
-                if (archived && group.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Section("已归档") }
-                items(group, key = Bundle::id) { bundle ->
-                    val subscriptions = members[bundle.id].orEmpty().map { state.subscriptions.getValue(it.subscriptionId) }
-                    val motion = MaterialTheme.motionScheme
-                    BundleListItem(bundle, subscriptions.sortedBy(Subscription::name), selectedId?.let { it == bundle.id },
-                        Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()), open)
+        Column(Modifier.widthIn(max = 1140.dp).fillMaxSize()) {
+            Column(Modifier.padding(start = side, top = 12.dp, end = side)) {
+                LedgerSearchField(query, { query = it }, "搜索联合会员或子订阅", Modifier.fillMaxWidth())
+                FilterChip(includeArchived, { includeArchived = !includeArchived }, label = { Text("包含已归档") })
+            }
+            if (matching.isEmpty()) {
+                EmptyPage("没有符合条件的联合会员", actionLabel = "清除筛选", onAction = {
+                    query = ""
+                    includeArchived = true
+                })
+            } else {
+                val grid = rememberLazyGridState()
+                val scrollbar = grid.scrollIndicatorState?.let { Modifier.nonInteractiveScrollbar(it, Orientation.Vertical) } ?: Modifier
+                val motion = MaterialTheme.motionScheme
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(280.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)),
+                    state = grid, modifier = Modifier.fillMaxWidth().then(scrollbar),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(start = side, top = 8.dp, end = side, bottom = 100.dp + LocalLedgerBottomInset.current),
+                ) {
+                    for (archived in listOf(false, true)) {
+                        val group = matching.filter { it.archived == archived }
+                        if (archived && group.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Section("已归档") }
+                        items(group, key = Bundle::id) { bundle ->
+                            BundleListItem(bundle, members[bundle.id].orEmpty(), selectedId?.let { it == bundle.id },
+                                Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()), open)
+                        }
+                    }
                 }
             }
         }
@@ -121,7 +156,7 @@ private fun BundleListItem(bundle: Bundle, members: List<Subscription>, selected
                 Text(bundle.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLargeEmphasized)
                 if (selected == true) Icon(Icons.Rounded.Check, null)
             }
-            Text(moneyText(bundle.total), style = MaterialTheme.typography.titleMedium)
+            Text(moneyText(bundle.total), style = MaterialTheme.typography.titleMedium.tabularNumbers())
             Text("${dateText(bundle.startDay)} 至 ${dateText(bundle.endDay)}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (selected == true) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -142,21 +177,25 @@ internal fun BundleDetail(
     navigate: (Screen) -> Unit,
     back: () -> Unit,
     history: (RecordKind, String) -> Unit,
+    closeDetail: (() -> Unit)? = null,
 ) {
     val bundle = state.bundles[id] ?: return EmptyPage("找不到联合会员")
     val payments = state.payments.values.filter { it.bundleId == id }.sortedBy { state.subscriptions[it.subscriptionId]?.name }
     var confirmingDeletion by rememberSaveable(id) { mutableStateOf(false) }
     ScrollPage {
         val pending = Billing.unallocated(bundle, payments)
-        Text(bundle.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(bundle.name, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+            if (closeDetail != null) CloseDetailButton(closeDetail)
+        }
         Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.secondaryContainer,
             modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("实付总额", style = MaterialTheme.typography.labelLarge)
-                Text(moneyText(bundle.total), style = MaterialTheme.typography.headlineLargeEmphasized)
+                Text(moneyText(bundle.total), style = MaterialTheme.typography.headlineLargeEmphasized.tabularNumbers())
                 if (pending.signum() > 0) {
                     Text("待分摊", style = MaterialTheme.typography.labelLarge)
-                    Text(displayAmount(state.fx.display(pending), state.fx.baseCurrency), style = MaterialTheme.typography.titleMedium)
+                    Text(displayAmount(state.fx.display(pending), state.fx.baseCurrency), style = MaterialTheme.typography.titleMedium.tabularNumbers())
                 }
             }
         }
@@ -198,9 +237,11 @@ internal fun BundleDetail(
             val archiveLabel = if (bundle.archived) "取消归档" else "归档"
             ManagementAction(archiveLabel, ImageVector.vectorResource(if (bundle.archived) R.drawable.ic_unarchive else R.drawable.ic_archive),
                 0, 2, !actions.busy) {
-                actions.update("$archiveLabel ${bundle.name}") { current ->
+                val archive = !bundle.archived
+                val message = if (archive) "已归档联合会员" else "已取消归档联合会员"
+                actions.updateWithUndo("$archiveLabel ${bundle.name}", message) { current ->
                     val entry = requireNotNull(current.bundles[id]) { "找不到联合会员" }
-                    current.copy(bundles = current.bundles + (id to entry.copy(archived = !bundle.archived)))
+                    current.copy(bundles = current.bundles + (id to entry.copy(archived = archive)))
                 }
             }
             ManagementAction("删除", Icons.Rounded.Delete, 1, 2, !actions.busy, destructive = true) { confirmingDeletion = true }
@@ -212,9 +253,10 @@ internal fun BundleDetail(
             message = "删除「${bundle.name}」后，账本保留实付、待分摊余额和子订阅的付费记录。",
             confirm = "删除",
             dismiss = { confirmingDeletion = false },
+            destructive = true,
         ) {
             confirmingDeletion = false
-            actions.update("删除联合会员 ${bundle.name}", done = back) { Billing.removeBundle(it, id) }
+            actions.updateWithUndo("删除联合会员 ${bundle.name}", "已删除联合会员", done = back) { Billing.removeBundle(it, id) }
         }
     }
 }
@@ -261,19 +303,36 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     val candidates = state.subscriptions.values.filter { sub ->
         sub.status != SubscriptionStatus.ARCHIVED && drafts.none { it.id == sub.id }
     }.sortedBy(Subscription::name)
-    val preview = remember(state, drafts, amount, currency, base, existing) {
-        if (amount.isBlank()) null else try {
-            val total = state.money(amount, currency, base, existing?.total)
-            Result.success(Billing.allocateBundle(total, drafts.map { it.part(state) }))
-        } catch (invalid: IllegalArgumentException) {
-            Result.failure(invalid)
-        }
+    val nameError = "请输入联合会员名称".takeIf { name.isBlank() }
+    val amountError = if (amount.isBlank()) "请输入实付总额" else inputError {
+        state.money(amount, currency, base, existing?.total)
     }
+    val periodError = "到期日必须晚于服务起始日".takeIf { end <= start }
+    val memberErrors = remember(state, drafts) { drafts.associate { it.id to it.fieldErrors(state) } }
+    val (allocation, allocationError) = remember(state, drafts, amount, currency, base, existing, amountError, memberErrors) {
+        var preview: BundleAllocation? = null
+        val error = when {
+            drafts.isEmpty() -> "请添加子订阅"
+            amountError != null || memberErrors.values.any { it.isNotEmpty() } -> null
+            else -> inputError {
+                val total = state.money(amount, currency, base, existing?.total)
+                preview = Billing.allocateBundle(total, drafts.map { it.part(state) })
+            }
+        }
+        preview to error
+    }
+    var attempts by rememberSaveable(id) { mutableIntStateOf(0) }
+    val submitted = attempts > 0
+    val errors = rememberFormErrors(id)
+    errors.ScrollToError()
+    val memberSnapshot = remember(drafts) { fingerprint(Json.encodeToString(drafts)) }
+    GuardFormBack(id, actions.busy, back, name, paid, start, end, amount, currency, base, memberSnapshot)
 
     ScrollPage {
         FormGroup {
-            TextField("联合会员名称", name, { name = it })
-            MoneyFields("实付总额", amount, { amount = it; base = "" }, currency, { currency = it; base = "" }, base, { base = it })
+            TextField("联合会员名称", name, { name = it }, error = nameError.takeIf { submitted }, modifier = errors.field("name"))
+            MoneyFields("实付总额", amount, { amount = it; base = "" }, currency, { currency = it; base = "" },
+                base, { base = it }, error = amountError.takeIf { submitted }, modifier = errors.field("total"))
             DateField("付款日期", paid) { paid = it }
         }
         FormGroup("服务区间") {
@@ -281,38 +340,55 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
                 drafts = drafts.map { if (it.startDay == start) it.copy(startDay = selected) else it }
                 start = selected
             }
-            DateField("到期日", end) { selected ->
+            DateField("到期日", end, periodError.takeIf { submitted }, errors.field("end")) { selected ->
                 drafts = drafts.map { if (it.endDay == end) it.copy(endDay = selected) else it }
                 end = selected
             }
         }
         Section("子订阅分摊")
         for ((index, draft) in drafts.withIndex()) {
-            val estimated = preview?.getOrNull()?.amounts?.get(index)
-            val share = if (preview?.isSuccess == true) estimated?.let(::moneyText) ?: "待确定" else null
+            val estimated = allocation?.amounts?.get(index)
+            val share = if (allocation != null) estimated?.let(::moneyText) ?: "待确定" else null
             key(draft.id) {
+                val issues = if (submitted) memberErrors.getValue(draft.id) else emptyMap()
                 MemberForm(draft, state.fx.baseCurrency, share, !draft.existing || drafts.size == 1,
+                    issues, errors, attempts.takeIf { issues.isNotEmpty() },
                     { updated -> drafts = drafts.map { if (it.id == draft.id) updated else it } }) {
                     drafts = drafts.filterNot { it.id == draft.id }
                 }
             }
         }
-        preview?.getOrNull()?.let { allocation ->
-            DetailLine("待分摊", displayAmount(state.fx.display(allocation.unallocated), state.fx.baseCurrency))
+        allocation?.let {
+            DetailLine("待分摊", displayAmount(state.fx.display(it.unallocated), state.fx.baseCurrency))
         }
-        preview?.exceptionOrNull()?.let { Text(it.message ?: "分摊金额无效", color = MaterialTheme.colorScheme.error) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = { choosing = true }, shapes = ButtonDefaults.shapes(), enabled = candidates.isNotEmpty() && !actions.busy) {
-                Text("关联已有订阅")
-            }
-            OutlinedButton(onClick = {
-                drafts = drafts + BundleMemberDraft(newId(), false, "", start, end)
-            }, shapes = ButtonDefaults.shapes(), enabled = !actions.busy) {
-                Icon(Icons.Rounded.Add, null)
-                Text("新建子订阅", Modifier.padding(start = 6.dp))
+        Column(errors.field("allocation"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            allocationError?.takeIf { submitted || drafts.isNotEmpty() }?.let { SubscriptionFieldError(it) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { choosing = true }, shapes = ButtonDefaults.shapes(), enabled = candidates.isNotEmpty() && !actions.busy) {
+                    Text("关联已有订阅")
+                }
+                OutlinedButton(onClick = {
+                    drafts = drafts + BundleMemberDraft(newId(), false, "", start, end)
+                }, shapes = ButtonDefaults.shapes(), enabled = !actions.busy) {
+                    Icon(Icons.Rounded.Add, null)
+                    Text("新建子订阅", Modifier.padding(start = 6.dp))
+                }
             }
         }
         SaveButton(actions.busy) {
+            attempts++
+            val firstError = when {
+                nameError != null -> "name"
+                amountError != null -> "total"
+                periodError != null -> "end"
+                else -> memberErrors.entries.firstNotNullOfOrNull { (member, issues) ->
+                    issues.keys.firstOrNull()?.let { "$member/$it" }
+                } ?: "allocation".takeIf { allocationError != null }
+            }
+            if (firstError != null) {
+                errors.reveal(firstError)
+                return@SaveButton
+            }
             val chosenName = name.trim()
             val chosenAmount = amount
             val chosenCurrency = currency
@@ -379,40 +455,71 @@ private fun MemberPicker(candidates: List<Subscription>, dismiss: () -> Unit, se
 
 @Composable
 private fun MemberForm(draft: BundleMemberDraft, currency: String, share: String?, initiallyExpanded: Boolean,
+                       issues: Map<String, String>, errors: FormErrors, invalidAttempt: Int?,
                        change: (BundleMemberDraft) -> Unit, remove: () -> Unit) {
     var expanded by rememberSaveable(draft.id) { mutableStateOf(initiallyExpanded) }
-    OutlinedCard(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
-        ListItem(headlineContent = { Text(draft.name.ifBlank { "新建子订阅" }) },
-            supportingContent = if (!expanded && share != null) ({ Text("分摊金额 · $share") }) else null,
-            trailingContent = { DisclosureArrow(expanded) },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier.semantics { stateDescription = if (expanded) "已展开" else "已收起" }
-                .clickable(onClickLabel = if (expanded) "收起分摊设置" else "展开分摊设置") { expanded = !expanded })
-        RevealSection(expanded) {
-            Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!draft.existing) {
-                    TextField("子订阅名称", draft.name, { change(draft.copy(name = it)) })
-                    TextField("分类", draft.category, { change(draft.copy(category = it)) })
+    var lastExpansion by rememberSaveable(draft.id) { mutableIntStateOf(0) }
+    val open = expanded || (invalidAttempt != null && invalidAttempt > lastExpansion)
+    if (invalidAttempt != null && invalidAttempt > lastExpansion) {
+        SideEffect {
+            expanded = true
+            lastExpansion = invalidAttempt
+        }
+    }
+    fun field(name: String) = errors.field("${draft.id}/$name")
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column {
+            ListItem(
+                supportingContent = if (!open && share != null) ({ Text("分摊金额 · $share") }) else null,
+                trailingContent = { DisclosureArrow(open) },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.semantics { stateDescription = if (open) "已展开" else "已收起" }
+                    .clickable(onClickLabel = if (open) "收起分摊设置" else "展开分摊设置") { expanded = !open },
+            ) { Text(draft.name.ifBlank { "新建子订阅" }) }
+            RevealSection(open) {
+                Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (!draft.existing) {
+                        TextField("子订阅名称", draft.name, { change(draft.copy(name = it)) },
+                            error = issues["name"], modifier = field("name"))
+                        TextField("分类", draft.category, { change(draft.copy(category = it)) })
+                    }
+                    issues["member"]?.let { Text(it, field("member"), color = MaterialTheme.colorScheme.error) }
+                    DateField("服务起始日", draft.startDay) { change(draft.copy(startDay = it)) }
+                    ConnectedChoices(listOf(false, true), draft.duration != null, { if (it) "按天数" else "到期日" }) { byDuration ->
+                        if (byDuration) change(draft.copy(duration = draft.duration ?: (draft.endDay - draft.startDay).toString()))
+                        else change(draft.copy(endDay = draft.durationEnd() ?: draft.endDay, duration = null))
+                    }
+                    if (draft.duration == null) {
+                        DateField("到期日", draft.endDay, issues["period"], field("period")) { change(draft.copy(endDay = it)) }
+                    } else {
+                        TextField("权益天数", draft.duration, { change(draft.copy(duration = it)) }, KeyboardType.Number,
+                            error = issues["period"], modifier = field("period"))
+                        draft.durationEnd()?.let { DetailLine("到期日", dateText(it)) }
+                    }
+                    TextField("标准价（$currency）", draft.weight, { change(draft.copy(weight = it)) }, KeyboardType.Decimal,
+                        error = issues["weight"], modifier = field("weight"))
+                    TextField("手填分摊（$currency）", draft.fixed, { change(draft.copy(fixed = it)) }, KeyboardType.Decimal,
+                        error = issues["fixed"], modifier = field("fixed"), imeAction = ImeAction.Done)
+                    share?.let { DetailLine("分摊金额", it) }
+                    TextButton(onClick = remove, modifier = Modifier.align(Alignment.End)) { Text("移除") }
                 }
-                DateField("服务起始日", draft.startDay) { change(draft.copy(startDay = it)) }
-                ConnectedChoices(listOf(false, true), draft.duration != null, { if (it) "按天数" else "到期日" }) { byDuration ->
-                    if (byDuration) change(draft.copy(duration = draft.duration ?: (draft.endDay - draft.startDay).toString()))
-                    else change(draft.copy(endDay = draft.durationEnd() ?: draft.endDay, duration = null))
-                }
-                if (draft.duration == null) {
-                    DateField("到期日", draft.endDay) { change(draft.copy(endDay = it)) }
-                } else {
-                    TextField("权益天数", draft.duration, { change(draft.copy(duration = it)) }, KeyboardType.Number)
-                    draft.durationEnd()?.let { DetailLine("到期日", dateText(it)) }
-                }
-                TextField("标准价（$currency）", draft.weight, { change(draft.copy(weight = it)) }, KeyboardType.Decimal)
-                TextField("手填分摊（$currency）", draft.fixed, { change(draft.copy(fixed = it)) }, KeyboardType.Decimal)
-                share?.let { DetailLine("分摊金额", it) }
-                TextButton(onClick = remove, modifier = Modifier.align(Alignment.End)) { Text("移除") }
             }
         }
     }
+}
+
+private fun BundleMemberDraft.fieldErrors(state: LedgerState): Map<String, String> = buildMap {
+    if (!existing && name.isBlank()) put("name", "请输入子订阅名称")
+    if (existing && id !in state.subscriptions) put("member", "找不到子订阅 $name")
+    if (duration != null && durationEnd() == null) put("period", "请输入有效的权益天数")
+    if (duration == null && endDay <= startDay) put("period", "子订阅到期日必须晚于服务起始日")
+    fun checkAmount(field: String, label: String, value: String) {
+        if (value.isBlank()) return
+        inputError { state.money(value, state.fx.baseCurrency, null) }?.let { put(field, "$label：$it") }
+    }
+    checkAmount("weight", "标准价", weight)
+    checkAmount("fixed", "手填分摊金额", fixed)
 }
 
 private fun BundleMemberDraft.durationEnd(): Long? {

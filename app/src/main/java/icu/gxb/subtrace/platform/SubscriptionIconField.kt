@@ -71,6 +71,7 @@ import icu.gxb.subtrace.domain.IconTone
 import icu.gxb.subtrace.domain.SubscriptionIcon
 import icu.gxb.subtrace.ui.ConnectedChoices
 import icu.gxb.subtrace.ui.LedgerSearchField
+import icu.gxb.subtrace.ui.RevealSection
 import icu.gxb.subtrace.ui.LedgerSheet
 import kotlinx.serialization.json.Json
 import java.io.IOException
@@ -87,7 +88,7 @@ internal fun rememberIconDraft(key: String, initial: SubscriptionIcon?): Mutable
 internal fun SubscriptionIconField(name: String, packageName: String?, value: SubscriptionIcon?, change: (SubscriptionIcon?) -> Unit) {
     var editing by rememberSaveable { mutableStateOf(false) }
     ListItem(
-        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         modifier = Modifier.clip(MaterialTheme.shapes.medium).clickable(role = Role.Button) { editing = true },
         leadingContent = { SubscriptionAvatar(value, name, packageName) },
         headlineContent = { Text("订阅图标") }, supportingContent = { Text(iconTitle(value)) },
@@ -156,29 +157,28 @@ private fun IconPicker(name: String, packageName: String?, current: Subscription
     }
     LedgerSheet(dismiss) { close ->
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val label = if (page != IconPage.AUTO && preview == null) "尚未选择" else iconTitle(preview)
+            Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
+                heading()
+                stateDescription = label
+            }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                SubscriptionAvatar(preview, name, packageName, size = 56.dp)
+                Text("选择订阅图标", style = MaterialTheme.typography.headlineSmall)
+            }
+            ConnectedChoices(IconPage.entries, page, IconPage::title, enabled = !reading, minChoiceWidth = 64.dp) {
+                page = it
+                error = null
+                focusManager.clearFocus()
+            }
+            RevealSection(page == IconPage.BRAND) {
+                LedgerSearchField(query, { query = it }, "搜索品牌", Modifier.fillMaxWidth())
+            }
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(76.dp),
                 modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    val label = if (page != IconPage.AUTO && preview == null) "尚未选择" else iconTitle(preview)
-                    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {
-                        heading()
-                        stateDescription = label
-                    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        SubscriptionAvatar(preview, name, packageName, size = 56.dp)
-                        Text("选择订阅图标", style = MaterialTheme.typography.headlineSmall)
-                    }
-                }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    ConnectedChoices(IconPage.entries, page, IconPage::title, enabled = !reading, minChoiceWidth = 64.dp) {
-                        page = it
-                        error = null
-                        focusManager.clearFocus()
-                    }
-                }
                 if (page == IconPage.AUTO) item(span = { GridItemSpan(maxLineSpan) }) {
                     Text("依次使用关联应用图标、匹配的品牌图标或名称首字。", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
@@ -211,9 +211,6 @@ private fun IconPicker(name: String, packageName: String?, current: Subscription
                     IconTile(candidate, preview == candidate) { draft = candidate }
                 }
                 if (page == IconPage.BRAND) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        LedgerSearchField(query, { query = it }, "搜索品牌", Modifier.fillMaxWidth())
-                    }
                     if (brands.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                         Text("没有匹配的品牌", Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

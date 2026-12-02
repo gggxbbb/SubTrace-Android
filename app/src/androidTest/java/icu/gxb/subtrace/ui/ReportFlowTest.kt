@@ -1,7 +1,9 @@
 package icu.gxb.subtrace.ui
 
+import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
@@ -11,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
@@ -25,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeRight
@@ -38,15 +42,23 @@ import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.domain.Money
+import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
+import icu.gxb.subtrace.domain.ledgerOverview
+import icu.gxb.subtrace.domain.currencyFractionDigits
 import icu.gxb.subtrace.platform.newId
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 import java.util.regex.Pattern
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.apache.commons.csv.CSVFormat
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -66,8 +78,13 @@ class ReportFlowTest {
         compose.onNodeWithContentDescription("上一月").performClick()
         val previous = date.minusMonths(1)
         compose.onNodeWithText("${previous.year} 年 ${previous.monthValue} 月").assertIsDisplayed()
-        compose.onNodeWithContentDescription("下一月").performClick()
+        compose.onNodeWithText("回到本月").performClick()
+        compose.onNodeWithText("${date.year} 年 ${date.monthValue} 月").assertIsDisplayed()
+        compose.onNodeWithContentDescription("下一月").assertIsDisplayed()
         compose.onNodeWithText("按年").performClick()
+        compose.onNodeWithText("${date.year} 年").assertIsDisplayed()
+        compose.onNodeWithContentDescription("上一年").performClick()
+        compose.onNodeWithText("回到今年").performClick()
         compose.onNodeWithText("${date.year} 年").assertIsDisplayed()
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty()
@@ -100,6 +117,63 @@ class ReportFlowTest {
     }
 
     @Test
+    fun opensPaymentActiveBundleAndDeletedBundleHistoryFromCashRows() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val today = BeijingCalendar.today()
+        val independent = Subscription(newId(), "独立付费 ${newId().take(8)}", startDay = today)
+        val member = Subscription(newId(), "联合子订阅 ${newId().take(8)}", startDay = today)
+        val cost = Money("19.00", "CNY")
+        val payment = Payment(newId(), independent.id, today, today, today + 7, cost)
+        val active = Bundle(newId(), "有效联合会员 ${newId().take(8)}", cost, today, today, today + 7)
+        val removed = active.copy(id = newId(), name = "已删除联合会员 ${newId().take(8)}")
+        val part = BundlePart(member, today, today + 7, cost)
+        LedgerStore.open(context).use { store ->
+            runBlocking {
+                store.update("登记付费与联合会员验收记录") { state ->
+                    val withPayment = state.copy(subscriptions = state.subscriptions + (independent.id to independent),
+                        payments = state.payments + (payment.id to payment))
+                    Billing.saveBundle(Billing.saveBundle(withPayment, active, listOf(part)), removed, listOf(part))
+                }
+                store.update("删除联合会员 ${removed.name}") { Billing.removeBundle(it, removed.id) }
+            }
+            try {
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("报表").performClick()
+                    compose.waitUntil(20_000) { compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty() }
+                    fun openCashRow(name: String) {
+                        val list = compose.onNode(hasScrollAction())
+                        list.performScrollToNode(hasText("实付流水"))
+                        val row = hasText(name) and hasClickAction()
+                        list.performScrollToNode(row)
+                        compose.onNode(row).performClick()
+                    }
+                    openCashRow(independent.name)
+                    compose.onNodeWithText("付费详情").assertIsDisplayed()
+                    compose.onNodeWithContentDescription("返回").performClick()
+                    openCashRow(active.name)
+                    compose.onNodeWithText("联合会员详情").assertIsDisplayed()
+                    compose.onNodeWithContentDescription("返回").performClick()
+                    openCashRow(removed.name)
+                    compose.onNodeWithText("修改历史").assertIsDisplayed()
+                    compose.waitUntil(15_000) {
+                        compose.onAllNodesWithText("删除联合会员 ${removed.name}").fetchSemanticsNodes().isNotEmpty()
+                    }
+                    compose.onNodeWithText("删除联合会员 ${removed.name}").assertIsDisplayed()
+                }
+            } finally {
+                runBlocking {
+                    store.update("移除实付流水验收记录") {
+                        it.copy(subscriptions = it.subscriptions - setOf(independent.id, member.id),
+                            payments = it.payments.filterValues { row -> row.subscriptionId !in setOf(independent.id, member.id) },
+                            bundles = it.bundles - active.id, bundleReceipts = it.bundleReceipts - removed.id)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun exportsStoredReportData() = withReportData { _, _, subscription ->
         compose.onNodeWithText("报表").performClick()
         compose.onNodeWithText("自定义").performClick()
@@ -117,13 +191,7 @@ class ReportFlowTest {
                 "${kind}导出的系统文件选择器缺少文件名输入框：${hierarchy.toString("UTF-8")}"
             }
             val pickerPackage = requireNotNull(fileName.applicationPackage)
-            val downloads = Pattern.compile("(?iu)^(downloads|下载|下载内容)$")
-            val toolbar = requireNotNull(device.findObject(By.res(pickerPackage, "toolbar")))
-            if (!toolbar.hasObject(By.text(downloads))) {
-                requireNotNull(toolbar.findObject(By.clazz("android.widget.ImageButton").clickable(true))).click()
-                requireNotNull(device.wait(Until.findObject(By.text(downloads)), 5_000)).click()
-                check(device.wait(Until.hasObject(By.res(pickerPackage, "toolbar").hasDescendant(By.text(downloads))), 5_000))
-            }
+            device.openLocalDownloadFolder(pickerPackage)
             val outputName = "SubTrace-report-test-$file-${subscription.id.take(8)}.csv"
             requireNotNull(device.findObject(By.clazz("android.widget.EditText"))).setText(outputName)
             val save = By.text(Pattern.compile("(?iu)^(save|保存)$")).enabled(true).clickable(true)
@@ -192,6 +260,13 @@ class ReportFlowTest {
     }
 
     private fun verifyOverviewTrend(today: Long, trendLabel: String) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val overview = runBlocking { LedgerStore.open(context).use { ledgerOverview(it.state.first(), today) } }
+        val expected = overview.recent.trend
+        fun expectedDescription(index: Int): String {
+            val bucket = expected[index]
+            return "${bucket.label}，摊销 ${displayAmount(bucket.amortized, overview.currency)}，实付 ${displayAmount(bucket.paid, overview.currency)}"
+        }
         val directory = compose.onNodeWithTag("subscription-directory")
         directory.performScrollToNode(hasText("查看概览"))
         compose.onNodeWithText("查看概览").performClick()
@@ -200,7 +275,7 @@ class ReportFlowTest {
         val paid = compose.onNodeWithTag("trend-paid").assertIsDisplayed()
         val paidBounds = paid.fetchSemanticsNode().boundsInRoot
         paid.performTouchInput { click(Offset(width * 0.52f, centerY)) }
-        assertEquals("${dateText(today - 14)}，摊销 ¥30.00，实付 ¥0.00",
+        assertEquals(expectedDescription(15),
             trend.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
 
         directory.performScrollToNode(hasTestTag("trend-amortized"))
@@ -209,11 +284,55 @@ class ReportFlowTest {
         assertEquals(paidBounds.left, amortizedBounds.left, 0.5f)
         assertEquals(paidBounds.right, amortizedBounds.right, 0.5f)
         val inTrend = hasAnyAncestor(hasContentDescription(trendLabel))
-        compose.onNode(inTrend and hasText("¥900.00")).assertIsDisplayed()
-        compose.onNode(inTrend and hasText("¥107.00")).assertIsDisplayed()
+        fun peakLabel(value: BigDecimal) =
+            displayAmount(value.max(BigDecimal.ZERO).setScale(currencyFractionDigits(overview.currency), RoundingMode.CEILING), overview.currency)
+        val peakPaid = peakLabel(expected.maxOf { it.paid })
+        val peakAmortized = peakLabel(expected.maxOf { it.amortized })
+        compose.onNode(inTrend and hasText(peakPaid)).performScrollTo().assertIsDisplayed()
+        compose.onNode(inTrend and hasText(peakAmortized)).performScrollTo().assertIsDisplayed()
 
+        directory.performScrollToNode(hasTestTag("trend-amortized"))
         amortized.performTouchInput { click(Offset(width * 0.01f, centerY)) }
-        assertEquals("${dateText(today - 29)}，摊销 ¥30.00，实付 ¥900.00",
+        assertEquals(expectedDescription(0),
             trend.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
     }
+}
+
+internal fun UiDevice.openDownloadsInPicker(pickerPackage: String) {
+    val downloads = Pattern.compile("(?iu)^(downloads|下载|下载内容|下載|下載內容)$")
+    openPickerRoot(pickerPackage, downloads)
+}
+
+private fun UiDevice.openLocalDownloadFolder(pickerPackage: String) {
+    val internalStorage = Pattern.compile("(?iu)^(?:${Pattern.quote(Build.MODEL)}|Internal storage|内部存储空间|內部儲存空間)$")
+    openPickerRoot(pickerPackage, internalStorage)
+    val folder = Pattern.compile("(?iu)^Download$")
+    check(wait(Until.hasObject(By.res("android", "title").text(folder)), 5_000)) {
+        "本机存储缺少 Download 文件夹"
+    }
+    clickPickerTitle(folder)
+}
+
+private fun UiDevice.openPickerRoot(pickerPackage: String, label: Pattern) {
+    val toolbarSelector = By.res(pickerPackage, "toolbar")
+    val toolbar = requireNotNull(findObject(toolbarSelector))
+    if (toolbar.hasObject(By.text(label))) return
+    requireNotNull(toolbar.findObject(By.clazz("android.widget.ImageButton").clickable(true))).click()
+    check(wait(Until.hasObject(By.res("android", "title").text(label)), 5_000)) {
+        "系统文件选择器缺少目录入口"
+    }
+    clickPickerTitle(label)
+    check(wait(Until.hasObject(toolbarSelector.hasDescendant(By.text(label))), 5_000)) {
+        "系统文件选择器未打开所选位置"
+    }
+}
+
+private fun clickPickerTitle(label: Pattern) {
+    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    val root = requireNotNull(automation.rootInActiveWindow)
+    val title = root.findAccessibilityNodeInfosByViewId("android:id/title").first {
+        it.text?.let { text -> label.matcher(text).matches() } == true
+    }
+    val row = generateSequence(title) { it.parent }.first(AccessibilityNodeInfo::isClickable)
+    check(row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
 }

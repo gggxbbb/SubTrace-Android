@@ -269,7 +269,7 @@ fun LinkedAppField(
             trailingContent = if (packageName == null) null else {
                 { TextButton(onClick = { onPackageChange(null) }) { Text(stringResource(R.string.linked_app_remove)) } }
             },
-            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             modifier = Modifier.clip(MaterialTheme.shapes.medium).clickable(role = Role.Button) { choosing = true },
         )
         if (showOpenButton) LinkedAppLaunchButton(directory, app?.launcher, Modifier.align(Alignment.End))

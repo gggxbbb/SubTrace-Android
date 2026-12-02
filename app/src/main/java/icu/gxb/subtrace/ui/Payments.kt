@@ -22,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.domain.Billing
@@ -91,8 +92,9 @@ internal fun PaymentDetail(
     when (confirmation) {
         PaymentConfirmation.DELETE -> ConfirmDialog(
             "删除付费记录", "订阅的到期日和报表会重新计算。可以从修改历史恢复。", "删除", { confirmation = null },
+            destructive = true,
         ) {
-            actions.update("删除付费记录 · ${subscription.name}", done = back) { current ->
+            actions.updateWithUndo("删除付费记录 · ${subscription.name}", "已删除付费记录", done = back) { current ->
                 require(!current.isBundleAllocation(current.payments.getValue(id))) { "请在联合会员中修改该记录" }
                 current.copy(payments = current.payments - id)
             }
@@ -151,6 +153,10 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         val entered = state.money(refund, refundCurrency, refundBase, originalRefund)
         require(amount.isNotBlank() || entered.amount.toBigDecimal().signum() == 0) { "请先补录付费金额，再填写退款金额" }
     }
+    GuardFormBack(id, actions.busy, back, amount, currency, base, refund, refundCurrency, refundBase,
+        paidDay, start, end, source, note)
+    val errors = rememberFormErrors(id)
+    errors.ScrollToError()
 
     ScrollPage {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -164,25 +170,34 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             }
         } else {
             FormGroup("付费信息") {
-                MoneyFields("实付金额（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" }, base, { base = it }, error = moneyError.takeIf { submitted })
+                MoneyFields("实付金额（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" },
+                    base, { base = it }, error = moneyError.takeIf { submitted }, modifier = errors.field("money"))
                 DateField("付款日期", paidDay) { paidDay = it }
                 SelectField("付款来源", source, listOf(PaymentSource.MANUAL, PaymentSource.PROMO), ::paymentSourceText) { source = it }
             }
             FormGroup("服务区间") {
                 DateField("服务开始日期", start) { start = it }
-                DateField("到期日", selectedEnd) { end = it }
-                if (submitted && endError != null) SubscriptionFieldError(endError)
+                DateField("到期日", selectedEnd, endError.takeIf { submitted }, errors.field("end")) { end = it }
             }
         }
         FormGroup {
             MoneyFields("退款金额", refund, { refund = it; refundBase = "" }, refundCurrency, { refundCurrency = it; refundBase = "" },
                 refundBase, { refundBase = it }, error = refundError.takeIf { submitted }, currencyLabel = "退款币种",
-                conversionLabel = "退款折算金额（${state.fx.baseCurrency}）")
-            TextField("备注", note, { note = it })
+                conversionLabel = "退款折算金额（${state.fx.baseCurrency}）", modifier = errors.field("refund"))
+            TextField("备注", note, { note = it }, imeAction = ImeAction.Done)
         }
         SaveButton(actions.busy) {
             submitted = true
-            if (refundError != null || moneyError != null || endError != null) return@SaveButton
+            val firstError = when {
+                moneyError != null -> "money"
+                !linkedBundle && endError != null -> "end"
+                refundError != null -> "refund"
+                else -> null
+            }
+            if (firstError != null) {
+                errors.reveal(firstError)
+                return@SaveButton
+            }
             val refunded = if (refund.isBlank()) null else state.money(refund, refundCurrency, refundBase, originalRefund)
             val row = if (payment != null && linkedBundle) {
                 payment.copy(refund = refunded, note = note.trim())

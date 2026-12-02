@@ -1,7 +1,9 @@
 package icu.gxb.subtrace.ui
 
 import android.content.ContentResolver
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -41,6 +43,7 @@ import androidx.compose.material3.nonInteractiveScrollbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,8 +103,40 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
     var selectedKind by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedId by rememberSaveable { mutableStateOf("") }
     var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
-    var restoration by remember { mutableStateOf<RestorePreview?>(null) }
     val selected = record ?: selectedKind?.let { RecordRef(RecordKind.valueOf(it), selectedId) }
+    var restoringRevisionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var restoringHead by rememberSaveable { mutableStateOf<String?>(null) }
+    var restoringDataset by rememberSaveable { mutableStateOf<String?>(null) }
+    var restoration by remember(restoringRevisionId, selected) { mutableStateOf<RestorePreview?>(null) }
+    val dismissRestore = {
+        restoringRevisionId = null
+        restoringHead = null
+        restoringDataset = null
+    }
+    LaunchedEffect(restoringRevisionId, selected) {
+        restoringRevisionId?.let { id ->
+            if (revisions.none { it.id == id }) {
+                dismissRestore()
+                actions.tell("账本已更新，请重新预览")
+            } else {
+                val preview = try {
+                    actions.store.previewRestore(id, selected)
+                } catch (invalid: IllegalArgumentException) {
+                    dismissRestore()
+                    actions.tell(invalid.message ?: "无法预览恢复")
+                    return@let
+                }
+                if (restoringHead == null || (restoringHead == preview.expectedHead && restoringDataset == preview.expectedDataset)) {
+                    restoringHead = preview.expectedHead
+                    restoringDataset = preview.expectedDataset
+                    restoration = preview
+                } else {
+                    dismissRestore()
+                    actions.tell("账本已更新，请重新预览")
+                }
+            }
+        }
+    }
     val names = remember(revisions) { historyNames(revisions) }
     val days = remember(revisions, selected) {
         revisions.mapNotNull { revision ->
@@ -156,7 +191,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
                             expansion.RevisionSection(revision.id) {
                                 FilledTonalButton(enabled = !actions.busy, shapes = ButtonDefaults.shapes(),
                                     modifier = Modifier.padding(horizontal = 12.dp), onClick = {
-                                        actions.run { restoration = actions.store.previewRestore(revision.id, selected) }
+                                        restoringRevisionId = revision.id
                                     }) { Text(if (deleted) "恢复删除前版本" else "恢复此版本") }
                             }
                         }
@@ -180,7 +215,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
 
     restoration?.let { preview ->
         AlertDialog(
-            onDismissRequest = { if (!actions.busy) restoration = null },
+            onDismissRequest = { if (!actions.busy) dismissRestore() },
             title = { Text("恢复此版本") },
             text = {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -192,13 +227,13 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
             confirmButton = { TextButton(enabled = !actions.busy, onClick = {
                 actions.run {
                     actions.store.restore(preview)
-                    restoration = null
+                    dismissRestore()
                     expandedId = null
                     actions.changed()
                     actions.tell("已保存恢复版本")
                 }
             }) { Text("恢复") } },
-            dismissButton = { TextButton(enabled = !actions.busy, onClick = { restoration = null }) { Text("取消") } },
+            dismissButton = { TextButton(enabled = !actions.busy, onClick = dismissRestore) { Text("取消") } },
         )
     }
 }
@@ -227,12 +262,36 @@ private fun HistoryDifference(difference: RecordDiff, names: Map<RecordRef, Stri
     }
 }
 
+internal class PendingImport {
+    var preview by mutableStateOf<ImportPreview?>(null)
+        private set
+    var safetySaved by mutableStateOf(false)
+
+    fun show(value: ImportPreview?) {
+        preview = value
+        safetySaved = false
+    }
+}
+
 @Composable
-internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHistory: () -> Unit, showCategories: () -> Unit) {
+internal fun SettingsScreen(
+    state: LedgerState, actions: LedgerActions, pendingImport: PendingImport,
+    showHistory: () -> Unit, showCategories: () -> Unit,
+) {
     val context = LocalContext.current
     val resolver = context.contentResolver
-    var incoming by remember { mutableStateOf<ImportPreview?>(null) }
-    var safetySaved by remember { mutableStateOf(false) }
+    val incoming = pendingImport.preview
+    val safetySaved = pendingImport.safetySaved
+    var about by rememberSaveable { mutableStateOf<String?>(null) }
+    val version = remember(context) {
+        val packages = context.packageManager
+        if (Build.VERSION.SDK_INT >= 33) {
+            packages.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L)).versionName
+        } else {
+            @Suppress("DEPRECATION")
+            packages.getPackageInfo(context.packageName, 0).versionName
+        }
+    }
 
     val exportDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSON_MEDIA_TYPE)) { uri ->
         if (uri != null) actions.run {
@@ -247,8 +306,7 @@ internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHist
             }
             val preview = actions.store.previewImport(backup)
             if (preview.kind == ImportKind.CURRENT) actions.tell("当前账本已包含此备份") else {
-                incoming = preview
-                safetySaved = false
+                pendingImport.show(preview)
             }
         }
     }
@@ -256,7 +314,7 @@ internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHist
         val preview = incoming
         if (uri != null && preview != null) actions.run {
             writeDocument(resolver, uri, actions.store.exportSafetyBackup(preview))
-            safetySaved = true
+            pendingImport.safetySaved = true
         }
     }
 
@@ -274,15 +332,51 @@ internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHist
                 importDocument.launch(arrayOf(JSON_MEDIA_TYPE, "text/plain"))
             }
         }
+        PreferenceSection("关于") {
+            SettingsAction("应用版本", 0, 2, value = version) { about = "ledger" }
+            SettingsAction("隐私说明", 1, 2) { about = "privacy" }
+        }
+    }
+
+    val dismissAbout = { about = null }
+    when (about) {
+        "ledger" -> {
+            val history by actions.store.history.collectAsStateWithLifecycle(initialValue = null)
+            AlertDialog(
+                onDismissRequest = dismissAbout,
+                title = { Text("账本概况") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DetailLine("订阅", state.subscriptions.size.toString())
+                        DetailLine("付费记录", state.payments.size.toString())
+                        DetailLine("联合会员", state.bundles.size.toString())
+                        DetailLine("历史版本", history?.size?.toString() ?: "正在读取")
+                    }
+                },
+                confirmButton = { TextButton(onClick = dismissAbout) { Text("关闭") } },
+            )
+        }
+        "privacy" -> AlertDialog(
+            onDismissRequest = dismissAbout,
+            title = { Text("隐私说明") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("账本数据保存在本机，应用默认离线运行。")
+                    Text("应用没有广告或追踪 SDK。")
+                    Text("手动获取外币汇率或开启自动更新时，应用通过 HTTPS 请求汇率服务。")
+                }
+            },
+            confirmButton = { TextButton(onClick = dismissAbout) { Text("关闭") } },
+        )
     }
 
     incoming?.let { preview ->
-        ImportDialog(preview, safetySaved, actions.busy, dismiss = { incoming = null },
+        ImportDialog(preview, safetySaved, actions.busy, dismiss = { pendingImport.show(null) },
             exportSafety = { safetyDocument.launch("SubTrace-安全备份-${dateText(BeijingCalendar.today())}.json") },
             apply = {
                 actions.run {
                     actions.store.applyImport(preview, safetySaved)
-                    incoming = null
+                    pendingImport.show(null)
                     actions.changed()
                     actions.tell(if (preview.kind == ImportKind.OLDER) "已保存恢复版本" else "已导入备份")
                 }
@@ -368,18 +462,31 @@ private fun ImportDialog(
                 Text("${preview.revisionCount} 个历史版本 · ${summarize(preview.changes)}")
             }
         },
-        confirmButton = { TextButton(enabled = !busy, onClick = if (exporting) exportSafety else apply) { Text(confirm) } },
+        confirmButton = {
+            val colors = if (preview.kind == ImportKind.DIFFERENT && !exporting) {
+                ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+            } else ButtonDefaults.textButtonColors()
+            TextButton(enabled = !busy, onClick = if (exporting) exportSafety else apply, colors = colors) { Text(confirm) }
+        },
         dismissButton = { TextButton(enabled = !busy, onClick = dismiss) { Text("取消") } },
     )
 }
 
-private suspend fun writeDocument(resolver: ContentResolver, uri: Uri, contents: String) = withContext(Dispatchers.IO) {
-    val stream = resolver.openOutputStream(uri, "wt") ?: throw IOException("无法打开备份文件")
+internal suspend fun writeDocument(resolver: ContentResolver, uri: Uri, contents: String) = withContext(Dispatchers.IO) {
+    val stream = try {
+        resolver.openOutputStream(uri, "wt") ?: throw IOException("无法打开所选文件")
+    } catch (denied: SecurityException) {
+        throw IOException("系统未授予写入权限，请选择其他文件夹", denied)
+    }
     stream.bufferedWriter(Charsets.UTF_8).use { it.write(contents) }
 }
 
 private fun readDocument(resolver: ContentResolver, uri: Uri): String {
-    val stream = resolver.openInputStream(uri) ?: throw IOException("无法读取备份文件")
+    val stream = try {
+        resolver.openInputStream(uri) ?: throw IOException("无法读取备份文件")
+    } catch (denied: SecurityException) {
+        throw IOException("系统未授予读取权限，请重新选择文件", denied)
+    }
     return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
 }
 

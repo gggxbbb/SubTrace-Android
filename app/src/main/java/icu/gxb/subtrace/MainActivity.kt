@@ -2,6 +2,10 @@ package icu.gxb.subtrace
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.KeyboardShortcutInfo
+import android.view.Menu
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,6 +28,20 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val requestedSubscription = mutableStateOf<String?>(null)
     private val ledger: LedgerViewModel by viewModels()
+    internal var ledgerShortcut: ((KeyEvent) -> Boolean)? = null
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (hasWindowFocus() && ledgerShortcut?.invoke(event) == true) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>?, menu: Menu?, deviceId: Int) {
+        super.onProvideKeyboardShortcuts(data, menu, deviceId)
+        data?.add(KeyboardShortcutGroup("SubTrace", listOf(
+            KeyboardShortcutInfo("新建订阅或联合会员", KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON),
+            KeyboardShortcutInfo("返回", KeyEvent.KEYCODE_ESCAPE, 0),
+        )))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -44,7 +62,9 @@ class MainActivity : ComponentActivity() {
             }
             SubTraceTheme(dark) {
                 ObserveInstalledApps {
-                    SubTraceApp(ledger.store, ledger.state, requestedSubscription.value, ledger.pages) { requestedSubscription.value = null }
+                    SubTraceApp(ledger.store, ledger.state, requestedSubscription.value, ledger.pages, ledger.pendingImport) {
+                        requestedSubscription.value = null
+                    }
                 }
             }
         }

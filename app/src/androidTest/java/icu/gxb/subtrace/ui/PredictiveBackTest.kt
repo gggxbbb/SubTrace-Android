@@ -3,11 +3,13 @@ package icu.gxb.subtrace.ui
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
+import androidx.activity.BackEventCompat
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.filters.SdkSuppress
@@ -22,6 +24,29 @@ import org.junit.Test
 
 class PredictiveBackTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    @Test
+    fun appBackDispatcherCancelsAndCompletesPredictiveNavigation() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            compose.waitUntil(15_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("新建订阅").performClick()
+            val back = compose.onNodeWithContentDescription("返回")
+            back.assertIsDisplayed()
+            fun dispatch(cancel: Boolean) {
+                scenario.onActivity { activity ->
+                    val dispatcher = activity.onBackPressedDispatcher
+                    dispatcher.dispatchOnBackStarted(BackEventCompat(1f, 400f, 0f, BackEventCompat.EDGE_LEFT))
+                    dispatcher.dispatchOnBackProgressed(BackEventCompat(180f, 400f, 0.65f, BackEventCompat.EDGE_LEFT))
+                    if (cancel) dispatcher.dispatchOnBackCancelled() else dispatcher.onBackPressed()
+                }
+            }
+            dispatch(cancel = true)
+            back.assertIsDisplayed()
+            dispatch(cancel = false)
+            compose.waitUntil(15_000) { compose.onAllNodesWithContentDescription("返回").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithTag("subscription-directory").assertIsDisplayed()
+        }
+    }
 
     @Test
     @SdkSuppress(minSdkVersion = 34)

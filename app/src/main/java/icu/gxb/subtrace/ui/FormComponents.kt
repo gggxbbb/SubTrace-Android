@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -39,6 +41,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -64,8 +67,11 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error as describeError
 import androidx.compose.ui.semantics.heading
@@ -73,7 +79,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.platform.BeijingCalendar
@@ -84,15 +92,16 @@ import icu.gxb.subtrace.domain.Money
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
+import java.util.Locale
 
 internal val LocalLedger = compositionLocalOf { LedgerState() }
 
 @Composable
-internal fun ScrollPage(content: @Composable ColumnScope.() -> Unit) {
+internal fun ScrollPage(scrollState: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val side = if (maxWidth >= 600.dp) 24.dp else 16.dp
         Column(
-            modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+            modifier = Modifier.widthIn(max = 680.dp).fillMaxWidth().verticalScroll(scrollState)
                 .padding(start = side, end = side, top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             content = content,
@@ -110,7 +119,13 @@ internal fun LoadingLedger() {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun EmptyPage(message: String, icon: ImageVector? = null) {
+internal fun EmptyPage(
+    message: String,
+    icon: ImageVector? = null,
+    subtitle: String? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (icon != null) {
@@ -120,6 +135,11 @@ internal fun EmptyPage(message: String, icon: ImageVector? = null) {
             }
             Text(message, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            if (onAction != null && actionLabel != null) {
+                FilledTonalButton(onClick = onAction, shapes = ButtonDefaults.shapes()) { Text(actionLabel) }
+            }
         }
     }
 }
@@ -159,13 +179,22 @@ internal fun TextField(
     keyboard: KeyboardType = KeyboardType.Text,
     enabled: Boolean = true,
     error: String? = null,
+    modifier: Modifier = Modifier,
+    imeAction: ImeAction = ImeAction.Next,
+    onImeAction: (() -> Unit)? = null,
 ) {
+    val focus = LocalFocusManager.current
+    val softwareKeyboard = LocalSoftwareKeyboardController.current
     OutlinedTextField(
         value = value, onValueChange = onChange, label = { Text(label) },
-        enabled = enabled, modifier = Modifier.fillMaxWidth().semantics { if (error != null) describeError(error) }, singleLine = true,
+        enabled = enabled, modifier = modifier.fillMaxWidth().semantics { if (error != null) describeError(error) }, singleLine = true,
         isError = error != null,
         supportingText = error?.let { message -> { Text(message) } },
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = imeAction),
+        keyboardActions = KeyboardActions(
+            onNext = { if (onImeAction != null) onImeAction() else focus.moveFocus(FocusDirection.Next) },
+            onDone = { if (onImeAction != null) onImeAction() else softwareKeyboard?.hide() },
+        ),
     )
 }
 
@@ -194,19 +223,27 @@ internal fun <T> SelectField(label: String, current: T, choices: List<T>, displa
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DateField(label: String, day: Long?, change: (Long) -> Unit) {
+internal fun DateField(
+    label: String,
+    day: Long?,
+    error: String? = null,
+    modifier: Modifier = Modifier,
+    change: (Long) -> Unit,
+) {
     var picking by rememberSaveable { mutableStateOf(false) }
     val value = day?.let(::dateText) ?: "选择日期"
     val interaction = remember { MutableInteractionSource() }
     val labelPadding = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() / 2 }
-    Box(Modifier.fillMaxWidth().clickable(interactionSource = interaction, indication = LocalIndication.current, role = Role.Button) { picking = true }
+    Box(modifier.fillMaxWidth().clickable(interactionSource = interaction, indication = LocalIndication.current, role = Role.Button) { picking = true }
+        .semantics { if (error != null) describeError(error) }
         .padding(top = labelPadding).heightIn(min = OutlinedTextFieldDefaults.MinHeight), propagateMinConstraints = true) {
         OutlinedTextFieldDefaults.DecorationBox(
             value = value, innerTextField = { Text(value, style = MaterialTheme.typography.bodyLarge) },
-            enabled = true, singleLine = true, visualTransformation = VisualTransformation.None,
+            enabled = true, singleLine = true, isError = error != null, visualTransformation = VisualTransformation.None,
             interactionSource = interaction, label = { Text(label) },
             trailingIcon = { Icon(Icons.Rounded.DateRange, null) },
-            container = { OutlinedTextFieldDefaults.Container(true, false, interaction, Modifier.fillMaxWidth()) },
+            supportingText = error?.let { message -> { Text(message) } },
+            container = { OutlinedTextFieldDefaults.Container(true, error != null, interaction, Modifier.fillMaxWidth()) },
         )
     }
     if (picking) {
@@ -235,20 +272,24 @@ internal fun MoneyFields(
     error: String? = null,
     currencyLabel: String = "币种",
     conversionLabel: String? = null,
+    modifier: Modifier = Modifier,
 ) {
     val ledger = LocalLedger.current
     val main = ledger.fx.baseCurrency
-    val code = currency.trim().uppercase(java.util.Locale.ROOT)
+    val code = currency.trim().uppercase(Locale.ROOT)
     val rate = ledger.rates[code]
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth >= 360.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) {
+    val choices = remember(main, ledger.rates) {
+        (listOf(main) + ledger.rates.keys.sorted() + listOf("CNY", "USD", "HKD", "JPY", "EUR", "GBP")).distinct()
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        if (maxWidth >= 400.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.weight(2f)) { TextField(label, amount, setAmount, KeyboardType.Decimal, error = error) }
-                Box(Modifier.weight(1f)) { TextField(currencyLabel, currency, setCurrency) }
+                Box(Modifier.weight(1f)) { CurrencyField(currencyLabel, currency, choices, setCurrency) }
             }
         } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TextField(label, amount, setAmount, KeyboardType.Decimal, error = error)
-            TextField(currencyLabel, currency, setCurrency)
+            CurrencyField(currencyLabel, currency, choices, setCurrency)
         }
     }
     RevealSection(code.isNotEmpty() && code != main) {
@@ -263,29 +304,92 @@ internal fun MoneyFields(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DetailLine(label: String, value: String) {
+private fun CurrencyField(label: String, value: String, choices: List<String>, change: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    var matching by remember { mutableStateOf(false) }
+    val suggestions = if (matching) choices.filter { it.contains(value.trim(), ignoreCase = true) } else choices
+    val visible = expanded && suggestions.isNotEmpty()
+    val focus = LocalFocusManager.current
+    ExposedDropdownMenuBox(expanded = visible, onExpandedChange = {
+        expanded = it
+        matching = false
+    }) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = {
+                change(it)
+                matching = true
+                expanded = true
+            },
+            label = { Text(label) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable),
+            trailingIcon = {
+                ExposedDropdownMenuDefaults.TrailingIcon(visible,
+                    Modifier.menuAnchor(ExposedDropdownMenuAnchorType.SecondaryEditable))
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = {
+                expanded = false
+                focus.moveFocus(FocusDirection.Next)
+            }),
+        )
+        ExposedDropdownMenu(visible, onDismissRequest = { expanded = false }) {
+            suggestions.forEachIndexed { index, code ->
+                SelectableDropdownMenuItem(
+                    selected = code.equals(value.trim(), ignoreCase = true),
+                    text = { Text(code) },
+                    shapes = MenuDefaults.itemShape(index, suggestions.size),
+                    selectedLeadingIcon = { Icon(Icons.Rounded.Check, null) },
+                    onClick = {
+                        change(code)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+internal fun TextStyle.tabularNumbers(): TextStyle = copy(fontFeatureSettings = "tnum")
+
+@Composable
+internal fun DetailLine(label: String, value: String, mergeDescendants: Boolean = true) {
     val contentColor = LocalContentColor.current
     val labelColor = if (contentColor == MaterialTheme.colorScheme.onSurface) MaterialTheme.colorScheme.onSurfaceVariant else contentColor
-    BoxWithConstraints(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+    BoxWithConstraints(Modifier.fillMaxWidth().semantics(mergeDescendants = mergeDescendants) {}) {
         if (maxWidth < 240.dp * LocalDensity.current.fontScale) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(label, style = MaterialTheme.typography.labelMedium, color = labelColor)
-                Text(value, style = MaterialTheme.typography.bodyLarge)
+                Text(value, style = MaterialTheme.typography.bodyLarge.tabularNumbers())
             }
         } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = labelColor)
-            Text(value, Modifier.weight(1.45f), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.End)
+            Text(value, Modifier.weight(1.45f), style = MaterialTheme.typography.bodyLarge.tabularNumbers(), textAlign = TextAlign.End)
         }
     }
 }
 
 @Composable
-internal fun ConfirmDialog(title: String, message: String, confirm: String, dismiss: () -> Unit, go: () -> Unit) {
+internal fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirm: String,
+    dismiss: () -> Unit,
+    destructive: Boolean = false,
+    dismissLabel: String = "取消",
+    go: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = dismiss, title = { Text(title) }, text = { Text(message) },
-        confirmButton = { TextButton(onClick = go) { Text(confirm) } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+        confirmButton = {
+            val colors = if (destructive) ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                else ButtonDefaults.textButtonColors()
+            TextButton(onClick = go, colors = colors) { Text(confirm) }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text(dismissLabel) } },
     )
 }
 

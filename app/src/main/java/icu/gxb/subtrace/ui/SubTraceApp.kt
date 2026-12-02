@@ -1,5 +1,9 @@
 package icu.gxb.subtrace.ui
 
+import android.content.Context
+import android.view.KeyEvent
+import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
@@ -16,6 +20,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,11 +29,17 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
 import androidx.annotation.DrawableRes
@@ -40,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarDefaults
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.WideNavigationRail
 import androidx.compose.material3.WideNavigationRailDefaults
@@ -55,6 +67,7 @@ import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -65,10 +78,12 @@ import androidx.compose.material3.adaptive.navigation3.ListDetailSceneStrategy
 import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneStrategy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,15 +91,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -97,10 +116,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigationevent.NavigationEvent
 import icu.gxb.subtrace.R
+import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
@@ -109,7 +130,9 @@ import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.ExchangeUpdates
 import icu.gxb.subtrace.platform.rememberBusinessDay
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import java.io.IOException
@@ -135,6 +158,7 @@ internal class LedgerActions(
 ) {
     var busy by mutableStateOf(false)
         private set
+    private var feedback: Job? = null
 
     fun run(task: suspend () -> Unit) {
         if (busy) return
@@ -162,8 +186,38 @@ internal class LedgerActions(
 
     fun changed() = onLedgerChanged()
 
+    fun updateWithUndo(
+        description: String,
+        message: String,
+        done: () -> Unit = {},
+        transform: (LedgerState) -> LedgerState,
+    ) = run {
+        val receipt = store.updateWithReceipt(description, transform) ?: return@run
+        changed()
+        done()
+        showFeedback {
+            if (snackbar.showSnackbar(message, actionLabel = "撤销", withDismissAction = true) == SnackbarResult.ActionPerformed) {
+                scope.launch {
+                    snapshotFlow { busy }.first { !it }
+                    run {
+                        if (store.undoRevision(receipt)) {
+                            changed()
+                            tell("已撤销")
+                        } else tell("账本已有新变更，请在修改历史中恢复")
+                    }
+                }
+            }
+        }
+    }
+
     fun tell(message: String) {
-        scope.launch { snackbar.showSnackbar(message) }
+        showFeedback { snackbar.showSnackbar(message) }
+    }
+
+    private fun showFeedback(show: suspend () -> Unit) {
+        feedback?.cancel()
+        snackbar.currentSnackbarData?.dismiss()
+        feedback = scope.launch { show() }
     }
 }
 
@@ -182,6 +236,7 @@ internal fun SubTraceApp(
     ledgerState: StateFlow<LedgerState?>,
     requestedSubscription: String?,
     pages: LedgerPageCache,
+    pendingImport: PendingImport,
     requestHandled: () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
@@ -209,6 +264,9 @@ internal fun SubTraceApp(
         if (stack.last() != destination) stack.add(destination)
     }
     val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    val formBack = remember(home, screen) { FormBack() }
+    val activeForm by rememberUpdatedState(Triple(home, screen, formBack))
+    val requestBack: () -> Unit = { if (formBack.intercept?.invoke() != true) back() }
     val showHistory: (RecordKind, String) -> Unit = { kind, id ->
         navigate(Screen(Page.HISTORY, id, kind.name))
     }
@@ -225,7 +283,9 @@ internal fun SubTraceApp(
     }
     val tab = { page: Page ->
         if (page == home) {
-            while (stack.size > 1) stack.removeAt(stack.lastIndex)
+            if (formBack.intercept?.invoke() != true) {
+                while (stack.size > 1) stack.removeAt(stack.lastIndex)
+            }
         } else home = page
     }
     val size = LocalWindowInfo.current.containerSize
@@ -249,7 +309,7 @@ internal fun SubTraceApp(
     val openDetail by rememberUpdatedState(selectDetail)
     val businessDay by rememberUpdatedState(today)
     val overview = stack.size == 1 || dual
-    val canCreate = overview && home != Page.REPORTS
+    val canCreate = state != null && overview && home != Page.REPORTS
     var lastCreationTab by rememberSaveable { mutableStateOf(Page.SUBSCRIPTIONS) }
     if (canCreate) SideEffect { lastCreationTab = home }
     val creationTab = if (canCreate) home else lastCreationTab
@@ -257,6 +317,23 @@ internal fun SubTraceApp(
     val create: () -> Unit = {
         if (canCreate) navigate(Screen(if (creationTab == Page.BUNDLES) Page.EDIT_BUNDLE else Page.EDIT_SUBSCRIPTION))
     }
+    val activity = LocalActivity.current as? MainActivity
+    val shortcut: (KeyEvent) -> Boolean = { event ->
+        when {
+            event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 -> false
+            event.keyCode == KeyEvent.KEYCODE_N && event.hasModifiers(KeyEvent.META_CTRL_ON) && canCreate -> {
+                create()
+                true
+            }
+            event.keyCode == KeyEvent.KEYCODE_ESCAPE && event.hasNoModifiers() && stack.size > 1 -> {
+                requestBack()
+                true
+            }
+            else -> false
+        }
+    }
+    SideEffect { activity?.ledgerShortcut = shortcut }
+    DisposableEffect(activity) { onDispose { activity?.ledgerShortcut = null } }
     val subBarState = rememberTopAppBarState()
     val bundleBarState = rememberTopAppBarState()
     val reportBarState = rememberTopAppBarState()
@@ -289,9 +366,14 @@ internal fun SubTraceApp(
             boundsAnimationSpec = motion.defaultSpatialSpec(),
         )
     }
-    val railState = rememberWideNavigationRailState()
+    val railPreferences = remember(context) { context.getSharedPreferences("navigation-rail", Context.MODE_PRIVATE) }
+    val initialRailValue = remember(railPreferences) {
+        if (railPreferences.getBoolean("expanded", false)) WideNavigationRailValue.Expanded else WideNavigationRailValue.Collapsed
+    }
+    val railState = rememberWideNavigationRailState(initialValue = initialRailValue)
     val railExpanded = railState.currentValue == WideNavigationRailValue.Expanded
     val largeTitle = !wide && overview && window.height >= 520.dp
+    val pinnedScroll = key(home, screen) { TopAppBarDefaults.pinnedScrollBehavior() }
     val title: @Composable () -> Unit = {
         Text(if (dual) home.title else screenTitle(screen), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -300,13 +382,18 @@ internal fun SubTraceApp(
             IconButton(onClick = { navigate(Screen(Page.SETTINGS)) }) { Icon(Icons.Rounded.Settings, "设置") }
         }
     }
-    Row(Modifier.fillMaxSize()) {
+    Row(Modifier.fillMaxSize().onPreInterceptKeyBeforeSoftKeyboard {
+        it.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ESCAPE && shortcut(it.nativeKeyEvent)
+    }.onPreviewKeyEvent { shortcut(it.nativeKeyEvent) }) {
         if (wide) {
             WideNavigationRail(state = railState, colors = WideNavigationRailDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow), header = {
                 Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val toggleLabel = if (railExpanded) "收起导航栏" else "展开导航栏"
                     ActionHint(toggleLabel) {
-                        IconButton(onClick = { scope.launch { railState.toggle() } }) { Icon(Icons.Rounded.Menu, toggleLabel) }
+                        IconButton(onClick = {
+                            railPreferences.edit().putBoolean("expanded", !railExpanded).apply()
+                            scope.launch { railState.toggle() }
+                        }) { Icon(Icons.Rounded.Menu, toggleLabel) }
                     }
                     CreationFab(canCreate, railExpanded, createLabel, create)
                 }
@@ -323,7 +410,7 @@ internal fun SubTraceApp(
             }
         }
         Scaffold(
-            modifier = Modifier.weight(1f).then(if (largeTitle) Modifier.nestedScroll(scroll.nestedScrollConnection) else Modifier),
+            modifier = Modifier.weight(1f).nestedScroll((if (largeTitle) scroll else pinnedScroll).nestedScrollConnection),
             topBar = {
                 AnimatedContent(largeTitle, transitionSpec = {
                     (fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec()))
@@ -336,31 +423,16 @@ internal fun SubTraceApp(
                         title = title,
                         navigationIcon = {
                             if (stack.size > 1 && !dual) ActionHint("返回") {
-                                IconButton(onClick = back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
+                                IconButton(onClick = requestBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
                             }
                         },
                         actions = { settings() },
+                        scrollBehavior = pinnedScroll,
                     )
                 }
             },
             bottomBar = {
-                AnimatedVisibility(!wide && stack.size == 1,
-                    enter = expandVertically(motion.fastSpatialSpec(), expandFrom = Alignment.Bottom) +
-                        slideInVertically(motion.fastSpatialSpec()) { it } + fadeIn(motion.fastEffectsSpec()),
-                    exit = shrinkVertically(motion.fastSpatialSpec(), shrinkTowards = Alignment.Bottom) +
-                        slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
-                ) {
-                    ShortNavigationBar {
-                        destinations.forEach { destination ->
-                            ShortNavigationBarItem(
-                                selected = home == destination.page,
-                                onClick = { tab(destination.page) },
-                                icon = { DestinationIcon(destination, home) },
-                                label = { Text(destination.page.title) },
-                            )
-                        }
-                    }
-                }
+                if (!wide) CompactBottomBar(stack.size == 1, home, tab)
             },
             floatingActionButton = {
                 CreationFab(!wide && canCreate, LocalDensity.current.fontScale < 1.4f && fabExpanded.value, createLabel, create)
@@ -388,7 +460,8 @@ internal fun SubTraceApp(
                     NavDisplay(
                         modifier = Modifier.fillMaxSize(),
                         backStack = tabStack,
-                        onBack = { if (tabStack.size > 1) tabStack.removeAt(tabStack.lastIndex) },
+                        onBack = { if (tabHome == home) requestBack() },
+                        entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
                         sceneStrategies = listOf(scene),
                         transitionSpec = { axisTransition(motion, forward) },
                         popTransitionSpec = { axisTransition(motion, -forward) },
@@ -418,27 +491,40 @@ internal fun SubTraceApp(
                                 val listInset = if (rootPage && !bottomNavigation) bottom else 0.dp
                                 val routePadding = PaddingValues(bottom = bottom - listInset)
                                 val observeScroll = if (rootPage && tabHome != Page.REPORTS) Modifier.nestedScroll(listScroll) else Modifier
+                                val (activeTab, activeRoute, activeGuard) = activeForm
+                                val isActiveRoute = tabHome == activeTab && route == activeRoute
+                                val closeDetail = back.takeIf { primaryDetail && multiPane && isActiveRoute }
                                 Box(Modifier.fillMaxSize().padding(routePadding)
                                     .consumeWindowInsets(PaddingValues(bottom = bottom)).imePadding().then(observeScroll)) {
-                                    CompositionLocalProvider(LocalLedger provides ledger, LocalLedgerBottomInset provides listInset) {
+                                    CompositionLocalProvider(
+                                        LocalLedger provides ledger,
+                                        LocalLedgerBottomInset provides listInset,
+                                        LocalFormBack provides activeGuard.takeIf { isActiveRoute },
+                                    ) {
                                         when (route.page) {
-                                            Page.SUBSCRIPTIONS -> SubscriptionList(ledger, businessDay, selectedId, pages = pages) {
+                                            Page.SUBSCRIPTIONS -> SubscriptionList(ledger, businessDay, selectedId, pages = pages, create = create) {
                                                 openDetail(Page.SUBSCRIPTION, it)
                                             }
                                             Page.SUBSCRIPTION -> LedgerDetailContent(route.id, primaryDetail && multiPane) { id ->
-                                                SubscriptionDetail(ledger, id, businessDay, actions, navigate, back, showHistory)
+                                                SubscriptionDetail(ledger, id, businessDay, actions, navigate, back, showHistory, closeDetail)
                                             }
                                             Page.EDIT_SUBSCRIPTION -> SubscriptionForm(ledger, route.id, actions, back)
                                             Page.PAYMENT -> PaymentDetail(ledger, route.id, actions, navigate, back, showHistory)
                                             Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back)
-                                            Page.BUNDLES -> BundleList(ledger, selectedId) { openDetail(Page.BUNDLE, it) }
+                                            Page.BUNDLES -> BundleList(ledger, selectedId, create) { openDetail(Page.BUNDLE, it) }
                                             Page.BUNDLE -> LedgerDetailContent(route.id, primaryDetail && multiPane) { id ->
-                                                BundleDetail(ledger, id, actions, navigate, back, showHistory)
+                                                BundleDetail(ledger, id, actions, navigate, back, showHistory, closeDetail)
                                             }
                                             Page.EDIT_BUNDLE -> BundleForm(ledger, route.id, actions, back)
                                             Page.REPORTS -> ReportScreen(ledger, actions, businessDay, pages = pages,
-                                                onPeriodLabel = { reportPeriod = it }) { navigate(Screen(Page.SUBSCRIPTION, it)) }
-                                            Page.SETTINGS -> SettingsScreen(ledger, actions,
+                                                onPeriodLabel = { reportPeriod = it },
+                                                openPayment = { if (it in ledger.payments) navigate(Screen(Page.PAYMENT, it)) },
+                                                openBundle = {
+                                                    if (it in ledger.bundles) navigate(Screen(Page.BUNDLE, it))
+                                                    else showHistory(RecordKind.BUNDLE, it)
+                                                },
+                                            ) { navigate(Screen(Page.SUBSCRIPTION, it)) }
+                                            Page.SETTINGS -> SettingsScreen(ledger, actions, pendingImport,
                                                 showHistory = { navigate(Screen(Page.HISTORY)) },
                                                 showCategories = { navigate(Screen(Page.CATEGORIES)) })
                                             Page.CATEGORIES -> SubscriptionCategoriesScreen(ledger, actions)
@@ -450,6 +536,36 @@ internal fun SubTraceApp(
                                 }
                             }
                         },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactBottomBar(visible: Boolean, home: Page, tab: (Page) -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    val background by animateColorAsState(
+        if (visible) ShortNavigationBarDefaults.containerColor else Color.Transparent,
+        motion.fastEffectsSpec(),
+        label = "底栏背景",
+    )
+    Box(Modifier.background(background).windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = expandVertically(motion.fastSpatialSpec(), expandFrom = Alignment.Bottom) +
+                slideInVertically(motion.fastSpatialSpec()) { it } + fadeIn(motion.fastEffectsSpec()),
+            exit = shrinkVertically(motion.fastSpatialSpec(), shrinkTowards = Alignment.Bottom) +
+                slideOutVertically(motion.fastSpatialSpec()) { it } + fadeOut(motion.fastEffectsSpec()),
+        ) {
+            ShortNavigationBar {
+                destinations.forEach { destination ->
+                    ShortNavigationBarItem(
+                        selected = home == destination.page,
+                        onClick = { tab(destination.page) },
+                        icon = { DestinationIcon(destination, home) },
+                        label = { Text(destination.page.title) },
                     )
                 }
             }
@@ -505,6 +621,13 @@ private fun screenTitle(screen: Screen): String = when (screen.page) {
 @Composable
 private fun DestinationIcon(destination: Destination, home: Page) {
     Icon(painterResource(if (home == destination.page) destination.filled else destination.outline), null)
+}
+
+@Composable
+internal fun CloseDetailButton(close: () -> Unit) {
+    ActionHint("关闭详情") {
+        IconButton(onClick = close) { Icon(Icons.Rounded.Close, "关闭详情") }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

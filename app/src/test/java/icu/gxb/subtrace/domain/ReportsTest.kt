@@ -141,6 +141,7 @@ class ReportsTest {
         assertAmount("49", purchase.unallocated)
         assertEquals(bundle.name, purchase.payments.single().name)
         assertAmount("10", requireNotNull(purchase.payments.single().amount))
+        assertEquals(bundle.id, purchase.payments.single().bundleId)
         assertEquals(2, CSVFormat.RFC4180.parse(StringReader(Reports.paymentsCsv(purchase).drop(1))).use { it.records.size })
         val detached = Billing.removeBundle(state, bundle.id)
         Billing.validate(detached)

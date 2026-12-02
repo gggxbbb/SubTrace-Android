@@ -1,5 +1,6 @@
 package icu.gxb.subtrace.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -18,6 +19,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.BundlePart
+import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Reports
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
@@ -31,6 +35,63 @@ import java.util.UUID
 
 class BundleFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun searchesArchivedBundleByMemberAndClearsFilters() {
+        val suffix = UUID.randomUUID().toString().take(8)
+        val today = BeijingCalendar.today()
+        val member = Subscription("member-$suffix", "影音子订阅 $suffix", startDay = today)
+        val bundle = Bundle("bundle-$suffix", "联合会员 $suffix", Money("18.00", "CNY"), today, today, today + 14, archived = true)
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(target).use { store ->
+            runBlocking {
+                store.update("登记已归档联合会员") {
+                    Billing.saveBundle(it, bundle, listOf(BundlePart(member, today, today + 14)))
+                }
+            }
+            try {
+                click("联合会员")
+                enter("搜索联合会员或子订阅", member.name)
+                find(hasText(bundle.name) and hasClickAction()).assertIsDisplayed()
+                click("包含已归档")
+                find(hasText("没有符合条件的联合会员")).assertIsDisplayed()
+                compose.onNode(hasText(bundle.name) and hasClickAction()).assertDoesNotExist()
+                click("清除筛选")
+                find(hasText("搜索联合会员或子订阅") and hasSetTextAction()).assertIsDisplayed()
+            } finally {
+                runBlocking {
+                    store.update("移除已归档联合会员验收记录") {
+                        it.copy(bundles = it.bundles - bundle.id, subscriptions = it.subscriptions - member.id,
+                            payments = it.payments.filterValues { payment -> payment.bundleId != bundle.id })
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun emptyBundleSubmissionShowsInlineErrorsAndKeepsJournalUnchanged() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(target).use { store ->
+            val before = runBlocking { store.history.first() }.firstOrNull()?.id
+            click("联合会员")
+            find(hasContentDescription("新建联合会员")).performClick()
+            click("保存")
+            find(hasText("请输入联合会员名称")).assertIsDisplayed()
+            find(hasText("请输入实付总额")).assertIsDisplayed()
+            enter("联合会员名称", "未通过校验的联合会员")
+            enter("实付总额", "25")
+            click("新建子订阅")
+            val expandedMember = hasText("新建子订阅") and
+                SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已展开")
+            find(expandedMember).performClick()
+            click("保存")
+            compose.onNode(hasText("请输入子订阅名称")).assertIsDisplayed()
+            assertEquals(before, runBlocking { store.history.first() }.firstOrNull()?.id)
+            compose.onNode(hasContentDescription("返回")).performClick()
+            click("放弃")
+        }
+    }
 
     @Test
     fun searchesExistingMembersByCategoryAndRetainsSelectionOnRecreation() {

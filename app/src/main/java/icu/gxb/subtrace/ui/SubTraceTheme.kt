@@ -17,10 +17,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
-// Material Color Utilities Vibrant，种子色 #006B60，标准对比度。
+// Material Color Utilities Vibrant，种子色 #006B60，浅色主容器使用柔和青绿。
 private val light = lightColorScheme(
     primary = Color(0xFF006B60), onPrimary = Color.White,
-    primaryContainer = Color(0xFF00FEE5), onPrimaryContainer = Color(0xFF005048),
+    primaryContainer = Color(0xFF9EF2E5), onPrimaryContainer = Color(0xFF005048),
     inversePrimary = Color(0xFF00DEC9),
     secondary = Color(0xFF386569), onSecondary = Color.White,
     secondaryContainer = Color(0xFFBCEBEF), onSecondaryContainer = Color(0xFF1E4D51),
@@ -37,7 +37,7 @@ private val light = lightColorScheme(
     surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFE8F7F2),
     surfaceContainer = Color(0xFFE2F1ED), surfaceContainerHigh = Color(0xFFDDEBE7),
     surfaceContainerHighest = Color(0xFFD7E6E1),
-    primaryFixed = Color(0xFF00FEE5), primaryFixedDim = Color(0xFF00DEC9),
+    primaryFixed = Color(0xFF9EF2E5), primaryFixedDim = Color(0xFF82D5C8),
     onPrimaryFixed = Color(0xFF00201C), onPrimaryFixedVariant = Color(0xFF005048),
     secondaryFixed = Color(0xFFBCEBEF), secondaryFixedDim = Color(0xFFA0CFD2),
     onSecondaryFixed = Color(0xFF002022), onSecondaryFixedVariant = Color(0xFF1E4D51),

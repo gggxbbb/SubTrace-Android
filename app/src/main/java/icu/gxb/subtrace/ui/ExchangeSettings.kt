@@ -85,7 +85,7 @@ internal fun ExchangeSettings(state: LedgerState, actions: LedgerActions) {
         "base" -> BaseCurrencyDialog(state, actions) { page = "" }
         "source" -> SourceDialog(state, actions) { page = "" }
         "rate" -> QuoteDialog(state, state.rates[code], actions, dismiss = { page = "" }, delete = { page = "delete" })
-        "delete" -> ConfirmDialog("删除汇率", "删除 $code 的录入汇率。已登记的金额会保留。", "删除", { page = "" }) {
+        "delete" -> ConfirmDialog("删除汇率", "删除 $code 的录入汇率。已登记的金额会保留。", "删除", { page = "" }, destructive = true) {
             actions.update("删除 $code 汇率", done = { page = "" }) { it.copy(rates = it.rates - code) }
         }
     }

@@ -7,7 +7,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
@@ -118,7 +123,9 @@ private fun CategoryDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = enabled && !busy, onClick = {
+            val colors = if (edit == CategoryEdit.REMOVE) ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                else ButtonDefaults.textButtonColors()
+            TextButton(enabled = enabled && !busy, colors = colors, onClick = {
                 save(when (edit) {
                     CategoryEdit.RENAME -> renamed
                     CategoryEdit.MERGE -> mergeTarget
@@ -162,8 +169,10 @@ internal fun SubscriptionCategoryField(value: String, categories: List<String>, 
             },
         )
         ExposedDropdownMenu(expanded = menuVisible, onDismissRequest = { expanded = false }) {
-            for (category in choices) {
-                DropdownMenuItem(text = { Text(category) }, onClick = {
+            choices.forEachIndexed { index, category ->
+                SelectableDropdownMenuItem(selected = category == value, text = { Text(category) },
+                    shapes = MenuDefaults.itemShape(index, choices.size),
+                    selectedLeadingIcon = { Icon(Icons.Rounded.Check, null) }, onClick = {
                     change(category)
                     expanded = false
                 })

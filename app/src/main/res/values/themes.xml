@@ -1,6 +1,6 @@
 <resources>
     <color name="subtrace_brand">#006B60</color>
-    <color name="subtrace_launch_surface">#F4FBF8</color>
+    <color name="subtrace_launch_surface">#EEFDF8</color>
     <color name="subtrace_accent">@color/subtrace_brand</color>
     <bool name="subtrace_light_system_bars">true</bool>
 

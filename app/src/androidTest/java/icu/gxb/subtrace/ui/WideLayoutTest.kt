@@ -1,10 +1,14 @@
 package icu.gxb.subtrace.ui
 
+import android.view.KeyEvent
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -15,8 +19,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.printToString
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
@@ -109,6 +119,7 @@ class WideLayoutTest {
     }
 
     @Test
+    @OptIn(ExperimentalTestApi::class)
     fun listAndDetailsRemainUsableSideBySide() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assumeTrue(context.resources.configuration.screenWidthDp >= 840)
@@ -120,14 +131,19 @@ class WideLayoutTest {
                 store.update("登记双栏验收订阅") { it.copy(subscriptions = it.subscriptions + samples) }
             }
             try {
-                ActivityScenario.launch(MainActivity::class.java).use {
-                    compose.waitUntil(10_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    compose.waitUntil(10_000) {
+                        compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() &&
+                            compose.onAllNodesWithText("选择订阅以查看详情").fetchSemanticsNodes().isNotEmpty()
+                    }
                     compose.onNodeWithText("选择订阅以查看详情").assertIsDisplayed()
                     val list = compose.onNodeWithTag("subscription-directory")
                     val collapsedLeft = list.fetchSemanticsNode().boundsInRoot.left
                     compose.onNodeWithContentDescription("展开导航栏").performClick()
                     compose.onNodeWithContentDescription("收起导航栏").assertIsDisplayed()
                     assertTrue(list.fetchSemanticsNode().boundsInRoot.left > collapsedLeft)
+                    scenario.recreate()
+                    compose.onNodeWithContentDescription("收起导航栏").assertIsDisplayed()
                     compose.onNodeWithContentDescription("收起导航栏").performClick()
                     compose.onNodeWithContentDescription("展开导航栏").assertIsDisplayed()
                     assertEquals(collapsedLeft, list.fetchSemanticsNode().boundsInRoot.left, 1f)
@@ -146,6 +162,33 @@ class WideLayoutTest {
                         compose.onNode(row).performClick().assertIsSelected()
                         compose.onNode(hasText(selected.name) and !inList).assertIsDisplayed()
                     }
+                    compose.onNodeWithContentDescription("关闭详情").performClick()
+                    compose.onNodeWithText("选择订阅以查看详情").assertIsDisplayed()
+                    val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+                    check(device.pressKeyCode(KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON))
+                    val editor = compose.onNode(hasText("订阅名称") and hasSetTextAction())
+                    editor.performTextReplacement("未保存的修改")
+                    fun hideSoftwareKeyboard() {
+                        scenario.onActivity {
+                            WindowCompat.getInsetsController(it.window, it.window.decorView).hide(WindowInsetsCompat.Type.ime())
+                        }
+                        compose.waitUntil(10_000) {
+                            var hidden = false
+                            scenario.onActivity {
+                                hidden = ViewCompat.getRootWindowInsets(it.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == false
+                            }
+                            hidden
+                        }
+                    }
+                    hideSoftwareKeyboard()
+                    editor.performKeyInput { pressKey(Key.Escape) }
+                    compose.waitUntil(10_000) { compose.onAllNodesWithText("继续编辑").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("继续编辑").assertIsDisplayed().performClick()
+                    hideSoftwareKeyboard()
+                    editor.performKeyInput { pressKey(Key.Escape) }
+                    compose.waitUntil(10_000) { compose.onAllNodesWithText("放弃").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("放弃").performClick()
+                    compose.onNodeWithText("选择订阅以查看详情").assertIsDisplayed()
                 }
             } finally {
                 runBlocking { store.update("移除双栏验收订阅") { it.copy(subscriptions = it.subscriptions - samples.keys) } }

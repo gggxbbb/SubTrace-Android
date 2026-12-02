@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -32,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.domain.Billing
@@ -62,6 +64,7 @@ internal fun SubscriptionDetail(
     navigate: (Screen) -> Unit,
     back: () -> Unit,
     history: (RecordKind, String) -> Unit,
+    closeDetail: (() -> Unit)? = null,
 ) {
     val subscription = state.subscriptions[id] ?: return EmptyPage("找不到这笔订阅")
     val payments = remember(state.payments, id) { state.payments.values.filter { it.subscriptionId == id }.sortedByDescending(Payment::paidDay) }
@@ -81,6 +84,7 @@ internal fun SubscriptionDetail(
                     Text("待登记到期日")
                 }
             }
+            if (closeDetail != null) CloseDetailButton(closeDetail)
         }
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
@@ -133,8 +137,9 @@ internal fun SubscriptionDetail(
     if (confirmingDelete) ConfirmDialog(
         "删除订阅", "从账本移除「${subscription.name}」及其付费记录。可以从修改历史恢复。", "删除",
         { confirmingDelete = false },
+        destructive = true,
     ) {
-        actions.update("删除订阅 ${subscription.name}", done = back) { current ->
+        actions.updateWithUndo("删除订阅 ${subscription.name}", "已删除订阅", done = back) { current ->
             require(current.payments.values.none { it.subscriptionId == id && it.bundleId != null }) {
                 "请先从关联的联合会员中移除此订阅"
             }
@@ -160,7 +165,12 @@ private fun updateStatus(actions: LedgerActions, id: String, status: Subscriptio
         SubscriptionStatus.CANCELLED -> "取消订阅"
         SubscriptionStatus.ARCHIVED -> "归档订阅"
     }
-    actions.update(description) { state ->
+    val message = when (status) {
+        SubscriptionStatus.ACTIVE -> "已恢复订阅"
+        SubscriptionStatus.CANCELLED -> "已取消订阅"
+        SubscriptionStatus.ARCHIVED -> "已归档订阅"
+    }
+    actions.updateWithUndo(description, message) { state ->
         val row = requireNotNull(state.subscriptions[id]) { "找不到订阅" }
         state.copy(subscriptions = state.subscriptions + (id to row.copy(status = status)))
     }
@@ -235,10 +245,15 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         else -> null
     }
     val reminderError = inputError { parseReminders(reminderDays) }
+    GuardFormBack(id, actions.busy, back, name, category, linkedPackage, chosenIcon, mode, expiryDay, start, cycle,
+        count, amount, currency, base, reminderDays, recordFirst, firstPaidDay, firstStartOverride, firstSource,
+        amountChoice, firstAmount, firstCurrency, firstBase, end)
+    val errors = rememberFormErrors(id)
+    errors.ScrollToError()
 
     ScrollPage {
         FormGroup("基本信息") {
-            TextField("订阅名称", name, { name = it }, error = nameError.takeIf { submitted })
+            TextField("订阅名称", name, { name = it }, error = nameError.takeIf { submitted }, modifier = errors.field("name"))
             LinkedAppField(linkedPackage, { linkedPackage = it }, onLabelSelected = { if (name.isBlank()) name = it })
             SubscriptionIconField(name, linkedPackage, chosenIcon) { chosenIcon = it }
             SubscriptionCategoryField(category, categories) { category = it }
@@ -246,17 +261,16 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         FormGroup("计费设置") {
             SelectField("跟踪方式", mode, TrackingMode.entries, ::trackingModeText) { mode = it }
             RevealSection(dateOnly) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    DateField("到期日", expiryDay) { expiryDay = it }
-                    if (submitted && periodError != null) SubscriptionFieldError(periodError)
-                }
+                DateField("到期日", expiryDay, periodError.takeIf { submitted && dateOnly }, errors.field("expiry")) { expiryDay = it }
             }
             RevealSection(!dateOnly) { DateField("服务开始日期", start) { start = it } }
             RevealSection(cyclic) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SelectField("周期单位", cycle, CycleUnit.entries, ::cycleText) { cycle = it }
-                    TextField("周期长度", count, { count = it }, KeyboardType.Number, error = countError.takeIf { submitted })
-                    MoneyFields("标准价（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" }, base, { base = it }, error = standardError.takeIf { submitted })
+                    TextField("周期长度", count, { count = it }, KeyboardType.Number,
+                        error = countError.takeIf { submitted }, modifier = errors.field("cycle"))
+                    MoneyFields("标准价（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" },
+                        base, { base = it }, error = standardError.takeIf { submitted }, modifier = errors.field("standard"))
                     if (newEntry) ToggleLine("同时登记首笔付费", recordFirst) { recordFirst = it }
                 }
             }
@@ -264,26 +278,50 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         RevealSection(showFirst) {
             FormGroup("首笔付费") {
                 DateField("首笔服务开始日期", firstStart) { firstStartOverride = it }
-                DateField("到期日", firstEnd) { end = it }
-                if (submitted && periodError != null) SubscriptionFieldError(periodError)
+                DateField("到期日", firstEnd, periodError.takeIf { submitted && showFirst }, errors.field("firstEnd")) { end = it }
                 DateField("付款日期", firstPaidDay) { firstPaidDay = it }
                 SelectField("付款来源", firstSource, listOf(PaymentSource.MANUAL, PaymentSource.PROMO), ::paymentSourceText) { firstSource = it }
                 SelectField("首笔金额", firstMode, choices, FirstAmount::label) { amountChoice = it }
                 RevealSection(firstMode == FirstAmount.ENTER) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         MoneyFields("首笔实付金额", firstAmount, { firstAmount = it; firstBase = "" }, firstCurrency, { firstCurrency = it; firstBase = "" },
-                            firstBase, { firstBase = it }, error = firstMoneyError.takeIf { submitted })
+                            firstBase, { firstBase = it }, error = firstMoneyError.takeIf { submitted }, modifier = errors.field("firstMoney"))
                     }
                 }
             }
         }
         FormGroup("到期提醒") {
-            TextField("提前提醒天数", reminderDays, { reminderDays = it }, error = reminderError.takeIf { submitted })
-            Text("用逗号分隔，0 表示到期当天。", style = MaterialTheme.typography.bodySmall)
+            val tokens = reminderTokens(reminderDays)
+            val selectedDays = tokens.mapNotNull(String::toIntOrNull).toSet()
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (day in listOf(0, 1, 3, 7, 14, 30)) {
+                    FilterChip(day in selectedDays, onClick = {
+                        val chosen = if (day in selectedDays) selectedDays - day else selectedDays + day
+                        val invalid = tokens.filter { it.toIntOrNull()?.let { value -> value >= 0 } != true }
+                        reminderDays = (chosen.filter { it >= 0 }.sortedDescending().map(Int::toString) + invalid).joinToString(",")
+                    }, label = { Text(if (day == 0) "当天" else "提前 $day 天") })
+                }
+            }
+            TextField("自定义提醒天数", reminderDays, { reminderDays = it }, error = reminderError.takeIf { submitted },
+                modifier = errors.field("reminders"), imeAction = ImeAction.Done)
+            Text("用逗号分隔，0 表示当天。", style = MaterialTheme.typography.bodySmall)
         }
         SaveButton(actions.busy) {
             submitted = true
-            if (listOfNotNull(nameError, countError, standardError, firstMoneyError, periodError, reminderError).isNotEmpty()) return@SaveButton
+            val firstError = when {
+                nameError != null -> "name"
+                dateOnly && periodError != null -> "expiry"
+                countError != null -> "cycle"
+                standardError != null -> "standard"
+                periodError != null -> "firstEnd"
+                firstMoneyError != null -> "firstMoney"
+                reminderError != null -> "reminders"
+                else -> null
+            }
+            if (firstError != null) {
+                errors.reveal(firstError)
+                return@SaveButton
+            }
             val subscription = Subscription(
                 id = existing?.id ?: newId(), name = name.trim(), category = if (category in categories) category else category.trim(),
                 startDay = if (dateOnly) existing?.startDay ?: requireNotNull(expiryDay) else start,
@@ -318,9 +356,12 @@ private fun ToggleLine(label: String, checked: Boolean, onChange: (Boolean) -> U
     }
 }
 
-private fun parseReminders(text: String): List<Int> = if (text.isBlank()) emptyList() else
-    text.replace('，', ',').split(',').map {
-        requireNotNull(it.trim().toIntOrNull()?.takeIf { value -> value >= 0 }) { "提醒天数须为大于或等于 0 的整数" }
+private fun reminderTokens(text: String): List<String> =
+    if (text.isBlank()) emptyList() else text.split(',', '，').map(String::trim)
+
+private fun parseReminders(text: String): List<Int> =
+    reminderTokens(text).map {
+        requireNotNull(it.toIntOrNull()?.takeIf { value -> value >= 0 }) { "提醒天数须为大于或等于 0 的整数" }
     }.distinct().sortedDescending()
 
 private fun statusText(status: SubscriptionStatus): String = when (status) {

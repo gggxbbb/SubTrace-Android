@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
@@ -27,6 +28,7 @@ import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.isBundleAllocation
+import kotlinx.serialization.json.Json
 
 internal inline fun inputError(validate: () -> Unit): String? = try {
     validate()
@@ -62,6 +64,11 @@ internal fun matchingPayments(
         (fromDay == null || it.paidDay >= fromDay) && (untilDay == null || it.paidDay <= untilDay)
 }
 
+private val repairOrder = compareBy(Payment::startDay, Payment::endDay, Payment::id)
+
+private fun repairBaseline(state: LedgerState, sorted: List<Payment>): String =
+    fingerprint(Json.encodeToString(sorted.map { it to state.isBundleAllocation(it) }))
+
 @Composable
 internal fun SubscriptionPayments(
     state: LedgerState, subscription: Subscription, payments: List<Payment>, actions: LedgerActions,
@@ -76,24 +83,33 @@ internal fun SubscriptionPayments(
     val matches = remember(payments, note, source, fromDay, untilDay) { matchingPayments(payments, note, source, fromDay, untilDay) }
     val breaks = remember(payments) { serviceBreaks(payments) }
     var showBreaks by rememberSaveable(subscription.id) { mutableStateOf(false) }
-    var repairPreview by remember { mutableStateOf<LedgerState?>(null) }
+    var repairPreview by rememberSaveable(subscription.id) { mutableStateOf<String?>(null) }
     if (breaks.isNotEmpty()) {
         FilterChip(showBreaks, { showBreaks = !showBreaks }, label = { Text("核对服务区间（${breaks.size}）") },
             trailingIcon = { DisclosureArrow(showBreaks) })
         RevealSection(showBreaks) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 breaks.forEach { DetailLine(if (it.overlap) "服务重叠" else "服务空档", "${dateText(it.start)} 至 ${dateText(it.end)}（${it.end - it.start} 天）") }
-                TextButton(onClick = { repairPreview = state }) { Text("调整后续服务区间") }
+                TextButton(onClick = { repairPreview = repairBaseline(state, payments.sortedWith(repairOrder)) }) {
+                    Text("调整后续服务区间")
+                }
             }
         }
     }
-    repairPreview?.let { preview ->
-        val sorted = preview.payments.values.filter { it.subscriptionId == subscription.id }.sortedWith(compareBy(Payment::startDay, Payment::endDay, Payment::id))
-        val repaired = Billing.rechain(preview, subscription.id, sorted.first().id)
+    repairPreview?.let { baseline ->
+        val sorted = remember(payments) { payments.sortedWith(repairOrder) }
+        val matchesBaseline = remember(state, sorted, baseline) { repairBaseline(state, sorted) == baseline }
+        if (!matchesBaseline || sorted.isEmpty()) {
+            AlertDialog(onDismissRequest = { repairPreview = null }, title = { Text("付费记录已更新") },
+                text = { Text("请重新核对服务区间。") },
+                confirmButton = { TextButton(onClick = { repairPreview = null }) { Text("关闭") } })
+            return@let
+        }
+        val repaired = remember(state, sorted) { Billing.rechain(state, subscription.id, sorted.first().id) }
         val changed = sorted.filter { it != repaired.payments[it.id] }
-        val locked = changed.any { preview.isBundleAllocation(it) }
+        val locked = changed.any(state::isBundleAllocation)
         if (locked) {
-            androidx.compose.material3.AlertDialog(onDismissRequest = { repairPreview = null }, title = { Text("联合会员分摊") },
+            AlertDialog(onDismissRequest = { repairPreview = null }, title = { Text("联合会员分摊") },
                 text = { Text("调整涉及联合会员的服务区间。请在联合会员中核对分摊记录。") },
                 confirmButton = { TextButton(onClick = { repairPreview = null }) { Text("关闭") } })
         } else {
@@ -103,7 +119,8 @@ internal fun SubscriptionPayments(
             }
             ConfirmDialog("调整 ${changed.size} 笔服务区间", text, "调整", { repairPreview = null }) {
                 actions.update("调整后续服务区间 · ${subscription.name}") { current ->
-                    require(current.payments.values.filter { it.subscriptionId == subscription.id }.toSet() == sorted.toSet()) {
+                    val currentPayments = current.payments.values.filter { it.subscriptionId == subscription.id }.sortedWith(repairOrder)
+                    require(repairBaseline(current, currentPayments) == baseline) {
                         "付费记录已更新，请重新核对"
                     }
                     require(changed.none(current::isBundleAllocation)) { "联合会员分摊已更新，请重新核对" }

@@ -79,6 +79,11 @@ class FormAccessibilityTest {
         date.performClick()
         compose.onNodeWithText("确定").performClick()
         compose.runOnIdle { assertEquals(day, chosen) }
+        currency.performTextReplacement("JP")
+        compose.onNodeWithText("JPY").assertIsDisplayed().performClick()
+        compose.onNode(hasText("JPY") and hasSetTextAction()).assertIsDisplayed()
+        currency.performTextReplacement("XTS")
+        compose.onNode(hasText("XTS") and hasSetTextAction()).assertIsDisplayed()
         currency.performTextReplacement("CNY")
         converted.assertDoesNotExist()
     }

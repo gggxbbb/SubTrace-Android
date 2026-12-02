@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -29,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -69,14 +71,20 @@ internal fun LedgerSearchField(
 ) {
     val surface = MaterialTheme.colorScheme.surfaceContainerHigh
     val keyboard = LocalSoftwareKeyboardController.current
+    val motion = MaterialTheme.motionScheme
     TextField(value = value, onValueChange = onValueChange, modifier = modifier, singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = {
-            if (value.isEmpty()) Icon(Icons.Rounded.Search, null)
-            else IconButton(onClick = { onValueChange("") }) { Icon(Icons.Rounded.Close, "清除搜索") }
-        }, trailingIcon = trailing, shape = CircleShape,
+        leadingIcon = { Icon(Icons.Rounded.Search, null) },
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AnimatedVisibility(value.isNotEmpty(), enter = fadeIn(motion.fastEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
+                    IconButton(onClick = { onValueChange("") }) { Icon(Icons.Rounded.Close, "清除搜索") }
+                }
+                trailing?.invoke()
+            }
+        }, shape = CircleShape,
         colors = TextFieldDefaults.colors(focusedContainerColor = surface, unfocusedContainerColor = surface,
             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
 }

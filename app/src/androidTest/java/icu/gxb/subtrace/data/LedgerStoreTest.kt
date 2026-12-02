@@ -30,6 +30,35 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LedgerStoreTest {
     @Test
+    fun undoAppendsRestoreAndRejectsReceiptsAfterAnotherWrite() = runBlocking {
+        store().use { store ->
+            val seeded = Subscription("music", "音乐", startDay = START)
+            val first = requireNotNull(store.updateWithReceipt("新建订阅") {
+                it.copy(subscriptions = mapOf(seeded.id to seeded))
+            })
+            assertFalse(store.undoRevision(first))
+            val before = store.snapshot.first()
+            val removed = requireNotNull(store.updateWithReceipt("删除订阅") {
+                it.copy(subscriptions = it.subscriptions - seeded.id)
+            })
+            assertTrue(store.undoRevision(removed))
+            val restored = store.snapshot.first()
+            assertEquals(before.state, restored.state)
+            assertEquals(RevisionAction.RESTORE, restored.newestRevision?.action)
+            assertEquals(first.appliedHead, restored.newestRevision?.restoredFrom)
+            assertEquals(listOf(removed.appliedHead, first.appliedHead), restored.history.drop(1).map(Revision::id))
+
+            val stale = requireNotNull(store.updateWithReceipt("删除订阅") {
+                it.copy(subscriptions = it.subscriptions - seeded.id)
+            })
+            store.addSubscription("video", "视频")
+            val afterAnotherWrite = store.snapshot.first()
+            assertFalse(store.undoRevision(stale))
+            assertEquals(afterAnotherWrite, store.snapshot.first())
+        }
+    }
+
+    @Test
     fun concurrentWritesAndValidationUseOneJournal() = runBlocking {
         store().use { store ->
             coroutineScope {

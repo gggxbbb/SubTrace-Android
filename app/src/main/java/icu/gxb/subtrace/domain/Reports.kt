@@ -57,6 +57,8 @@ data class ReportPayment(
     val amount: BigDecimal?,
     val currency: String,
     val amountBase: BigDecimal,
+    val paymentId: String? = null,
+    val bundleId: String? = null,
 )
 
 object Reports {
@@ -80,12 +82,13 @@ object Reports {
                     amount = payment.amount?.amount?.toBigDecimal(),
                     currency = payment.amount?.currency.orEmpty(),
                     amountBase = state.fx.display(net),
+                    paymentId = payment.id,
                 ))
             }
             fun addPurchase(bundle: Bundle, refund: BigDecimal, pending: BigDecimal) {
                 unallocated += pending
                 add(ReportPayment(bundle.paidDay, bundle.name, bundle.total.amount.toBigDecimal(),
-                    bundle.total.currency, state.fx.display(bundle.total.base.toBigDecimal() - refund)))
+                    bundle.total.currency, state.fx.display(bundle.total.base.toBigDecimal() - refund), bundleId = bundle.id))
             }
             for (bundle in state.bundles.values) {
                 if (bundle.paidDay !in startDay until endExclusive) continue

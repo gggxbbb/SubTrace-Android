@@ -2,6 +2,8 @@ package icu.gxb.subtrace.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -32,9 +34,14 @@ import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.Money
+import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
+import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.platform.BeijingCalendar
+import icu.gxb.subtrace.platform.newId
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -45,6 +52,87 @@ import java.util.UUID
 
 class SubscriptionFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun reminderPresetsAndCustomDaysStayInSync() {
+        waitForDirectory()
+        compose.onNodeWithContentDescription("新建订阅").assertIsDisplayed().performClick()
+        val seven = hasText("提前 7 天") and hasClickAction()
+        val three = hasText("提前 3 天") and hasClickAction()
+        val sameDay = hasText("当天") and hasClickAction()
+        compose.onNode(seven).performScrollTo().assertIsSelected()
+        compose.onNode(three).performScrollTo().assertIsSelected()
+        compose.onNode(sameDay).performScrollTo().assertIsSelected()
+        compose.onNode(seven).performScrollTo().performClick().assertIsNotSelected()
+        val custom = compose.onNode(hasText("自定义提醒天数") and hasSetTextAction())
+        custom.performScrollTo()
+        compose.onNode(hasText("3,0") and hasSetTextAction()).assertIsDisplayed()
+        custom.performTextReplacement("14，5")
+        compose.onNode(hasText("提前 14 天") and hasClickAction()).performScrollTo().assertIsSelected()
+        compose.onNode(sameDay).performScrollTo().assertIsNotSelected()
+    }
+
+    @Test
+    fun dirtySubscriptionGuardsToolbarAndSystemBackAcrossRecreation() {
+        waitForDirectory()
+        compose.onNodeWithContentDescription("新建订阅").performClick()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("放弃未保存的更改？").assertDoesNotExist()
+        waitForDirectory()
+
+        compose.onNodeWithContentDescription("新建订阅").performClick()
+        enterText("订阅名称", "未保存的订阅")
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("继续编辑").assertIsDisplayed().performClick()
+        compose.activityRule.scenario.recreate()
+        compose.onNode(hasText("未保存的订阅") and hasSetTextAction()).assertIsDisplayed()
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("放弃").assertIsDisplayed().performClick()
+        waitForDirectory()
+    }
+
+    private fun waitForDirectory() {
+        compose.waitUntil(35_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun servicePeriodRepairPreviewSurvivesRecreatingActivity() {
+        val today = BeijingCalendar.today()
+        val id = newId()
+        val name = "服务区间验收 ${id.take(8)}"
+        val subscription = Subscription(id, name, startDay = today - 10)
+        val first = Payment(newId(), id, today - 10, today - 10, today - 7, Money("10.00", "CNY"))
+        val second = Payment(newId(), id, today - 5, today - 5, today - 2, Money("10.00", "CNY"))
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            runBlocking {
+                store.update("登记服务区间验收订阅") {
+                    it.copy(subscriptions = it.subscriptions + (id to subscription),
+                        payments = it.payments + (first.id to first) + (second.id to second))
+                }
+            }
+            try {
+                waitForDirectory()
+                val row = hasText(name) and hasClickAction()
+                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                compose.onNode(row).performClick()
+                clickText("核对服务区间（1）")
+                clickText("调整后续服务区间")
+                waitFor("调整 1 笔服务区间")
+                compose.activityRule.scenario.recreate()
+                waitFor("调整 1 笔服务区间")
+                clickText("调整")
+                compose.waitUntil(15_000) { compose.onAllNodes(hasText("核对服务区间（1）")).fetchSemanticsNodes().isEmpty() }
+                assertEquals(first.endDay, runBlocking { store.state.first().payments.getValue(second.id).startDay })
+            } finally {
+                runBlocking {
+                    store.update("移除服务区间验收订阅") {
+                        it.copy(subscriptions = it.subscriptions - id, payments = it.payments - setOf(first.id, second.id))
+                    }
+                }
+            }
+        }
+    }
 
     @Test
     fun firstPaymentUsesStandardPriceAndListRemembersChosenLayout() {
@@ -165,6 +253,10 @@ class SubscriptionFlowTest {
 
         waitFor("待登记到期日")
         clickText("登记付费")
+        enterText("备注", "尚未保存的备注")
+        goBack()
+        clickText("放弃")
+        clickText("登记付费")
         enterText("实付金额（可留空）", "18.00")
         enterText("退款金额", "2.00")
         compose.onNodeWithText("保存").performScrollTo().performClick()
@@ -205,11 +297,24 @@ class SubscriptionFlowTest {
         clickText("修改历史")
         clickText("新建订阅 $name")
         clickText("恢复此版本")
+        waitFor("恢复")
+        compose.activityRule.scenario.recreate()
         clickText("恢复")
         waitFor("恢复历史版本")
         goBack()
         waitFor(name)
         waitFor("¥18.00")
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("已保存恢复版本")).fetchSemanticsNodes().isEmpty() }
+        clickText("归档")
+        waitFor("已归档订阅")
+        clickText("撤销")
+        waitFor("已撤销")
+        runBlocking {
+            LedgerStore.open(context).use { store ->
+                val restored = store.state.first().subscriptions.values.single { it.name == name }
+                assertEquals(SubscriptionStatus.ACTIVE, restored.status)
+            }
+        }
     }
 
     private fun enterText(label: String, value: String) {

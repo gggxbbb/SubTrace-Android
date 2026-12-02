@@ -88,7 +88,6 @@ import icu.gxb.subtrace.domain.ReportBucket
 import icu.gxb.subtrace.domain.Reports
 import icu.gxb.subtrace.domain.currencyFractionDigits
 import icu.gxb.subtrace.platform.SubscriptionAvatar
-import java.io.IOException
 import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
@@ -112,9 +111,17 @@ internal data class ReportPage(val report: Report, val difference: BigDecimal?) 
     val paymentKeys: List<String> = buildList {
         val occurrences = mutableMapOf<Pair<Long, String>, Int>()
         for (payment in report.payments) {
+            if (payment.paymentId != null) {
+                add("payment:${payment.paymentId}")
+                continue
+            }
+            if (payment.bundleId != null) {
+                add("purchase:${payment.bundleId}")
+                continue
+            }
             val group = payment.day to payment.name
             val occurrence = occurrences.getOrDefault(group, 0)
-            add("payment:${payment.day}:$occurrence:${payment.name}")
+            add("legacy-payment:${payment.day}:$occurrence:${payment.name}")
             occurrences[group] = occurrence + 1
         }
     }
@@ -135,7 +142,10 @@ internal data class ReportRequest(val state: LedgerState, val period: ReportPeri
 @Composable
 internal fun ReportScreen(
     state: LedgerState, actions: LedgerActions, today: Long, pages: LedgerPageCache = remember { LedgerPageCache() },
-    onPeriodLabel: (String) -> Unit = {}, openSubscription: (String) -> Unit,
+    onPeriodLabel: (String) -> Unit = {},
+    openPayment: (String) -> Unit = {},
+    openBundle: (String) -> Unit = {},
+    openSubscription: (String) -> Unit,
 ) {
     val context = LocalContext.current
     var period by rememberSaveable { mutableStateOf(ReportPeriod.MONTH) }
@@ -143,6 +153,7 @@ internal fun ReportScreen(
     var customStart by rememberSaveable { mutableLongStateOf(LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()) }
     var customEnd by rememberSaveable { mutableLongStateOf(today) }
     val range = reportRange(period, selectedAnchor ?: today, customStart, customEnd)
+    val currentRange = reportRange(period, today, customStart, customEnd)
     var trendDay by rememberSaveable(range.start, range.endExclusive) { mutableStateOf<Long?>(null) }
     val customError = when {
         period != ReportPeriod.CUSTOM -> null
@@ -183,11 +194,7 @@ internal fun ReportScreen(
                         ReportExport.PAYMENTS -> Reports.paymentsCsv(report)
                     }
                 }
-                withContext(Dispatchers.IO) {
-                    val output = context.contentResolver.openOutputStream(uri, "wt")
-                        ?: throw IOException("无法打开导出文件")
-                    output.bufferedWriter(Charsets.UTF_8).use { it.write(content) }
-                }
+                writeDocument(context.contentResolver, uri, content)
                 actions.tell("已导出${kind.title}")
             }
         }
@@ -228,18 +235,24 @@ internal fun ReportScreen(
                 if (period == ReportPeriod.CUSTOM) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         DateField("开始日期", customStart) { customStart = it }
-                        DateField("结束日期（含当天）", customEnd) { customEnd = it }
-                        if (customError != null) Text(customError, color = MaterialTheme.colorScheme.error)
+                        DateField("结束日期（含当天）", customEnd, error = customError) { customEnd = it }
                     }
                 } else {
                     val noun = if (period == ReportPeriod.MONTH) "月" else "年"
-                    PeriodArrows(
-                        label = range.label,
-                        previousLabel = "上一${noun}",
-                        nextLabel = "下一${noun}",
-                        onPrevious = { selectedAnchor = shiftPeriod(range.start, period, -1) },
-                        onNext = { selectedAnchor = shiftPeriod(range.start, period, 1) },
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        PeriodArrows(
+                            label = range.label,
+                            previousLabel = "上一${noun}",
+                            nextLabel = "下一${noun}",
+                            onPrevious = { selectedAnchor = shiftPeriod(range.start, period, -1) },
+                            onNext = { selectedAnchor = shiftPeriod(range.start, period, 1) },
+                        )
+                        if (range.start != currentRange.start) {
+                            TextButton(onClick = { selectedAnchor = null }) {
+                                Text(if (period == ReportPeriod.MONTH) "回到本月" else "回到今年")
+                            }
+                        }
+                    }
                 }
             }
 
@@ -285,7 +298,10 @@ internal fun ReportScreen(
                         onClick = { openSubscription(item.id) }, shapes = ListItemDefaults.segmentedShapes(index, report.items.size),
                         modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
                         leadingContent = state.subscriptions[item.id]?.let { { SubscriptionAvatar(it) } },
-                        supportingContent = { Text("${item.category} · 日均 ${currency(item.daily)} · ${percent(item.share)}") },
+                        supportingContent = {
+                            Text("${item.category} · 日均 ${currency(item.daily)} · ${percent(item.share)}",
+                                style = MaterialTheme.typography.bodyMedium.tabularNumbers())
+                        },
                     ) { DetailLine(item.name, currency(item.cost)) }
                 }
                 item {
@@ -294,8 +310,12 @@ internal fun ReportScreen(
                 }
                 itemsIndexed(report.payments, key = { index, _ -> page.paymentKeys[index] }) { index, payment ->
                     SegmentedListItem(
+                        onClick = {
+                            payment.paymentId?.let(openPayment) ?: payment.bundleId?.let(openBundle)
+                        },
                         shapes = ListItemDefaults.segmentedShapes(index, report.payments.size),
                         modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
+                        trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
                         supportingContent = {
                             Text(
                                 text = if (payment.amount != null && payment.currency != report.baseCurrency) {
@@ -303,11 +323,14 @@ internal fun ReportScreen(
                                 } else {
                                     dateText(payment.day)
                                 },
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
-                    ) { DetailLine(payment.name, if (payment.amount == null) "金额待补录" else currency(payment.amountBase)) }
+                    ) {
+                        DetailLine(payment.name, if (payment.amount == null) "金额待补录" else currency(payment.amountBase),
+                            mergeDescendants = false)
+                    }
                 }
             }
         }
@@ -457,9 +480,9 @@ internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String, today:
         val axisWidth = minOf(labelWidth + 8.dp, maxWidth * 0.4f)
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TrendPanel("实付净额", currency(bucket.paid), paid, MaterialTheme.colorScheme.tertiary, axisWidth,
-                labelHeight, highlight, focused, plotInput.testTag("trend-paid"))
+                labelHeight, selected, highlight, focused, plotInput.testTag("trend-paid"))
             TrendPanel("摊销成本", currency(bucket.amortized), amortized, MaterialTheme.colorScheme.primary, axisWidth,
-                labelHeight, highlight, focused, plotInput.testTag("trend-amortized"))
+                labelHeight, selected, highlight, focused, plotInput.testTag("trend-amortized"))
             Row(Modifier.fillMaxWidth().padding(start = axisWidth), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(trend.first().label, Modifier.weight(1f), style = axisStyle)
                 if (trend.size > 1) {
@@ -487,6 +510,7 @@ private fun TrendPanel(
     color: Color,
     axisWidth: Dp,
     labelHeight: Dp,
+    selected: Int,
     highlight: State<Float>,
     focused: Boolean,
     plotInput: Modifier,
@@ -502,7 +526,7 @@ private fun TrendPanel(
     Column(Modifier.fillMaxWidth()) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(selectedAmount, style = MaterialTheme.typography.titleSmall, color = color)
+            Text(selectedAmount, style = MaterialTheme.typography.titleSmall.tabularNumbers(), color = color)
         }
         Row(Modifier.fillMaxWidth()) {
             Box(Modifier.width(axisWidth).height(height).padding(end = 8.dp)) {
@@ -539,7 +563,8 @@ private fun TrendPanel(
                 bars.forEachIndexed { index, position ->
                     val center = x((index + 0.5f) / bars.size)
                     val y = inset + position.value.coerceIn(0f, 1f) * plotHeight
-                    drawRoundRect(color, Offset(center - barWidth / 2, minOf(zero, y)), Size(barWidth, abs(zero - y)),
+                    val barColor = if (index == selected) color else color.copy(alpha = 0.42f)
+                    drawRoundRect(barColor, Offset(center - barWidth / 2, minOf(zero, y)), Size(barWidth, abs(zero - y)),
                         CornerRadius(barWidth * 0.25f))
                 }
             }

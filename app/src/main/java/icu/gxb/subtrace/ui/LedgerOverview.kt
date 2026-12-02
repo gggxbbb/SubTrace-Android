@@ -84,7 +84,7 @@ internal fun AmountFigure(label: String, value: String, large: Boolean = true) {
             (fadeIn(motion.fastEffectsSpec()) togetherWith fadeOut(motion.fastEffectsSpec())) using null
         }, label = "金额") { amount ->
             Text(amount, style = (if (large) MaterialTheme.typography.displaySmallEmphasized else MaterialTheme.typography.headlineMediumEmphasized)
-                .copy(fontFeatureSettings = "tnum"))
+                .tabularNumbers())
         }
     }
 }
@@ -169,6 +169,7 @@ internal fun LedgerOverview(overview: Overview, today: Long, open: (String) -> U
                         val days = renewal.day - today
                         SegmentedListItem(onClick = { open(renewal.subscription.id) },
                             shapes = ListItemDefaults.segmentedShapes(index, overview.upcoming.size),
+                            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
                             leadingContent = { SubscriptionAvatar(renewal.subscription) },
                             supportingContent = { Text(dateText(renewal.day)) },
                             trailingContent = { Text(if (days == 1L) "明天" else "$days 天后") },

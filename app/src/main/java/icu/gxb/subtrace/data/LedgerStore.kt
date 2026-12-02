@@ -27,6 +27,8 @@ internal data class CurrencyRequest(
     val rates: Map<String, Rate>,
 )
 
+internal data class RevisionReceipt(val previousHead: String?, val appliedHead: String, val datasetId: String)
+
 class LedgerStore private constructor(
     private val database: LedgerDatabase,
     private val installationId: () -> String,
@@ -56,14 +58,31 @@ class LedgerStore private constructor(
     }.flowOn(Dispatchers.Default)
 
     suspend fun update(description: String, transform: (LedgerState) -> LedgerState) {
+        updateWithReceipt(description, transform)
+    }
+
+    internal suspend fun updateWithReceipt(description: String, transform: (LedgerState) -> LedgerState): RevisionReceipt? {
         require(description.isNotBlank()) { "版本说明不能为空" }
-        database.withTransaction {
-            val before = recordedRevisions().replay().records.toState()
+        return database.withTransaction {
+            val journal = recordedRevisions()
+            val before = journal.replay().records.toState()
             val next = Billing.retainReceiptFacts(transform(before))
             Billing.validate(next)
             val changes = recordChanges(before.toRecords(), next.toRecords())
-            if (changes.isNotEmpty()) appendRevision(description, changes)
+            if (changes.isEmpty()) return@withTransaction null
+            val applied = appendRevision(description, changes)
+            RevisionReceipt(journal.lastOrNull()?.id, applied, checkNotNull(dao.metadata()).datasetId)
         }
+    }
+
+    internal suspend fun undoRevision(receipt: RevisionReceipt): Boolean = database.withTransaction {
+        val previous = receipt.previousHead
+        if (previous == null || dao.latestRevision()?.id != receipt.appliedHead ||
+            dao.metadata()?.datasetId != receipt.datasetId) {
+            return@withTransaction false
+        }
+        appendRestore(recordedRevisions(), previous, record = null)
+        true
     }
 
     internal suspend fun currencyRequest(): CurrencyRequest = database.withTransaction {
@@ -107,16 +126,14 @@ class LedgerStore private constructor(
     suspend fun restore(preview: RestorePreview) {
         database.withTransaction {
             checkPreview(preview.expectedHead, preview.expectedDataset)
-            val journal = recordedRevisions()
-            val current = journal.replay().records
-            val target = restoreTarget(journal, preview.revision.id, preview.record, current)
-            appendRevision(
-                "恢复历史版本",
-                recordChanges(current, target),
-                preview.revision.id,
-                RevisionAction.RESTORE,
-            )
+            appendRestore(recordedRevisions(), preview.revision.id, preview.record)
         }
+    }
+
+    private suspend fun appendRestore(journal: List<RecordedRevision>, revisionId: String, record: RecordRef?) {
+        val current = journal.replay().records
+        val target = restoreTarget(journal, revisionId, record, current)
+        appendRevision("恢复历史版本", recordChanges(current, target), revisionId, RevisionAction.RESTORE)
     }
 
     suspend fun exportBackup(): String = database.withTransaction { encodeCurrentBackup() }
@@ -180,7 +197,7 @@ class LedgerStore private constructor(
         changes: List<RecordedChange>,
         restoredFrom: String? = null,
         action: RevisionAction = RevisionAction.UPDATE,
-    ) {
+    ): String {
         val writer = localMetadata().writerId
         val parent = dao.latestRevision()
         val revision = RecordedRevision(
@@ -196,6 +213,7 @@ class LedgerStore private constructor(
             action = action,
         )
         dao.insertRevisions(listOf(revision.row(Math.incrementExact(parent?.position ?: 0L))))
+        return revision.id
     }
 
     private suspend fun checkPreview(head: String?, datasetId: String?) {

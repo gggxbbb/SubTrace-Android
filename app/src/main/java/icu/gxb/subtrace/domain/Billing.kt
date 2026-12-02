@@ -226,6 +226,7 @@ object Billing {
                 source = PaymentSource.BUNDLE,
                 bundleId = bundle.id,
                 note = previous?.note.orEmpty(),
+                planName = previous?.planName,
                 bundleWeight = item.weight ?: subscription.standardPrice,
                 bundleFixed = item.fixed,
             )

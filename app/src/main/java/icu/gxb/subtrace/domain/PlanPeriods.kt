@@ -29,13 +29,19 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
 
     fun enteredEnd(): Long? = subscription.expiryDay?.let { minOf(it, successor[null]?.startDay ?: it) }
 
-    fun name(payment: Payment): String = payment.planName ?: successor[payment.id]?.upgrade?.previousPlan ?: subscription.name
+    fun explicitName(payment: Payment): String? = payment.planName
+        ?: successor[payment.id]?.upgrade?.previousPlan?.takeUnless { it == subscription.name }
+
+    fun name(payment: Payment): String = explicitName(payment) ?: subscription.name
+
+    fun currentPayment(day: Long): Payment? =
+        rows.filter { it.startDay <= day && (end(it) > it.startDay || it.onlyExpiry) }
+            .maxWithOrNull(compareBy({ day < end(it) }, Payment::startDay, { it.upgrade != null }, Payment::id))
 
     fun currentPlan(day: Long): CurrentPlan {
-        val available = rows.filter { it.startDay <= day && (end(it) > it.startDay || it.onlyExpiry) }
-        val recent = compareBy(Payment::startDay, { it.upgrade != null }, Payment::id)
-        val active = available.filter { day < end(it) }.maxWithOrNull(recent)
-        val label = (active ?: available.maxWithOrNull(recent))?.let(::name) ?: successor[null]?.upgrade?.previousPlan ?: subscription.name
+        val current = currentPayment(day)
+        val active = current?.takeIf { day < end(it) }
+        val label = current?.let(::name) ?: successor[null]?.upgrade?.previousPlan ?: subscription.name
         val firstChange = upgrades.filter { it.startDay <= day }.minOfOrNull(Payment::startDay)
         val original = firstChange == null || (active != null && active.startDay < firstChange)
         val term = active?.term ?: if (original && subscription.mode == TrackingMode.CYCLE)

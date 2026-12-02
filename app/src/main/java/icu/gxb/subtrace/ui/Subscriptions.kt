@@ -51,12 +51,14 @@ import icu.gxb.subtrace.domain.withStatus
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
+import icu.gxb.subtrace.domain.PlanPeriods
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.platform.newId
 import icu.gxb.subtrace.domain.money
+import icu.gxb.subtrace.domain.savePayment
 import icu.gxb.subtrace.domain.saveSubscription
 import icu.gxb.subtrace.domain.subscriptionCategories
 import icu.gxb.subtrace.platform.SubscriptionAvatar
@@ -213,7 +215,17 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     val entryId = rememberSaveable(id) { newId() }
     val today = BeijingCalendar.today()
     val legacyDate = existing?.mode == TrackingMode.DATE_ONLY
-    val entryForm = existing == null || legacyDate
+    val periods = remember(existing, state.payments) { existing?.let { PlanPeriods(it, state.payments.values) } }
+    val editingDay = rememberSaveable(id) { today }
+    val planRow = periods?.currentPayment(editingDay) ?: periods?.rows?.takeUnless { legacyDate }
+        ?.filter { it.startDay > editingDay }?.minWithOrNull(compareBy(Payment::startDay, Payment::id))
+    val legacyEntry = legacyDate && planRow == null
+    val entryForm = existing == null || legacyEntry
+    val originalPlan = when {
+        planRow != null -> requireNotNull(periods).explicitName(planRow)
+        legacyEntry -> periods?.currentPlan(editingDay)?.name?.takeUnless { it == existing?.name }
+        else -> null
+    }.orEmpty()
     var name by rememberSaveable(id) { mutableStateOf(existing?.name.orEmpty()) }
     var category by rememberSaveable(id) { mutableStateOf(existing?.category.orEmpty()) }
     val categories = remember(state.subscriptions) { state.subscriptions.values.subscriptionCategories().keys.toList() }
@@ -235,7 +247,11 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     var currency by rememberSaveable(id) { mutableStateOf(state.fx.baseCurrency) }
     var base by rememberSaveable(id) { mutableStateOf("") }
     var firstSource by rememberSaveable(id) { mutableStateOf(PaymentSource.MANUAL) }
-    var plan by rememberSaveable(id) { mutableStateOf("") }
+    var plan by rememberSaveable(id) { mutableStateOf(originalPlan) }
+    val editedPlan = plan.trim()
+    val planChanged = editedPlan != originalPlan
+    val requiredPlan = planRow?.upgrade != null
+    val planError = "请输入套餐名称".takeIf { requiredPlan && editedPlan.isEmpty() }
     val onlyExpiry = startOverride == null && termUnit == null && amount.isBlank()
     val nameError = "请输入订阅名称".takeIf { name.isBlank() }
     val endError = if (entryForm) serviceEndError(start, end, onlyExpiry, existing?.expiryDay) else null
@@ -261,6 +277,10 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     ScrollPage {
         FormGroup {
             TextField("订阅名称", name, { name = it }, error = nameError.takeIf { submitted }, modifier = errors.field("name"))
+            if (existing != null && (planRow != null || legacyEntry)) {
+                TextField(if (requiredPlan) "套餐名称" else "套餐名称（可留空）", plan, { plan = it },
+                    error = planError.takeIf { submitted }, modifier = errors.field("plan"))
+            }
             if (entryForm) {
                 ServiceEndField(end, termUnit, endError.takeIf { submitted }, errors.field("end"),
                     chooseDate = { endOverride = it; termUnit = null }, chooseUnit = { termUnit = it; endOverride = null })
@@ -277,7 +297,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                     SelectField("付款来源", firstSource, individualPaymentSources, ::paymentSourceText) { firstSource = it }
                 }
             }
-            if (entryForm) TextField("套餐名称（可留空）", plan, { plan = it })
+            if (existing == null) TextField("套餐名称（可留空）", plan, { plan = it })
             LinkedAppField(linkedPackage, { linkedPackage = it }, onLabelSelected = { if (name.isBlank()) name = it })
             SubscriptionIconField(name, linkedPackage, chosenIcon) { chosenIcon = it }
             SubscriptionCategoryField(category, categories) { category = it }
@@ -311,6 +331,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
             }
             val firstError = when {
                 nameError != null -> "name"
+                planError != null -> "plan"
                 endError != null -> "end"
                 moneyError != null -> "money"
                 standardError != null -> "standard"
@@ -324,7 +345,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 errors.reveal(firstError)
                 return@BindFormSave
             }
-            val materialize = legacyDate && (!onlyExpiry || plan.isNotBlank())
+            val materialize = legacyEntry && (!onlyExpiry || planChanged)
             val updated = (existing ?: Subscription(subscriptionId, name.trim(), startDay = start, mode = TrackingMode.MANUAL)).copy(
                 name = name.trim(), category = if (category in categories) category else category.trim(),
                 standardPrice = standard.takeIf(String::isNotBlank)?.let { state.money(it, standardCurrency, standardBase, existing?.standardPrice) },
@@ -332,19 +353,24 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 mode = if (materialize) TrackingMode.MANUAL else existing?.mode ?: TrackingMode.MANUAL,
                 expiryDay = if (legacyDate && !materialize) end else null,
             )
-            val entry = if (existing == null || materialize) Payment(entryId, subscriptionId, paidDay, start, requireNotNull(end),
+            val entryStart = if (materialize && onlyExpiry) requireNotNull(existing).startDay else start
+            val entry = if (existing == null || materialize) Payment(entryId, subscriptionId, paidDay, entryStart, requireNotNull(end),
                 amount.takeIf(String::isNotBlank)?.let { state.money(it, currency, base) }, source = firstSource,
-                onlyExpiry = onlyExpiry, term = termUnit?.let { ServiceTerm(it) }, planName = plan.trim().ifBlank { null }) else null
+                onlyExpiry = onlyExpiry, term = termUnit?.let { ServiceTerm(it) }, planName = editedPlan.ifBlank { null }) else null
             actions.run {
                 val changes = if (updated.standardPrice == existing?.standardPrice || existing == null) emptyList()
                     else withContext(Dispatchers.Default) { Billing.priceAllocationChanges(state, updated) }
                 val preview = state.previewPlanChange(subscriptionId) { current ->
                     val saved = current.saveSubscription(updated, existing, entry.takeIf { existing == null }, changes)
-                    if (materialize && entry != null) {
+                    if (planRow != null && planChanged) {
+                        val row = saved.payments.getValue(planRow.id)
+                        saved.savePayment(row.copy(planName = editedPlan.ifBlank { null }), row, planNameEdited = true)
+                    } else if (materialize && entry != null) {
                         val migrated = saved.payments.mapValues { (_, row) ->
                             val upgrade = row.upgrade
                             if (row.subscriptionId == subscriptionId && upgrade != null && upgrade.sourcePaymentId == null) {
-                                row.copy(upgrade = upgrade.copy(sourcePaymentId = entry.id))
+                                row.copy(upgrade = upgrade.copy(sourcePaymentId = entry.id,
+                                    previousPlan = if (planChanged) editedPlan.ifBlank { updated.name } else upgrade.previousPlan))
                             } else row
                         }
                         saved.copy(payments = migrated + (entry.id to entry))

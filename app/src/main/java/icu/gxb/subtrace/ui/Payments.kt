@@ -39,6 +39,7 @@ import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.CycleUnit
+import icu.gxb.subtrace.domain.PlanPeriods
 import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.ServiceTerm
 import icu.gxb.subtrace.domain.currencyFractionDigits
@@ -162,8 +163,11 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     }
     var sourceKey by rememberSaveable(id) { mutableStateOf(originalChange?.sourcePaymentId ?: "".takeIf { originalChange != null }) }
     val selected = sources.singleOrNull() ?: sources.firstOrNull { (it.paymentId ?: "") == sourceKey }
-    val ordinaryPlan = payment?.let { Billing.planName(subscription, it, related) } ?: Billing.currentPlan(subscription, related, start)
-    var nextPlan by rememberSaveable(id) { mutableStateOf(payment?.planName.orEmpty()) }
+    val periods = remember(subscription, related) { PlanPeriods(subscription, related) }
+    val originalPlanName = payment?.let(periods::explicitName).orEmpty()
+    val ordinaryPlan = payment?.let(periods::name) ?: periods.currentPlan(start).name
+    var nextPlan by rememberSaveable(id) { mutableStateOf(originalPlanName) }
+    val planNameEdited = payment != null && nextPlan.trim() != originalPlanName.trim()
     var previousPlanOverride by rememberSaveable(id) { mutableStateOf(originalChange?.previousPlan) }
     val previousPlan = previousPlanOverride ?: selected?.planName.orEmpty()
     val suggestion = if (upgrading) null else Billing.renewalAmount(subscription, related, start, ordinaryPlan)
@@ -185,7 +189,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     var note by rememberSaveable(id) { mutableStateOf(payment?.note.orEmpty()) }
     var submitted by rememberSaveable(id) { mutableStateOf(false) }
     val errors = rememberFormErrors(id)
-    val candidatePlan = if (upgrading) nextPlan.trim() else ordinaryPlan
+    val candidatePlan = if (upgrading || planNameEdited) nextPlan.trim().ifBlank { subscription.name } else ordinaryPlan
     val recommendation = if (endOverride == null) Billing.renewalEnd(subscription, related.filterNot { it.id == entryId }, start,
         if (upgrading) selected?.planName else candidatePlan, termUnit?.let { ServiceTerm(it, termCount) }, upgrading, selected?.paymentId) else null
     val selectedEnd = endOverride ?: recommendation
@@ -218,7 +222,14 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     }
     fun makeRow(): Payment {
         val refunded = refund.takeIf(String::isNotBlank)?.let { state.money(it, refundCurrency, refundBase, originalRefund) }
-        if (payment != null && linkedBundle) return payment.copy(refund = refunded, note = note.trim(), confirmedRefundExcess = confirmedExcess)
+        val savedPlan = when {
+            upgrading -> nextPlan.trim()
+            payment == null -> ordinaryPlan.takeUnless { it == subscription.name }
+            planNameEdited -> nextPlan.trim().ifBlank { null }
+            else -> payment.planName
+        }
+        if (payment != null && linkedBundle) return payment.copy(planName = savedPlan, refund = refunded,
+            note = note.trim(), confirmedRefundExcess = confirmedExcess)
         val change = if (upgrading) {
             PlanUpgrade(requireNotNull(selected).paymentId, previousPlan.trim(), credit.takeIf(String::isNotBlank)?.let {
                 state.money(it, creditCurrency, creditBase, previousCredit)
@@ -227,7 +238,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         return Payment(entryId, subscription.id, paidDay, start, requireNotNull(selectedEnd),
             amount.takeIf(String::isNotBlank)?.let { state.money(it, currency, base, payment?.amount) },
             refund = refunded, source = source, note = note.trim(), confirmedRefundExcess = confirmedExcess,
-            upgrade = change, planName = if (upgrading) nextPlan.trim() else payment?.planName ?: ordinaryPlan.takeIf { payment == null && it != subscription.name },
+            upgrade = change, planName = savedPlan,
             onlyExpiry = onlyExpiry, term = termUnit?.let { ServiceTerm(it, termCount) })
     }
     GuardFormBack(id, actions.busy, back, amount, currency, base, refund, refundCurrency, refundBase, source, note,
@@ -252,6 +263,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             SubscriptionAvatar(subscription)
             Section(subscription.name)
         }
+        if (payment != null && !upgrading) TextField("套餐名称（可留空）", nextPlan, { nextPlan = it })
         if (linkedBundle) {
             FormGroup {
                 payment?.amount?.let { DetailLine("联合会员分摊", moneyText(it)) }
@@ -384,7 +396,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             val row = makeRow()
             var preview: PlanChangePreview? = null
             val message = inputError {
-                preview = state.previewPlanChange(subscription.id, row.id) { it.savePayment(row, payment) }
+                preview = state.previewPlanChange(subscription.id, row.id) { it.savePayment(row, payment, planNameEdited) }
             }
             if (message != null) actions.tell(message) else {
                 val draft = requireNotNull(preview)

@@ -52,17 +52,32 @@ internal fun LedgerState.saveSubscription(
 internal fun LedgerState.isBundleAllocation(payment: Payment): Boolean =
     payment.bundleId != null || bundleReceipts.values.any { payment.id in it.memberIds }
 
-internal fun LedgerState.savePayment(payment: Payment, previous: Payment?): LedgerState {
-    require(payment.subscriptionId in subscriptions) { "找不到这笔订阅" }
+internal fun LedgerState.savePayment(
+    payment: Payment,
+    previous: Payment?,
+    planNameEdited: Boolean = previous != null && previous.planName != payment.planName,
+): LedgerState {
+    val subscription = requireNotNull(subscriptions[payment.subscriptionId]) { "找不到这笔订阅" }
     val current = payments[payment.id]
-    if (current == payment) return this
+    val successor = if (planNameEdited) payments.values.singleOrNull {
+        it.subscriptionId == subscription.id && it.upgrade?.sourcePaymentId == payment.id
+    } else null
+    val correctedName = payment.planName ?: subscription.name
+    val successorChange = successor?.upgrade?.takeIf { it.previousPlan != correctedName }
+    if (current == payment && successorChange == null) return this
     require(current == previous) { "付费记录已更新，请重新打开" }
     if (previous != null && isBundleAllocation(previous)) {
-        require(payment == previous.copy(refund = payment.refund, note = payment.note, confirmedRefundExcess = payment.confirmedRefundExcess)) {
+        require(payment == previous.copy(refund = payment.refund, note = payment.note, planName = payment.planName,
+            confirmedRefundExcess = payment.confirmedRefundExcess)) {
             "请在联合会员中修改该分摊记录"
         }
     }
-    val next = copy(payments = payments + (payment.id to payment))
+    val updated = payments.toMutableMap()
+    updated[payment.id] = payment
+    if (successor != null && successorChange != null) {
+        updated[successor.id] = successor.copy(upgrade = successorChange.copy(previousPlan = correctedName))
+    }
+    val next = copy(payments = updated)
     if (next.payments.values.any { it.subscriptionId == payment.subscriptionId && it.upgrade != null }) {
         PlanPeriods(subscriptions.getValue(payment.subscriptionId), next.payments.values).validateUpgrades()
     }

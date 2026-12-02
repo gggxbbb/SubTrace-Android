@@ -8,6 +8,29 @@ import org.junit.Test
 
 class SubscriptionChangesTest {
     @Test
+    fun correctingAMemberPlanSurvivesBundleEditsAndOnlyRenamesTheDirectUpgradeSource() {
+        val sub = Subscription("music", "音乐", startDay = 10)
+        val bundle = Bundle("pass", "联名卡", Money("100", "CNY"), 10, 10, 50, allocationRule = AllocationRule.EQUAL)
+        val parts = listOf(BundlePart(sub, 10, 50))
+        val purchased = Billing.saveBundle(LedgerState(), bundle, parts)
+        val member = purchased.payments.values.single()
+        val upgraded = Payment("up", sub.id, 30, 30, 60, Money("150", "CNY"), planName = "Standard",
+            upgrade = PlanUpgrade(member.id, "Lite"))
+        val later = Payment("later", sub.id, 45, 45, 75, planName = "Premium",
+            upgrade = PlanUpgrade(upgraded.id, "Standard"))
+        val ledger = purchased.savePayment(upgraded, null).savePayment(later, null)
+        val named = member.copy(planName = "家庭版")
+        val edited = ledger.savePayment(named, member)
+        val saved = Billing.saveBundle(edited, bundle.copy(name = "音乐联名卡"), parts)
+        assertEquals(named, saved.payments.getValue(member.id))
+        assertEquals(upgraded.copy(upgrade = PlanUpgrade(member.id, "家庭版")), saved.payments.getValue(upgraded.id))
+        assertEquals(later, saved.payments.getValue(later.id))
+        val cleared = ledger.savePayment(member, member, planNameEdited = true)
+        assertEquals(sub.name, cleared.payments.getValue(upgraded.id).upgrade?.previousPlan)
+        assertEquals(ledger.copy(payments = ledger.payments + (upgraded.id to upgraded.copy(upgrade = PlanUpgrade(member.id, sub.name)))), cleared)
+    }
+
+    @Test
     fun categoryChangeRequiresCurrentMembersAndTheRequestedKindOfDestination() {
         val member = Subscription("video", "视频", "影音", startDay = 10)
         val added = Subscription("music", "音乐", "影音", startDay = 10)

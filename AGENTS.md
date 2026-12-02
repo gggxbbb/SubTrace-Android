@@ -1,3 +1,13 @@
+## 提交与发版
+
+- 新提交采用 [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) 的 `type(scope): description` 格式。`scope` 可省略。新增功能用 `feat`，修复缺陷用 `fix`，破坏兼容性的变更用 `!` 或 `BREAKING CHANGE:` 标记。标题用简洁的英文祈使句。
+- 面向用户的功能、修复和兼容性变更随改动记入 [changelog.md](changelog.md) 的「未发布」小节。
+- 仅在准备发布具体版本时修改 `gradle.properties` 中的 `subtrace.versionName` 和 `subtrace.versionCode`。发版按以下顺序执行。
+
+  1. 按 [README 的版本规则](README.md#版本与兼容性规则) 确定版本号，将待发布条目移入 `## <版本号> - YYYY-MM-DD` 小节并提交，保留顶部的「未发布」小节。
+  2. 更新 `subtrace.versionName`，递增 `subtrace.versionCode`，用 `chore(release): bump version to <版本号>` 单独提交。这条提交只包含这两个版本字段的改动。
+  3. 验证发布构建后，在版本提交上创建带注释的 Git 标签 `v<版本号>`。发布时推送该标签，并确认标签指向发布构建对应的提交。
+
 ## Agent skills
 
 ### Android 界面

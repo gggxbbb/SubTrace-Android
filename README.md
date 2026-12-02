@@ -113,6 +113,7 @@ SubTrace-Android/
 
 ## 相关文档
 
+- [版本变更记录](changelog.md)
 - [隐私政策 / Privacy Policy](PRIVACY.md)
 - [领域术语表（GLOSSARY）](GLOSSARY.md)
 - [架构决策记录（ADR）](docs/adr/)

@@ -56,14 +56,15 @@ internal fun ExchangeSettings(state: LedgerState, actions: LedgerActions) {
     var code by rememberSaveable { mutableStateOf("") }
     val rates = remember(state.rates) { state.rates.values.sortedBy(Rate::currency) }
     val hasAutomatic = rates.any(Rate::automatic)
-    SettingsGroup("币种与汇率") {
+    val usesDefaultSource = state.fx.apiTemplate == DEFAULT_EXCHANGE_SOURCE
+    PreferenceSection("币种与汇率") {
         val count = rates.size + 2
         SettingsAction("账本主币种", 0, count, value = state.fx.baseCurrency) { page = "base" }
-        SettingsAction("汇率接口", 1, count, value = state.fx.apiTemplate) { page = "source" }
+        SettingsAction("汇率接口", 1, count, value = if (usesDefaultSource) "默认" else "自定义") { page = "source" }
         rates.forEachIndexed { index, rate ->
             val method = if (rate.automatic) "自动" else "手动"
             val quote = state.fx.display(rate.toBase.toBigDecimal()).plain()
-            SettingsAction(rate.currency, index + 2, count, value = "1 ${rate.currency} = $quote ${state.fx.baseCurrency} · $method") {
+            SettingsAction(rate.currency, index + 2, count, summary = "1 ${rate.currency} = $quote ${state.fx.baseCurrency} · $method") {
                 code = rate.currency
                 page = "rate"
             }
@@ -73,12 +74,12 @@ internal fun ExchangeSettings(state: LedgerState, actions: LedgerActions) {
             if (hasAutomatic) TextButton(enabled = !actions.busy, onClick = {
                 actions.run { actions.tell(ExchangeUpdates.refresh(actions.store, context).message) }
             }) { Text("立即刷新自动汇率") }
+            if (usesDefaultSource) {
+                val uriHandler = LocalUriHandler.current
+                TextButton(onClick = { uriHandler.openUri("https://www.exchangerate-api.com") }) { Text("汇率来源 · ExchangeRate-API") }
+            }
         }
         if (hasAutomatic) LastExchangeUpdate(state)
-        if (state.fx.apiTemplate == DEFAULT_EXCHANGE_SOURCE) {
-            val uriHandler = LocalUriHandler.current
-            TextButton(onClick = { uriHandler.openUri("https://www.exchangerate-api.com") }) { Text("汇率来源 · ExchangeRate-API") }
-        }
     }
     when (page) {
         "base" -> BaseCurrencyDialog(state, actions) { page = "" }

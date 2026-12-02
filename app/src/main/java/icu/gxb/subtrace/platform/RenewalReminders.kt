@@ -13,11 +13,14 @@ import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,9 +28,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -198,12 +203,16 @@ fun RenewalNotificationPermission(modifier: Modifier = Modifier) {
     }
     SegmentedListItem(
         shapes = ListItemDefaults.segmentedShapes(0, 1),
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         leadingContent = { Icon(Icons.Rounded.Notifications, null) },
-        supportingContent = {
-            Text(stringResource(if (enabled) R.string.renewal_permission_enabled else R.string.renewal_permission_disabled))
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(if (enabled) R.string.renewal_permission_enabled else R.string.renewal_permission_disabled),
+                    style = MaterialTheme.typography.labelLarge)
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    stringResource(if (enabled) R.string.renewal_permission_settings else R.string.renewal_permission_enable))
+            }
         },
-        trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            stringResource(if (enabled) R.string.renewal_permission_settings else R.string.renewal_permission_enable)) },
         onClick = {
             val notGranted = Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
                 context, Manifest.permission.POST_NOTIFICATIONS,

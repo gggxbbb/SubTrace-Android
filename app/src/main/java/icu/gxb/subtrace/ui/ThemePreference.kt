@@ -3,10 +3,15 @@ package icu.gxb.subtrace.ui
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
@@ -56,19 +62,24 @@ internal fun ThemeSetting() {
     val choose: (ThemeChoice) -> Unit = {
         prefs.edit().putString(THEME, it.name).apply()
     }
-    SettingsGroup("外观") {
-        ConnectedChoices(ThemeChoice.entries, selected, ThemeChoice::title, onSelect = choose)
-        if (Build.VERSION.SDK_INT >= 31) {
-            val enabled = dynamicColorsEnabled()
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
-                    value = enabled, role = Role.Switch,
-                    onValueChange = { prefs.edit().putBoolean(DYNAMIC_COLORS, it).apply() },
-                ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("跟随壁纸动态取色", Modifier.weight(1f))
-                Switch(checked = enabled, onCheckedChange = null)
+    PreferenceSection("外观") {
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ConnectedChoices(ThemeChoice.entries, selected, ThemeChoice::title, onSelect = choose)
+                if (Build.VERSION.SDK_INT >= 31) {
+                    val enabled = dynamicColorsEnabled()
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.small).toggleable(
+                            value = enabled, role = Role.Switch,
+                            onValueChange = { prefs.edit().putBoolean(DYNAMIC_COLORS, it).apply() },
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("跟随壁纸动态取色", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        Switch(checked = enabled, onCheckedChange = null)
+                    }
+                }
             }
         }
     }

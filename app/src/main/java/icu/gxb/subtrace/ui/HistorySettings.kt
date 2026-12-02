@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -51,8 +52,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icu.gxb.subtrace.R
@@ -258,18 +261,18 @@ internal fun SettingsScreen(state: LedgerState, actions: LedgerActions, showHist
     }
 
     ScrollPage {
-        SettingsGroup("账本") {
+        ThemeSetting()
+        PreferenceSection("通知") { RenewalNotificationPermission() }
+        ExchangeSettings(state, actions)
+        PreferenceSection("账本与备份") {
             SettingsAction("修改历史", 0, 3, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
-            SettingsAction("导出备份", 1, 3, icon = R.drawable.ic_file_download, enabled = !actions.busy) {
+            SettingsAction("导出备份", 1, 3, icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
                 exportDocument.launch("SubTrace-备份-${dateText(BeijingCalendar.today())}.json")
             }
-            SettingsAction("导入备份", 2, 3, icon = R.drawable.ic_file_upload, enabled = !actions.busy) {
+            SettingsAction("导入备份", 2, 3, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
                 importDocument.launch(arrayOf(JSON_MEDIA_TYPE, "text/plain"))
             }
         }
-        ThemeSetting()
-        SettingsGroup("通知") { RenewalNotificationPermission() }
-        ExchangeSettings(state, actions)
     }
 
     incoming?.let { preview ->
@@ -296,12 +299,39 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
 }
 
 @Composable
-internal fun SettingsAction(title: String, index: Int, count: Int, value: String? = null,
-                           icon: Int? = null, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun PreferenceSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, Modifier.padding(horizontal = 16.dp).semantics { heading() },
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
+    }
+}
+
+@Composable
+internal fun SettingsAction(
+    title: String,
+    index: Int,
+    count: Int,
+    value: String? = null,
+    summary: String? = null,
+    icon: Int? = null,
+    enabled: Boolean = true,
+    showChevron: Boolean = true,
+    onClick: () -> Unit,
+) {
     SegmentedListItem(onClick = onClick, shapes = ListItemDefaults.segmentedShapes(index, count), enabled = enabled,
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         leadingContent = icon?.let { { Icon(painterResource(it), null) } },
-        supportingContent = value?.let { { Text(it) } },
-        trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) }) { Text(title) }
+        supportingContent = summary?.let { { Text(it) } },
+        trailingContent = if (value == null && !showChevron) null else {
+            {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    value?.let { Text(it, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    if (showChevron) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
+                }
+            }
+        },
+    ) { Text(title) }
 }
 
 @Composable

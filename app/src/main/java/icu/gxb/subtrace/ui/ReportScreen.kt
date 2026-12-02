@@ -4,7 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -20,10 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -44,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,10 +50,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.Key
@@ -66,24 +68,33 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Report
 import icu.gxb.subtrace.domain.ReportBucket
 import icu.gxb.subtrace.domain.Reports
+import icu.gxb.subtrace.domain.currencyFractionDigits
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import java.io.IOException
 import java.math.BigDecimal
 import java.math.MathContext
+import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -376,32 +387,52 @@ internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String, today:
     if (trend.isEmpty()) return
     fun currency(amount: BigDecimal) = displayAmount(amount, currencyCode)
     val selected = trendIndex(trend, today, selectedDay)
+    val bucket = trend[selected]
     fun select(index: Int) = onSelect(trend[index].startDay)
     val handleSelect by rememberUpdatedState(onSelect)
     val currentSelected by rememberUpdatedState(selected)
     val haptics = LocalHapticFeedback.current
-    val motion = MaterialTheme.motionScheme
-    val highlight = animateFloatAsState((selected + 0.5f) / trend.size, motion.fastSpatialSpec(), label = "趋势时段")
-    val costs = MaterialTheme.colorScheme.primary
-    val paid = MaterialTheme.colorScheme.tertiary
-    val grid = MaterialTheme.colorScheme.outlineVariant
-    val selectedBackground = MaterialTheme.colorScheme.surfaceContainerHighest
-    val chart = remember(trend) {
-        val minimum = trend.minOf { minOf(it.amortized, it.paid) }.min(BigDecimal.ZERO)
-        val maximum = trend.maxOf { maxOf(it.amortized, it.paid) }.max(BigDecimal.ZERO)
-        val extent = (maximum - minimum).takeIf { it.signum() > 0 } ?: BigDecimal.ONE
-        fun fraction(value: BigDecimal): Float = (maximum - value).divide(extent, MathContext.DECIMAL128).toFloat()
-        ChartValues(maximum, fraction(BigDecimal.ZERO), trend.map { fraction(it.amortized) to fraction(it.paid) })
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val highlight = animateFloatAsState((selected + 0.5f) / trend.size, MaterialTheme.motionScheme.fastSpatialSpec(), label = "趋势时段")
+    var focused by remember { mutableStateOf(false) }
+    val paid = remember(trend, currencyCode) { TrendScale(trend.map(ReportBucket::paid), currencyCode) }
+    val amortized = remember(trend, currencyCode) { TrendScale(trend.map(ReportBucket::amortized), currencyCode) }
+    val axisStyle = MaterialTheme.typography.labelSmall
+    val measurer = rememberTextMeasurer()
+    val axisSizes = listOf(paid.topLabel, paid.bottomLabel, amortized.topLabel, amortized.bottomLabel, currency(BigDecimal.ZERO))
+        .map { measurer.measure(it, style = axisStyle, maxLines = 1).size }
+    val (labelWidth, labelHeight) = with(LocalDensity.current) {
+        axisSizes.maxOf { it.width }.toDp() to axisSizes.maxOf { it.height }.toDp()
     }
-    val zeroPosition = animateFloatAsState(chart.zero, motion.defaultSpatialSpec(), label = "零线")
-    val bars = chart.values.map { (cost, actual) ->
-        animateFloatAsState(cost, motion.defaultSpatialSpec(), label = "摊销") to
-            animateFloatAsState(actual, motion.defaultSpatialSpec(), label = "实付")
+    fun indexAt(x: Float, width: Int): Int {
+        val fraction = if (rtl) 1f - x / width else x / width
+        return (fraction * trend.size).toInt().coerceIn(trend.indices)
     }
-    val bucket = trend[selected]
-    Text(currency(chart.maximum), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Canvas(
-        Modifier.fillMaxWidth().height(124.dp)
+    val plotInput = Modifier.pointerInput(trend, rtl, haptics) {
+        detectTapGestures { tap ->
+            val index = indexAt(tap.x, size.width)
+            if (index != currentSelected) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                handleSelect(trend[index].startDay)
+            }
+        }
+    }.pointerInput(trend, rtl, haptics) {
+        var lastIndex = currentSelected
+        fun inspect(x: Float) {
+            val index = indexAt(x, size.width)
+            if (index != lastIndex) {
+                lastIndex = index
+                handleSelect(trend[index].startDay)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+        detectHorizontalDragGestures(
+            onDragStart = { lastIndex = currentSelected; inspect(it.x) },
+            onHorizontalDrag = { change, _ -> change.consume(); inspect(change.position.x) },
+        )
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
             .semantics {
                 contentDescription = "摊销成本和实付净额趋势"
                 stateDescription = "${bucket.label}，摊销 ${currency(bucket.amortized)}，实付 ${currency(bucket.paid)}"
@@ -415,63 +446,27 @@ internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String, today:
             }.onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val step = when (event.key) {
-                    Key.DirectionLeft -> -1
-                    Key.DirectionRight -> 1
+                    Key.DirectionLeft -> if (rtl) 1 else -1
+                    Key.DirectionRight -> if (rtl) -1 else 1
                     else -> return@onKeyEvent false
                 }
                 select((selected + step).coerceIn(trend.indices))
                 true
-            }.focusable()
-            .pointerInput(trend) {
-                detectTapGestures { tap ->
-                    val index = (tap.x / size.width * trend.size).toInt().coerceIn(trend.indices)
-                    if (index != currentSelected) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        handleSelect(trend[index].startDay)
-                    }
-                }
-            }.pointerInput(trend, haptics) {
-                var lastIndex = currentSelected
-                fun inspect(x: Float) {
-                    val index = (x / size.width * trend.size).toInt().coerceIn(trend.indices)
-                    if (index != lastIndex) {
-                        lastIndex = index
-                        handleSelect(trend[index].startDay)
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
-                }
-                detectHorizontalDragGestures(
-                    onDragStart = { lastIndex = currentSelected; inspect(it.x) },
-                    onHorizontalDrag = { change, _ -> change.consume(); inspect(change.position.x) },
-                )
-            },
+            }.onFocusChanged { focused = it.isFocused }.focusable(),
     ) {
-        val step = size.width / trend.size
-        val gap = minOf(step * 0.12f, 3.dp.toPx())
-        val barWidth = minOf((step - gap * 2) / 2, 16.dp.toPx())
-        val inset = 4.dp.toPx()
-        val plotHeight = size.height - inset * 2
-        val zero = inset + zeroPosition.value.coerceIn(0f, 1f) * plotHeight
-        val highlightX = (highlight.value * size.width - step / 2).coerceIn(0f, size.width - step)
-        drawRoundRect(selectedBackground, Offset(highlightX, 0f), Size(step, size.height), CornerRadius(minOf(step / 2, 8.dp.toPx())))
-        drawLine(grid.copy(alpha = 0.55f), Offset(0f, inset), Offset(size.width, inset), 1.dp.toPx())
-        drawLine(grid, Offset(0f, zero), Offset(size.width, zero), 1.dp.toPx())
-        bars.forEachIndexed { index, (amortized, actual) ->
-            val center = index * step + step / 2
-            val amortizedY = inset + amortized.value.coerceIn(0f, 1f) * plotHeight
-            val paidY = inset + actual.value.coerceIn(0f, 1f) * plotHeight
-            drawRoundRect(costs, Offset(center - barWidth, minOf(zero, amortizedY)), Size(barWidth, kotlin.math.abs(zero - amortizedY)),
-                CornerRadius(barWidth * 0.25f))
-            if (paidY != zero) {
-                val x = center + barWidth / 2
-                drawLine(paid, Offset(x, zero), Offset(x, paidY), minOf(barWidth / 2, 2.dp.toPx()))
-                drawCircle(paid, minOf(barWidth / 2, 4.dp.toPx()), Offset(x, paidY))
+        val axisWidth = minOf(labelWidth + 8.dp, maxWidth * 0.4f)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            TrendPanel("实付净额", currency(bucket.paid), paid, MaterialTheme.colorScheme.tertiary, axisWidth,
+                labelHeight, highlight, focused, plotInput.testTag("trend-paid"))
+            TrendPanel("摊销成本", currency(bucket.amortized), amortized, MaterialTheme.colorScheme.primary, axisWidth,
+                labelHeight, highlight, focused, plotInput.testTag("trend-amortized"))
+            Row(Modifier.fillMaxWidth().padding(start = axisWidth), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(trend.first().label, Modifier.weight(1f), style = axisStyle)
+                if (trend.size > 1) {
+                    Text(trend.last().label, Modifier.weight(1f), style = axisStyle, textAlign = TextAlign.End)
+                }
             }
         }
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(trend.first().label, style = MaterialTheme.typography.labelSmall)
-        if (trend.size > 1) Text(trend.last().label, style = MaterialTheme.typography.labelSmall)
     }
     PeriodArrows(
         label = bucket.label,
@@ -482,19 +477,96 @@ internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String, today:
         previousEnabled = selected > 0,
         nextEnabled = selected < trend.lastIndex,
     )
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(Modifier.size(width = 8.dp, height = 14.dp).background(costs, RoundedCornerShape(2.dp)))
-            Text("摊销 ${currency(bucket.amortized)}", style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+private fun TrendPanel(
+    title: String,
+    selectedAmount: String,
+    scale: TrendScale,
+    color: Color,
+    axisWidth: Dp,
+    labelHeight: Dp,
+    highlight: State<Float>,
+    focused: Boolean,
+    plotInput: Modifier,
+) {
+    val motion = MaterialTheme.motionScheme
+    val bars = scale.positions.map { animateFloatAsState(it, motion.defaultSpatialSpec(), label = title) }
+    val grid = MaterialTheme.colorScheme.outlineVariant
+    val focusOutline = MaterialTheme.colorScheme.outline
+    val selectedBackground = MaterialTheme.colorScheme.surfaceContainerHighest
+    val height = maxOf(76.dp, labelHeight * 3)
+    val tickSpacing = labelHeight / (height - labelHeight)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Column(Modifier.fillMaxWidth()) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(selectedAmount, style = MaterialTheme.typography.titleSmall, color = color)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(Modifier.size(10.dp).background(paid, CircleShape))
-            Text("实付 ${currency(bucket.paid)}", style = MaterialTheme.typography.bodyMedium)
+        Row(Modifier.fillMaxWidth()) {
+            Box(Modifier.width(axisWidth).height(height).padding(end = 8.dp)) {
+                if (scale.topLabel != scale.bottomLabel) {
+                    TrendTick(scale.topLabel, Modifier.align(Alignment.TopEnd))
+                }
+                if (scale.zero > tickSpacing && scale.zero < 1f - tickSpacing) {
+                    TrendTick(scale.zeroLabel, Modifier.align(BiasAlignment(1f, scale.zero * 2f - 1f)))
+                }
+                TrendTick(scale.bottomLabel, Modifier.align(Alignment.BottomEnd))
+            }
+            Canvas(Modifier.weight(1f).height(height).then(plotInput)) {
+                fun x(fraction: Float) = (if (rtl) 1f - fraction else fraction) * size.width
+                val step = size.width / bars.size
+                val barWidth = minOf(step * 0.65f, 16.dp.toPx())
+                val inset = labelHeight.toPx() / 2
+                val plotHeight = size.height - inset * 2
+                val zero = inset + scale.zero * plotHeight
+                val selectedX = (x(highlight.value) - step / 2).coerceIn(0f, size.width - step)
+                val selectionSize = Size(step, size.height)
+                val corner = CornerRadius(minOf(step / 2, 8.dp.toPx()))
+                drawRoundRect(selectedBackground, Offset(selectedX, 0f), selectionSize, corner)
+                if (focused) {
+                    drawRoundRect(focusOutline, Offset(selectedX, 0f), selectionSize, corner, style = Stroke(1.dp.toPx()))
+                }
+                if (scale.zero != 0f && scale.topLabel != scale.bottomLabel) {
+                    drawLine(grid.copy(alpha = 0.55f), Offset(0f, inset), Offset(size.width, inset), 1.dp.toPx())
+                }
+                if (scale.zero != 1f) {
+                    val bottom = size.height - inset
+                    drawLine(grid.copy(alpha = 0.55f), Offset(0f, bottom), Offset(size.width, bottom), 1.dp.toPx())
+                }
+                drawLine(grid, Offset(0f, zero), Offset(size.width, zero), 1.dp.toPx())
+                bars.forEachIndexed { index, position ->
+                    val center = x((index + 0.5f) / bars.size)
+                    val y = inset + position.value.coerceIn(0f, 1f) * plotHeight
+                    drawRoundRect(color, Offset(center - barWidth / 2, minOf(zero, y)), Size(barWidth, abs(zero - y)),
+                        CornerRadius(barWidth * 0.25f))
+                }
+            }
         }
     }
 }
 
-private data class ChartValues(val maximum: BigDecimal, val zero: Float, val values: List<Pair<Float, Float>>)
+@Composable
+private fun TrendTick(label: String, modifier: Modifier) {
+    Text(label, modifier, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+private class TrendScale(amounts: List<BigDecimal>, currencyCode: String) {
+    private val digits = currencyFractionDigits(currencyCode)
+    private val minimum = amounts.min().min(BigDecimal.ZERO).setScale(digits, RoundingMode.FLOOR)
+    private val maximum = amounts.max().max(BigDecimal.ZERO).setScale(digits, RoundingMode.CEILING)
+    private val extent = maximum - minimum
+    val topLabel = displayAmount(maximum, currencyCode)
+    val bottomLabel = displayAmount(minimum, currencyCode)
+    val zeroLabel = displayAmount(BigDecimal.ZERO, currencyCode)
+    val zero = position(BigDecimal.ZERO)
+    val positions = amounts.map(::position)
+
+    private fun position(amount: BigDecimal): Float = if (extent.signum() == 0) 1f
+        else (maximum - amount).divide(extent, MathContext.DECIMAL128).toFloat()
+}
 
 internal fun reportRange(period: ReportPeriod, anchor: Long, customStart: Long, customEnd: Long): ReportRange {
     val date = LocalDate.ofEpochDay(anchor)

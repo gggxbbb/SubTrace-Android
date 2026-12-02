@@ -76,9 +76,9 @@ class AdaptiveShowcaseTest {
             try {
                 ActivityScenario.launch(MainActivity::class.java).use { activity ->
                     val directory = compose.onNodeWithTag("subscription-directory")
-                    compose.waitUntil(20_000) { compose.onAllNodesWithText("本月实付", substring = true).fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(20_000) { compose.onAllNodesWithText("本月已记录实付", substring = true).fetchSemanticsNodes().isNotEmpty() }
                     val dayReport = Reports.calculate(runBlocking { store.state.first() }, today, today + 1)
-                    compose.onAllNodes(hasText("今日摊销", substring = true) and
+                    compose.onAllNodes(hasText("今日已记录摊销", substring = true) and
                         hasText(displayAmount(dayReport.totalAmortized, dayReport.baseCurrency), substring = true)).onFirst()
                         .assertIsDisplayed()
                     directory.assertIsDisplayed()
@@ -107,9 +107,11 @@ class AdaptiveShowcaseTest {
                         val title = compose.onNode(inRow and hasText(first.subscription.name), useUnmergedTree = true)
                         val viewport = compose.onRoot().getUnclippedBoundsInRoot()
                         assertTrue("首条订阅的名称应完整可见", title.getUnclippedBoundsInRoot().bottom <= viewport.bottom)
-                        val amount = first.daily?.let { displayAmount(it, dayReport.baseCurrency) } ?: "金额未知"
-                        val figure = compose.onAllNodes(inRow and hasText(amount), useUnmergedTree = true).onFirst()
-                        assertTrue("首条订阅的金额应完整可见", figure.getUnclippedBoundsInRoot().bottom <= viewport.bottom)
+                        first.daily?.let { daily ->
+                            val amount = displayAmount(daily, dayReport.baseCurrency)
+                            val figure = compose.onAllNodes(inRow and hasText(amount), useUnmergedTree = true).onFirst()
+                            assertTrue("首条订阅的金额应完整可见", figure.getUnclippedBoundsInRoot().bottom <= viewport.bottom)
+                        }
                     }
                     val reportNav = compose.onNode(hasClickAction() and hasText("报表"))
                     val nav = reportNav.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
@@ -130,8 +132,8 @@ class AdaptiveShowcaseTest {
                     capture(profile, "directory")
                     directory.performScrollToNode(selected)
                     compose.onNode(selected).performClick()
-                    compose.waitUntil(15_000) { compose.onAllNodesWithText("累计实付净额").fetchSemanticsNodes().isNotEmpty() }
-                    val detail = compose.onNodeWithText("累计实付净额").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("记一笔").fetchSemanticsNodes().isNotEmpty() }
+                    val detail = compose.onNodeWithText("记一笔").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                     compose.onAllNodesWithText("${dateText(spotify.second.endDay)} 到期", substring = true).onFirst().assertExists()
                     if (widthDp >= 840f) {
                         val list = directory.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
@@ -140,14 +142,14 @@ class AdaptiveShowcaseTest {
                     capture(profile, "detail")
                     if (!wide) compose.onNodeWithContentDescription("返回").performClick()
                     reportNav.performClick()
-                    compose.waitUntil(15_000) { compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("已记录摊销").fetchSemanticsNodes().isNotEmpty() }
                     reportNav.assertIsSelected()
                     val start = LocalDate.ofEpochDay(today).withDayOfMonth(1)
                     val state = runBlocking { store.state.first() }
                     val report = Reports.calculate(state, start.toEpochDay(), today + 1)
                     val paid = displayAmount(report.totalPaid, report.baseCurrency)
                     assertTrue(report.totalPaid.signum() > 0)
-                    compose.onNode(hasText("实付净额") and hasText(paid)).assertIsDisplayed()
+                    compose.onNode(hasText("已记录实付") and hasText(paid)).assertIsDisplayed()
                     capture(profile, "report")
                 }
             } finally {

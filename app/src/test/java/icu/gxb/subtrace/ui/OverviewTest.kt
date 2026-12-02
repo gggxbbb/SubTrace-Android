@@ -24,30 +24,30 @@ class OverviewTest {
     private val state = LedgerState(subscriptions = mapOf(subscription.id to subscription))
 
     @Test
-    fun nearExpiryAndMissingPaymentHaveDirectActions() {
+    fun dateEntryContributesOnlyItsExpiryToTheSummary() {
         val payment = Payment("first", subscription.id, day - 10, day - 10, day + 1, null)
         val overview = ledgerOverview(state.copy(payments = mapOf(payment.id to payment)), day)
         val lines = summaryLines(overview, day)
-        assertEquals(listOf("音乐会员明天到期，续费后请登记", "有 1 笔付款待补金额"), lines.map { it.text })
-        assertEquals(listOf(subscription.id, subscription.id), lines.map { it.subscriptionId })
+        assertEquals(listOf("音乐会员明天到期，续费后请登记"), lines.map { it.text })
+        assertEquals(listOf(subscription.id), lines.map { it.subscriptionId })
     }
 
     @Test
-    fun unknownDailyCostFollowsReportSelectionIndependentlyOfPendingPaymentTasks() {
+    fun datesWithoutAnAmountNeverBecomeSpendingAndBundleCashIsKept() {
         val unknown = Payment("unknown", subscription.id, day, day, day + 2)
         fun overview(sub: Subscription) = ledgerOverview(LedgerState(mapOf(sub.id to sub), mapOf(unknown.id to unknown)), day)
         val archived = overview(subscription.copy(status = SubscriptionStatus.ARCHIVED, reportIncluded = true))
-        assertTrue(archived.hasUnknownCostToday)
-        assertTrue(archived.missingPayments.isEmpty())
+        assertFalse(archived.recent.days.last().hasCost)
+        assertEquals(unknown.endDay, archived.month.services.single().end)
         val excluded = overview(subscription.copy(reportIncluded = false))
-        assertFalse(excluded.hasUnknownCostToday)
-        assertEquals(listOf(unknown), excluded.missingPayments)
+        assertTrue(excluded.month.services.isEmpty())
+        assertTrue(excluded.month.payments.isEmpty())
         val bundle = Bundle("bundle", "联合会员", Money("10", "CNY"), day, day, day + 2)
         val unallocated = Billing.saveBundle(state, bundle, listOf(BundlePart(subscription, day, day + 2)))
         val current = ledgerOverview(unallocated, day)
-        assertTrue(current.hasUnknownCostToday)
-        assertTrue(current.missingPayments.isEmpty())
-        assertFalse(ledgerOverview(unallocated, day + 2).hasUnknownCostToday)
+        assertFalse(current.recent.days.last().hasCost)
+        assertEquals(0, current.monthPaid.compareTo("10".toBigDecimal()))
+        assertEquals(0, current.month.totalAmortized.signum())
     }
 
     @Test

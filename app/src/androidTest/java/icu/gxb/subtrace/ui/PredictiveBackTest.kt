@@ -165,13 +165,14 @@ class PredictiveBackTest {
             val subscriptionName = "边缘手势验收 ${SystemClock.uptimeMillis()}"
             newSubscription.performClick()
             editField("订阅名称", subscriptionName)
+            compose.onNodeWithText("一个月").performScrollTo().performClick()
             compose.onNodeWithText("保存").assertIsDisplayed().performClick()
             waitForDirectory()
             val subscription = hasText(subscriptionName) and hasClickAction()
             directory.performScrollToNode(subscription)
             compose.onNode(subscription).performClick()
-            val paymentButton = hasText("登记付费") and hasClickAction()
-            val amountLabel = "实付金额（可留空）"
+            val paymentButton = hasText("记一笔") and hasClickAction()
+            val amountLabel = "本次实付（可留空）"
             val addPayment = compose.onNode(paymentButton)
             addPayment.performScrollTo().performClick()
             waitForNode(hasText(amountLabel) and hasSetTextAction())

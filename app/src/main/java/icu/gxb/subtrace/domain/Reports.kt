@@ -26,9 +26,12 @@ data class Report(
     val days: List<ReportDay>,
     val baseCurrency: String,
     val unallocated: BigDecimal,
+    val services: List<ReportService>,
 )
 
-data class ReportDay(val day: Long, val amortized: BigDecimal, val paid: BigDecimal)
+data class ReportService(val subscriptionId: String, val name: String, val start: Long?, val end: Long)
+
+data class ReportDay(val day: Long, val amortized: BigDecimal, val paid: BigDecimal, val hasCost: Boolean = false)
 
 data class ReportBucket(
     val startDay: Long,
@@ -49,12 +52,14 @@ data class ReportItem(
     val cost: BigDecimal,
     val daily: BigDecimal,
     val share: BigDecimal?,
+    val planName: String?,
+    val upgradeLoss: Boolean,
 )
 
 data class ReportPayment(
     val day: Long,
     val name: String,
-    val amount: BigDecimal?,
+    val amount: BigDecimal,
     val currency: String,
     val amountBase: BigDecimal,
     val paymentId: String? = null,
@@ -68,6 +73,9 @@ object Reports {
         val dayCount = Math.toIntExact(endExclusive - startDay)
         val activeSubscriptions = state.subscriptions.filterValues { it.includedInReports }
         val paymentsBySubscription = state.payments.values.groupBy(Payment::subscriptionId)
+        val periodsBySubscription = activeSubscriptions.mapValues { (id, subscription) ->
+            PlanPeriods(subscription, paymentsBySubscription[id].orEmpty())
+        }
         val groupedMembers = state.payments.values.filter { it.bundleId != null }.groupBy(Payment::bundleId)
         var unallocated = BigDecimal.ZERO
         val payments = buildList {
@@ -75,12 +83,15 @@ object Reports {
                 if (payment.source == PaymentSource.BUNDLE) continue
                 val subscription = activeSubscriptions[payment.subscriptionId] ?: continue
                 if (payment.paidDay !in startDay until endExclusive) continue
+                if (payment.amount == null && payment.refund == null) continue
                 val net = Billing.paidNet(payment)
+                val original = payment.amount ?: requireNotNull(payment.refund)
+                val plan = periodsBySubscription.getValue(subscription.id).name(payment)
                 add(ReportPayment(
                     day = payment.paidDay,
-                    name = subscription.name,
-                    amount = payment.amount?.amount?.toBigDecimal(),
-                    currency = payment.amount?.currency.orEmpty(),
+                    name = planLabel(subscription.name, plan),
+                    amount = original.amount.toBigDecimal().let { if (payment.amount == null) -it else it },
+                    currency = original.currency,
                     amountBase = state.fx.display(net),
                     paymentId = payment.id,
                 ))
@@ -104,46 +115,45 @@ object Reports {
         val groupedPaid = payments.groupBy(ReportPayment::day).mapValues { (_, rows) -> rows.sumOf(ReportPayment::amountBase) }
 
         val amortizedByDay = Array(dayCount) { BigDecimal.ZERO }
-        val costsBySubscription = activeSubscriptions.values.mapNotNull { subscription ->
-            var cost = BigDecimal.ZERO
-            val segments = Billing.costSegments(
-                subscription,
-                paymentsBySubscription[subscription.id].orEmpty(),
-                startDay,
-                endExclusive,
-            )
+        val recordedDays = BooleanArray(dayCount)
+        data class Group(val subscription: Subscription, val plan: String?, val loss: Boolean)
+        val costs = mutableMapOf<Group, BigDecimal>()
+        for (subscription in activeSubscriptions.values) {
+            val segments = periodsBySubscription.getValue(subscription.id).costs().segments
             for (segment in segments) {
                 val from = maxOf(startDay, segment.startDay)
                 val to = minOf(endExclusive, segment.endDay)
-                if (to <= from || segment.net.signum() == 0) continue
+                if (to <= from) continue
                 val daily = state.fx.display(segment.daily)
-                val canonicalPortion = if (from == segment.startDay && to == segment.endDay) {
-                    segment.net
-                } else {
-                    segment.daily.multiply((to - from).toBigDecimal())
-                }
+                val canonicalPortion = segment.amountBetween(from, to)
                 val portion = state.fx.display(canonicalPortion)
                 for (day in from until to - 1) {
                     val index = (day - startDay).toInt()
+                    recordedDays[index] = true
                     amortizedByDay[index] += daily
                 }
-                amortizedByDay[(to - 1 - startDay).toInt()] += portion - daily.multiply((to - from - 1).toBigDecimal())
-                cost += portion
+                val last = (to - 1 - startDay).toInt()
+                recordedDays[last] = true
+                amortizedByDay[last] += portion - daily.multiply((to - from - 1).toBigDecimal())
+                val group = Group(subscription, segment.planName, segment.upgradeLoss)
+                costs[group] = (costs[group] ?: BigDecimal.ZERO) + portion
             }
-            if (cost.signum() == 0) null else subscription to cost
         }
 
-        val totalAmortized = costsBySubscription.sumOf { (_, cost) -> cost }
-        val sharesAvailable = totalAmortized.signum() > 0 && costsBySubscription.none { (_, cost) -> cost.signum() < 0 }
+        val totalAmortized = costs.values.sumOf { it }
+        val sharesAvailable = totalAmortized.signum() > 0 && costs.values.none { it.signum() < 0 }
         fun share(cost: BigDecimal) = if (sharesAvailable) ratio(cost, totalAmortized) else null
-        val items = costsBySubscription.map { (subscription, cost) ->
+        val items = costs.map { (group, cost) ->
+            val subscription = group.subscription
             ReportItem(
                 id = subscription.id,
-                name = subscription.name,
+                name = planLabel(subscription.name, group.plan) + if (group.loss) " · 升级未抵扣成本" else "",
                 category = subscription.category.ifBlank { "未分类" },
                 cost = cost,
                 daily = ratio(cost, dayCount.toBigDecimal()),
                 share = share(cost),
+                planName = group.plan,
+                upgradeLoss = group.loss,
             )
         }.sortedWith(compareByDescending(ReportItem::cost).thenBy(ReportItem::name).thenBy(ReportItem::id))
         val categories = items.groupBy(ReportItem::category).map { (name, rows) ->
@@ -153,8 +163,27 @@ object Reports {
 
         val days = List(dayCount) { index ->
             val day = startDay + index
-            ReportDay(day, amortizedByDay[index], groupedPaid[day] ?: BigDecimal.ZERO)
+            ReportDay(day, amortizedByDay[index], groupedPaid[day] ?: BigDecimal.ZERO, recordedDays[index])
         }
+        val services = if (items.isEmpty() && payments.isEmpty()) buildList {
+            fun inPeriod(begin: Long, end: Long, onlyExpiry: Boolean) =
+                (begin < endExclusive && end > maxOf(startDay, begin)) || (onlyExpiry && end in startDay until endExclusive)
+            for (subscription in activeSubscriptions.values) {
+                val periods = periodsBySubscription.getValue(subscription.id)
+                for (entry in periods.rows) {
+                    val end = periods.end(entry)
+                    if (inPeriod(entry.startDay, end, entry.onlyExpiry)) {
+                        add(ReportService(subscription.id, planLabel(subscription.name, periods.name(entry)),
+                            entry.startDay.takeUnless { entry.onlyExpiry }, end))
+                    }
+                }
+                periods.enteredEnd()?.let { end ->
+                    if (inPeriod(subscription.startDay, end, true)) {
+                        add(ReportService(subscription.id, subscription.name, null, end))
+                    }
+                }
+            }
+        }.sortedBy(ReportService::end) else emptyList()
 
         return Report(
             startDay = startDay,
@@ -169,8 +198,12 @@ object Reports {
             days = days,
             baseCurrency = state.fx.baseCurrency,
             unallocated = state.fx.display(unallocated),
+            services = services,
         )
     }
+
+    private fun planLabel(name: String, plan: String?): String =
+        if (plan.isNullOrBlank() || plan == name) name else "$name · $plan"
 
     fun itemsCsv(report: Report): String = csv(
         listOf("名称", "类型", "分类", "摊销成本（${report.baseCurrency}）", "日均（${report.baseCurrency}）", "占比%"),
@@ -186,7 +219,7 @@ object Reports {
             listOf(
                 LocalDate.ofEpochDay(payment.day).toString(),
                 payment.name,
-                payment.amount?.csvAmount(payment.currency).orEmpty(),
+                payment.amount.csvAmount(payment.currency),
                 payment.currency,
                 payment.amountBase.csvAmount(report.baseCurrency),
             )

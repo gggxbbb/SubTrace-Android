@@ -150,7 +150,8 @@ internal enum class Page(val title: String) {
 }
 
 @Serializable
-internal data class Screen(val page: Page, val id: String = "", val related: String = "", val renewalDay: Long? = null) : NavKey
+internal data class Screen(val page: Page, val id: String = "", val related: String = "", val renewalDay: Long? = null,
+                           val renewalProof: String? = null) : NavKey
 
 internal val LocalLedgerBottomInset = compositionLocalOf { 0.dp }
 
@@ -278,16 +279,17 @@ internal fun SubTraceApp(
     val showHistory: (RecordKind, String) -> Unit = { kind, id ->
         navigate(Screen(Page.HISTORY, id, kind.name))
     }
-    LaunchedEffect(requestedSubscription, state != null) {
-        val ledger = state
-        if (requestedSubscription != null && ledger != null) {
+    LaunchedEffect(requestedSubscription) {
+        if (requestedSubscription != null) {
+            val ledger = store.state.first()
             home = Page.SUBSCRIPTIONS
             val id = requestedSubscription.subscriptionId
             val subscription = ledger.subscriptions[id]
             val detail = Screen(Page.SUBSCRIPTION, id)
             val day = requestedSubscription.registerFor
-            val register = day != null && ledger.matchesReminder(id, day)
-            val target = if (register) Screen(Page.EDIT_PAYMENT, related = id, renewalDay = day) else detail
+            val proof = requestedSubscription.renewalProof
+            val register = day != null && ledger.matchesReminder(id, day, proof)
+            val target = if (register) Screen(Page.EDIT_PAYMENT, related = id, renewalDay = day, renewalProof = proof) else detail
             if (subscriptions.last() != target) {
                 while (subscriptions.size > 1) subscriptions.removeAt(subscriptions.lastIndex)
                 if (subscription != null) subscriptions.add(detail)
@@ -533,7 +535,8 @@ internal fun SubTraceApp(
                                             }
                                             Page.EDIT_SUBSCRIPTION -> SubscriptionForm(ledger, route.id, actions, back, reminderPermission)
                                             Page.PAYMENT -> PaymentDetail(ledger, route.id, actions, navigate, back, showHistory)
-                                            Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back, route.renewalDay)
+                                            Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back,
+                                                route.renewalDay, route.renewalProof)
                                             Page.BUNDLES -> BundleList(ledger, selectedId, create) { openDetail(Page.BUNDLE, it) }
                                             Page.BUNDLE -> LedgerDetailContent(route.id, primaryDetail && multiPane) { id ->
                                                 BundleDetail(ledger, id, actions, navigate, back, showHistory, closeDetail)
@@ -636,7 +639,7 @@ private fun CreationFab(visible: Boolean, expanded: Boolean, label: String, onCl
 
 private fun screenTitle(screen: Screen): String = when (screen.page) {
     Page.EDIT_SUBSCRIPTION -> if (screen.id.isEmpty()) "新建订阅" else screen.page.title
-    Page.EDIT_PAYMENT -> if (screen.id.isEmpty()) "登记付费" else screen.page.title
+    Page.EDIT_PAYMENT -> if (screen.id.isEmpty()) "记一笔" else "编辑记录"
     Page.EDIT_BUNDLE -> if (screen.id.isEmpty()) "新建联合会员" else screen.page.title
     else -> screen.page.title
 }

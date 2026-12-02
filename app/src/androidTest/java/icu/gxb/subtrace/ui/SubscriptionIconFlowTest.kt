@@ -49,6 +49,7 @@ class SubscriptionIconFlowTest {
                 compose.onNode(row).performClick()
                 fun choose(page: String) {
                     compose.onNodeWithText("编辑").performScrollTo().performClick()
+                    compose.onNodeWithText("更多信息").performScrollTo().performClick()
                     compose.onNodeWithText("订阅图标").performScrollTo().performClick()
                     compose.onNodeWithText(page).performClick()
                 }

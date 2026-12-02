@@ -90,9 +90,10 @@ class ReportFlowTest {
             compose.onNode(hasScrollAction()).performScrollToNode(hasText("完整期间"))
             compose.onNodeWithText("完整期间").performClick()
         }
+        val annualCostLabel = if (date.dayOfYear < date.lengthOfYear()) "完整期间已记录摊销" else "已记录摊销"
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasContentDescription(trendLabel)).fetchSemanticsNodes().isNotEmpty() ||
-                compose.onAllNodesWithText(if (date.dayOfYear < date.lengthOfYear()) "已登记服务摊销" else "摊销成本").fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithText(annualCostLabel).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasScrollAction()).performScrollToNode(hasTestTag("trend-paid"))
         val trend = compose.onNodeWithContentDescription(trendLabel)
@@ -106,7 +107,7 @@ class ReportFlowTest {
         assertEquals(chosenIndex, trend.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current)
         activity.recreate()
         compose.waitUntil(15_000) {
-            compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty() ||
+            compose.onAllNodesWithText(annualCostLabel).fetchSemanticsNodes().isNotEmpty() ||
                 compose.onAllNodes(hasContentDescription(trendLabel)).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(trendLabel))
@@ -115,7 +116,7 @@ class ReportFlowTest {
         compose.onNodeWithText("自定义").performClick()
         compose.onNodeWithText("结束日期（含当天）").assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 10_000) {
-            compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText(annualCostLabel).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasScrollAction()).performScrollToNode(hasText(subscription.category))
         compose.onAllNodesWithText(subscription.category).onFirst().assertIsDisplayed()
@@ -127,11 +128,11 @@ class ReportFlowTest {
         val result = hasText(subscription.name) and hasText("¥77.00") and
             hasText("${subscription.category} · 日均", substring = true) and hasClickAction()
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("已记录摊销").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNode(hasScrollAction()).performScrollToNode(result)
         compose.onNode(result).assertIsDisplayed().performClick()
-        compose.onNodeWithText("累计实付净额").assertIsDisplayed()
+        compose.onNodeWithText("记一笔").assertIsDisplayed()
     }
 
     @Test
@@ -158,7 +159,7 @@ class ReportFlowTest {
                 ActivityScenario.launch(MainActivity::class.java).use {
                     compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
                     compose.onNodeWithText("报表").performClick()
-                    compose.waitUntil(20_000) { compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(20_000) { compose.onAllNodesWithText("已记录摊销").fetchSemanticsNodes().isNotEmpty() }
                     fun openCashRow(name: String) {
                         val list = compose.onNode(hasScrollAction())
                         list.performScrollToNode(hasText("实付流水"))
@@ -196,7 +197,7 @@ class ReportFlowTest {
         compose.onNodeWithText("报表").performClick()
         compose.onNodeWithText("自定义").performClick()
         compose.waitUntil(timeoutMillis = 10_000) {
-            compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("已记录摊销").fetchSemanticsNodes().isNotEmpty()
         }
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val device = UiDevice.getInstance(instrumentation)

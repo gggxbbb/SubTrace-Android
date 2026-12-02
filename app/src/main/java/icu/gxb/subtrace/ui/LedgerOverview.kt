@@ -65,9 +65,6 @@ internal fun summaryLines(overview: Overview, today: Long): List<SummaryLine> = 
         }
         add(SummaryLine("${it.subscription.name}$event", it.subscription.id))
     }
-    if (overview.missingPayments.isNotEmpty()) {
-        add(SummaryLine("有 ${overview.missingPayments.size} 笔付款待补金额", overview.missingPayments.first().subscriptionId))
-    }
     if (isEmpty()) {
         val change = overview.changeFromLastMonth
         when (change.signum()) {
@@ -101,8 +98,9 @@ internal fun AmountFigure(label: String, value: String, large: Boolean = true) {
 internal fun LedgerOverview(overview: Overview, today: Long, compact: Boolean, open: (String) -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var trendDay by rememberSaveable { mutableStateOf<Long?>(null) }
-    val dailyLabel = if (overview.hasUnknownCostToday) "今日摊销（已知金额）" else "今日摊销"
-    val dailyAmount = displayAmount(overview.todayCost, overview.currency)
+    val hasCost = overview.recent.days.last().hasCost
+    val dailyLabel = if (hasCost) "今日已记录摊销" else "今日有效"
+    val dailyAmount = if (hasCost) displayAmount(overview.todayCost, overview.currency) else "${overview.activeCount} 项"
     Column(Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (compact && !expanded) Surface(
@@ -115,7 +113,7 @@ internal fun LedgerOverview(overview: Overview, today: Long, compact: Boolean, o
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("$dailyLabel $dailyAmount", style = MaterialTheme.typography.titleMedium.tabularNumbers())
-                    Text("本月实付 ${displayAmount(overview.monthPaid, overview.currency)}", style = MaterialTheme.typography.bodySmall.tabularNumbers())
+                    if (overview.month.payments.isNotEmpty()) Text("本月已记录实付 ${displayAmount(overview.monthPaid, overview.currency)}", style = MaterialTheme.typography.bodySmall.tabularNumbers())
                 }
                 DisclosureArrow(false)
             }
@@ -148,8 +146,8 @@ internal fun LedgerOverview(overview: Overview, today: Long, compact: Boolean, o
                         }
                     }
                 }
-                Column(Modifier.padding(top = 8.dp)) {
-                    DetailLine("本月实付", displayAmount(overview.monthPaid, overview.currency))
+                if (overview.month.payments.isNotEmpty()) Column(Modifier.padding(top = 8.dp)) {
+                    DetailLine("本月已记录实付", displayAmount(overview.monthPaid, overview.currency))
                 }
                 for (line in summaryLines(overview, today)) {
                     val target = line.subscriptionId
@@ -179,9 +177,11 @@ internal fun LedgerOverview(overview: Overview, today: Long, compact: Boolean, o
         RevealSection(expanded) {
             FormGroup {
                 DetailLine("今日有效", overview.activeCount.toString())
-                DetailLine("近 30 天日均摊销", displayAmount(overview.recent.dailyAverage, overview.currency))
-                Section("近 30 天支出趋势")
-                ReportTrend(overview.recent.trend, overview.currency, today, trendDay) { trendDay = it }
+                if (overview.recent.items.isNotEmpty()) DetailLine("近 30 天日均摊销", displayAmount(overview.recent.dailyAverage, overview.currency))
+                if (overview.recent.trend.any { it.hasAmounts }) {
+                    Section("近 30 天支出趋势")
+                    ReportTrend(overview.recent.trend, overview.currency, today, trendDay) { trendDay = it }
+                }
                 Section("未来 30 天续费日程")
                 if (overview.upcoming.isEmpty()) Text("未来 30 天没有续费日程")
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

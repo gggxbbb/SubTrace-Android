@@ -22,11 +22,18 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
+import icu.gxb.subtrace.data.RecordKind
+import icu.gxb.subtrace.data.RecordRef
+import icu.gxb.subtrace.data.StalePreviewException
+import icu.gxb.subtrace.data.previewBundleChange
+import icu.gxb.subtrace.data.toState
 import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.Money
+import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.Reports
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
@@ -42,6 +49,73 @@ import java.util.UUID
 
 class BundleFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun changingAndRemovingUpgradeSourcePreviewsCostsAndRestoresActualCash() {
+        val key = UUID.randomUUID().toString().take(8)
+        val start = BeijingCalendar.today() - 50
+        val lite = Subscription("lite-$key", "Lite $key", startDay = start)
+        val other = Subscription("other-$key", "独立权益 $key", startDay = start)
+        val purchase = Bundle(key, "升级抵扣 $key", Money("200", "CNY"), start, start, start + 100, allocationRule = AllocationRule.EQUAL)
+        val partIds = setOf(lite.id, other.id)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            val original = runBlocking {
+                store.update("登记原始购买") { state ->
+                    Billing.saveBundle(state, purchase, listOf(lite, other).map { BundlePart(it, start, start + 100) })
+                }
+                store.snapshot.first()
+            }
+            val source = original.state.payments.values.single { it.bundleId == key && it.subscriptionId == lite.id }
+            val target = Payment("upgrade-$key", lite.id, start + 50, start + 50, start + 416, Money("150", "CNY"),
+                planName = "Standard", upgrade = PlanUpgrade(source.id, lite.name))
+            try {
+                runBlocking { store.update("登记个人升级") { it.copy(payments = it.payments + (target.id to target)) } }
+                click("联合会员")
+                enter("搜索联合会员或子订阅", key)
+                find(hasText(purchase.name) and hasClickAction() and !hasSetTextAction()).performClick()
+                click("编辑")
+                enter("实付总额", "240")
+                click("保存")
+                find(hasText("Standard", substring = true)).assertIsDisplayed()
+                assertEquals("200", runBlocking { store.state.first().bundles.getValue(key).total.amount })
+                click("确认分摊")
+                find(hasText("修改历史") and hasClickAction()).assertIsDisplayed()
+                val adjusted = runBlocking { store.state.first() }
+                assertEquals(0, Billing.upgradeBreakdown(lite, adjusted.payments.values, target.id)!!.cost!!.compareTo(210.toBigDecimal()))
+                val stale = adjusted.previewBundleChange(key) { Billing.removeBundle(it, key) }
+                click("编辑")
+                click(lite.name)
+                click("移除")
+                click("保存")
+                find(hasText("保留为独立服务记录", substring = true)).assertIsDisplayed()
+                assertEquals(target, runBlocking { store.state.first().payments.getValue(target.id) })
+                click("确认分摊")
+                find(hasText("修改历史") and hasClickAction()).assertIsDisplayed()
+                runBlocking {
+                    val detached = store.state.first()
+                    assertEquals(target.copy(upgrade = null), detached.payments.getValue(target.id))
+                    assertTrue(runCatching { store.update("提交旧预览", stale::applyTo) }.exceptionOrNull() is StalePreviewException)
+                    val restore = store.previewRestore(original.newestRevision!!.id, RecordRef(RecordKind.BUNDLE, key))
+                    assertTrue(restore.changes.any { it.record == RecordRef(RecordKind.PAYMENT, target.id) })
+                    store.restore(restore)
+                    val restored = store.state.first()
+                    assertEquals(target, restored.payments.getValue(target.id))
+                    assertEquals(0, Billing.upgradeBreakdown(lite, restored.payments.values, target.id)!!.cost!!.compareTo(200.toBigDecimal()))
+                    val forget = restored.previewBundleChange(key) { Billing.removeBundle(it, key) }
+                    store.update("移除联合会员并保留凭证", forget::applyTo)
+                    val receipt = store.parseBackup(store.exportBackup()).records.toState()
+                    assertEquals(target, receipt.payments.getValue(target.id))
+                    assertEquals(0, Billing.upgradeBreakdown(lite, receipt.payments.values, target.id)!!.cost!!.compareTo(200.toBigDecimal()))
+                }
+            } finally {
+                runBlocking { store.update("移除升级抵扣验收记录") { state ->
+                    state.copy(bundles = state.bundles - key, bundleReceipts = state.bundleReceipts - key,
+                        payments = state.payments.filterValues { it.subscriptionId !in partIds }, subscriptions = state.subscriptions - partIds)
+                } }
+            }
+        }
+    }
 
     @Test
     fun bundleSearchRestoresScrollAfterNoMatchesAndLimitsLongTitles() {
@@ -286,6 +360,7 @@ class BundleFlowTest {
                 enter("搜索订阅", key)
                 find(hasText(video.name) and hasClickAction() and !hasSetTextAction()).performClick()
                 click("编辑")
+                click("更多信息")
                 enter("标准价（可留空）", "15")
                 click("保存")
                 find(hasText("标准价将调整联合会员分摊")).assertIsDisplayed()

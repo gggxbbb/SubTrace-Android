@@ -44,6 +44,7 @@ class AppAssociationFlowTest {
         LedgerStore.open(context).use { store ->
             compose.onNodeWithContentDescription("新建订阅").performClick()
             compose.onNodeWithText("订阅名称").performTextReplacement(title)
+            compose.onNodeWithText("一个月").performScrollTo().performClick()
             save()
             compose.waitUntil(15_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("subscription-directory").performScrollToNode(hasText(title))
@@ -54,9 +55,12 @@ class AppAssociationFlowTest {
             val payment = Payment(newId(), sub.id, day, day, day + 30, Money("18", "CNY"))
             runBlocking { store.update("登记会员付款") { it.copy(payments = it.payments + (payment.id to payment)) } }
 
-            fun edit() = compose.onNodeWithText("编辑").performScrollTo().performClick()
+            fun edit() {
+                compose.onNodeWithText("编辑").performScrollTo().performClick()
+                compose.onNodeWithText("更多信息").performScrollTo().performClick()
+            }
             fun verify(expected: String?) {
-                compose.waitUntil(10_000) { compose.onAllNodesWithText("累计实付净额").fetchSemanticsNodes().isNotEmpty() }
+                compose.waitUntil(10_000) { compose.onAllNodesWithText("已记录实付").fetchSemanticsNodes().isNotEmpty() }
                 val snapshot = runBlocking { store.snapshot.first() }
                 val record = snapshot.state.subscriptions.getValue(sub.id)
                 assertEquals(title, record.name)
@@ -127,6 +131,7 @@ class AppAssociationFlowTest {
                 packageCommand(restoreCommand)
                 waitForText("打开应用", true)
                 compose.onNodeWithText("编辑").performScrollTo().performClick()
+                compose.onNodeWithText("更多信息").performScrollTo().performClick()
                 compose.onNodeWithText("更换关联应用").performScrollTo().performClick()
                 compose.onNodeWithText("搜索应用名或软件包名").performTextReplacement(fixture)
                 val item = hasText(fixture) and hasClickAction() and !hasSetTextAction()

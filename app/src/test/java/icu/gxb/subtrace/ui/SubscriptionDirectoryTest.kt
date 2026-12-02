@@ -19,9 +19,9 @@ class SubscriptionDirectoryTest {
 
     @Test
     fun expiryAndUnknownAmountsSortLastInBothDirections() {
-        val lower = SubscriptionRow(sub, 10, "1".toBigDecimal(), "12".toBigDecimal(), 0, false)
-        val higher = SubscriptionRow(sub.copy(id = "music", name = "音乐"), 20, "2".toBigDecimal(), "50".toBigDecimal(), 0, true)
-        val unknown = SubscriptionRow(sub.copy(id = "other", name = "其他"), null, null, null, 1, false)
+        val lower = SubscriptionRow(sub, 10, "1".toBigDecimal(), "12".toBigDecimal(), false)
+        val higher = SubscriptionRow(sub.copy(id = "music", name = "音乐"), 20, "2".toBigDecimal(), "50".toBigDecimal(), true)
+        val unknown = SubscriptionRow(sub.copy(id = "other", name = "其他"), null, null, null, false)
         val rows = listOf(unknown, higher, lower)
         for (sort in listOf(SubscriptionSort.EXPIRY, SubscriptionSort.DAILY, SubscriptionSort.MONTHLY)) {
             assertEquals(listOf(lower, higher, unknown), rows.sortedWith(subscriptionOrder(sort, true, 10)))
@@ -32,13 +32,13 @@ class SubscriptionDirectoryTest {
         assertFalse(unknown.matches(SubscriptionFilter.ACTIVE, 10))
         assertFalse(lower.matches(SubscriptionFilter.ACTIVE, 10))
         assertTrue(higher.matches(SubscriptionFilter.DUE, 10))
-        assertTrue(unknown.matches(SubscriptionFilter.UNKNOWN, 10))
+        assertTrue(unknown.matches(SubscriptionFilter.ALL, 10))
         assertFalse(lower.copy(subscription = sub.copy(status = SubscriptionStatus.ARCHIVED)).matches(SubscriptionFilter.ALL, 10))
     }
 
     @Test
     fun attentionOrderKeepsUpcomingAndRecentRenewalsAheadOfOldAndCancelledEntries() {
-        val due = SubscriptionRow(sub, 100, null, null, 0, false)
+        val due = SubscriptionRow(sub, 100, null, null, false)
         val estimated = due.copy(subscription = sub.copy(id = "estimated"), expiry = null, estimatedDay = 102)
         val recent = due.copy(subscription = sub.copy(id = "recent"), expiry = 99)
         val later = due.copy(subscription = sub.copy(id = "later"), expiry = 130)
@@ -58,7 +58,7 @@ class SubscriptionDirectoryTest {
         val ledger = LedgerState(subscriptions = mapOf(sub.id to sub), payments = mapOf(first.id to first, next.id to next))
         val directory = directoryContent(ledger, 6)
         val row = directory.rows.single()
-        assertEquals(0, row.daily!!.signum())
+        assertNull(row.daily)
         assertEquals(0, row.monthly!!.compareTo("30".toBigDecimal()))
         assertFalse(row.matches(SubscriptionFilter.ACTIVE, 6))
         assertEquals(0, directory.overview.activeCount)

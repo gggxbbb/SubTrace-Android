@@ -65,6 +65,8 @@ class SubscriptionCategoryFlowTest {
                     }
                     compose.onNodeWithContentDescription("新建订阅").performClick()
                     compose.onNode(hasText("订阅名称") and hasSetTextAction()).performScrollTo().performTextReplacement(newName)
+                    compose.onNodeWithText("一个月").performScrollTo().performClick()
+                    compose.onNodeWithText("更多信息").performScrollTo().performClick()
                     compose.onNode(hasText("分类") and hasSetTextAction()).performScrollTo().performTextReplacement("影音")
                     compose.onNode(hasText(source) and hasAnyAncestor(isPopup())).performClick()
                     compose.onNodeWithText("保存").performClick()
@@ -128,8 +130,8 @@ class SubscriptionCategoryFlowTest {
             } finally {
                 runBlocking {
                     store.update("清理分类测试订阅") { state ->
-                        state.copy(subscriptions = state.subscriptions.filterValues { it.id !in fixtures && it.name != newName },
-                            payments = state.payments - payment.id)
+                        val subscriptions = state.subscriptions.filterValues { it.id !in fixtures && it.name != newName }
+                        state.copy(subscriptions = subscriptions, payments = state.payments.filterValues { it.subscriptionId in subscriptions })
                     }
                 }
             }

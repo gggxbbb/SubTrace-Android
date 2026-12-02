@@ -14,8 +14,10 @@ internal fun Subscription.withStatus(next: SubscriptionStatus): Subscription =
 
 internal fun Subscription.isEffectiveOn(day: Long, payments: Collection<Payment>): Boolean {
     if (status != SubscriptionStatus.ACTIVE) return false
-    if (mode == TrackingMode.DATE_ONLY && expiryDay != null && day < expiryDay) return true
-    return payments.any { it.subscriptionId == id && day in it.startDay until it.endDay }
+    val periods = PlanPeriods(this, payments)
+    val entered = periods.enteredEnd()
+    if (mode == TrackingMode.DATE_ONLY && entered != null && day < entered) return true
+    return periods.rows.any { day in it.startDay until periods.end(it) }
 }
 
 internal fun isEstimatedRenewal(subscription: Subscription, payments: Collection<Payment>): Boolean =

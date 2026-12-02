@@ -146,7 +146,7 @@ class FormAccessibilityTest {
         }
         var scheme by mutableStateOf(schemes.first())
         val selected = hasText(expired.name) and hasClickAction()
-        val statusText = "已到期 · ${dateText(day - 1)} · 待补金额"
+        val statusText = "已到期 · ${dateText(day - 1)}"
         try {
             compose.setContent {
                 CompactLargeText {

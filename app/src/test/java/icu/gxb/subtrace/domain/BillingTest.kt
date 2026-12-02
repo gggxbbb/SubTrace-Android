@@ -68,7 +68,7 @@ class BillingTest {
         val known = Payment("known", "sub", start + 5, start + 5, start + 10, cny("100"), refund = cny("25"))
         val payments = listOf(unknown, known)
 
-        assertTrue(Billing.costUnknownOn(subscription, payments, start + 4))
+        assertFalse(Billing.costUnknownOn(subscription, payments, start + 4))
         assertFalse(Billing.costUnknownOn(subscription, payments, start + 5))
         assertEquals(0, Billing.costOn(subscription, payments, start + 4).signum())
         assertEquals(0, Billing.costOn(subscription, payments, start + 5).compareTo(BigDecimal("15")))

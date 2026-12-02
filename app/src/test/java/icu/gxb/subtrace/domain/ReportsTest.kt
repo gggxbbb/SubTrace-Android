@@ -10,6 +10,62 @@ import java.time.LocalDate
 
 class ReportsTest {
     @Test
+    fun upgradesSeparateOriginalCashPlanCostsAndMerchantCreditInReportsAndCsv() {
+        val start = day("2028-01-01")
+        val upgradeDay = day("2028-07-02")
+        val end = day("2029-07-02")
+        val sub = Subscription("service", "云服务", startDay = start)
+        val lite = Payment("old", sub.id, start, start, day("2029-01-01"), cny("100"))
+        val standard = Payment("next", sub.id, upgradeDay - 1, upgradeDay, end, cny("160"), planName = "Standard",
+            upgrade = PlanUpgrade(lite.id, "Lite", cny("40")))
+        val ledger = LedgerState(mapOf(sub.id to sub), listOf(lite, standard).associateBy(Payment::id))
+        val full = Reports.calculate(ledger, start, end)
+        assertAmount("260", full.totalPaid)
+        assertAmount("260", full.totalAmortized)
+        assertAmount("260", full.days.sumOf(ReportDay::amortized))
+        assertAmount("260", full.trend.sumOf(ReportBucket::amortized))
+        assertAmount("200", full.items.single { it.planName == "Standard" }.cost)
+        assertAmount("50", full.items.single { it.planName == "Lite" && !it.upgradeLoss }.cost)
+        assertAmount("10", full.items.single(ReportItem::upgradeLoss).cost)
+        val before = Reports.calculate(ledger, start, upgradeDay)
+        assertAmount("50", before.totalAmortized)
+        assertAmount("260", before.totalPaid)
+        val csv = CSVFormat.RFC4180.parse(StringReader(Reports.paymentsCsv(full).drop(1))).use { it.records.drop(1) }
+        assertEquals(listOf("100.00", "160.00"), csv.map { it[2] })
+        assertEquals(listOf("云服务 · Lite", "云服务 · Standard"), csv.map { it[1] })
+        val costs = CSVFormat.RFC4180.parse(StringReader(Reports.itemsCsv(full).drop(1))).use { it.records.drop(1) }
+        assertEquals(setOf("50.00", "10.00", "200.00"), costs.map { it[3] }.toSet())
+        val foreign = Reports.calculate(ledger.switchBase("USD", "5"), start, end)
+        assertAmount("52", foreign.totalPaid)
+        assertAmount("40", foreign.items.single { it.planName == "Standard" }.cost)
+    }
+
+    @Test
+    fun thirtyDateOnlySubscriptionsPreserveDatesAndOnlyRecordedPaymentsEnterTheCashCsv() {
+        val start = day("2028-01-01")
+        val subs = (1..30).map { Subscription("s$it", "服务$it", startDay = start) }
+        val cards = subs.map { Payment("date-${it.id}", it.id, start, start, start + 30, onlyExpiry = true) }
+        val state = LedgerState(subs.associateBy(Subscription::id), cards.associateBy(Payment::id))
+        val dates = Reports.calculate(state, start, start + 30)
+        assertEquals(30, dates.services.size)
+        assertTrue(dates.items.isEmpty() && dates.payments.isEmpty())
+        assertTrue(dates.days.none(ReportDay::hasCost))
+        val expired = cards.first().copy(startDay = start + 50)
+        val backdated = Reports.calculate(state.copy(payments = mapOf(expired.id to expired)), start + 30, start + 31)
+        assertEquals(start + 30, backdated.services.single().end)
+        assertTrue(backdated.payments.isEmpty())
+        for (amount in listOf("0", "30")) {
+            val renewal = Payment("renew", subs.first().id, start + 30, start + 30, start + 60, cny(amount))
+            val report = Reports.calculate(state.copy(payments = state.payments + (renewal.id to renewal)), start, start + 60)
+            assertAmount(amount, report.items.single().cost)
+            assertAmount(amount, report.totalPaid)
+            assertEquals(renewal.id, report.payments.single().paymentId)
+            assertEquals(30, report.days.count(ReportDay::hasCost))
+            assertEquals(2, CSVFormat.RFC4180.parse(StringReader(Reports.paymentsCsv(report).drop(1))).use { it.records.size })
+        }
+    }
+
+    @Test
     fun sharesAreAbsentForMixedSignedSubscriptionsEvenInsideTheSameCategory() {
         val day = day("2026-12-02")
         val gain = Subscription("gain", "已退订阅", "娱乐", day)
@@ -133,7 +189,7 @@ class ReportsTest {
         assertEquals("1234.50", itemRows[1][3])
         assertEquals(name, paymentRows[1][1])
         assertEquals("1234.50", paymentRows[1][2])
-        assertEquals("", paymentRows[2][2])
+        assertEquals(2, paymentRows.size)
 
         val kwd = state.switchBase("KWD", "20")
         val yen = known.copy(amount = kwd.money("123", "JPY", "1.234"))

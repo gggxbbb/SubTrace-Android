@@ -5,11 +5,14 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.LedgerState
@@ -40,6 +43,26 @@ class BusinessDayUiTest {
         compose.runOnIdle { day.longValue = december31 + 2 }
         awaitText("视频会员已于 2027-01-01 到期，续费后请登记")
         compose.onNodeWithText("14 天内到期 0").assertDoesNotExist()
+    }
+
+    @Test
+    fun dateOnlyReportShowsTheServiceDates() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val sub = Subscription("reading", "阅读年卡", startDay = december31 - 20)
+        val period = Payment("period", sub.id, december31 - 20, december31 - 20, december31 + 10)
+        val ledger = LedgerState(subscriptions = mapOf(sub.id to sub), payments = mapOf(period.id to period))
+        LedgerStore.open(context).use { store ->
+            compose.setContent {
+                val scope = rememberCoroutineScope()
+                val actions = remember { LedgerActions(store, scope, SnackbarHostState()) { RenewalReminders.scanSoon(context) } }
+                ReportScreen(ledger, actions, december31) {}
+            }
+            awaitText("本期间没有已记录的支出")
+            compose.onNodeWithText("已记录实付").assertDoesNotExist()
+            compose.onNodeWithText("¥0.00", substring = true).assertDoesNotExist()
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("阅读年卡"))
+            compose.onNodeWithText("2026-12-11 至 2027-01-10").assertIsDisplayed()
+        }
     }
 
     @Test

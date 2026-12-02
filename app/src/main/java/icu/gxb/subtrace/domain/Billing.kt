@@ -27,9 +27,28 @@ private data class SplitRule(val subscriptionId: String, val weight: String?, va
 internal data class CostSegment(
     val startDay: Long,
     val endDay: Long,
-    val net: BigDecimal,
+    private val originalNet: BigDecimal,
+    val paymentId: String,
+    val planName: String?,
+    val upgradeLoss: Boolean = false,
+    private val originalEndDay: Long = endDay,
 ) {
-    val daily: BigDecimal get() = net.divide((endDay - startDay).toBigDecimal(), MathContext.DECIMAL128)
+    val daily: BigDecimal get() = originalNet.divide((originalEndDay - startDay).toBigDecimal(), MathContext.DECIMAL128)
+    val net: BigDecimal get() = amountBetween(startDay, endDay)
+
+    fun amountBetween(from: Long, to: Long): BigDecimal {
+        val first = maxOf(from, startDay)
+        val last = minOf(to, endDay)
+        if (first >= last) return BigDecimal.ZERO
+        return accumulated(last) - accumulated(first)
+    }
+
+    private fun accumulated(day: Long): BigDecimal = when (day) {
+        startDay -> BigDecimal.ZERO
+        originalEndDay -> originalNet
+        else -> originalNet.multiply((day - startDay).toBigDecimal())
+            .divide((originalEndDay - startDay).toBigDecimal(), MathContext.DECIMAL128)
+    }
 }
 
 object Billing {
@@ -55,10 +74,30 @@ object Billing {
     }
 
     fun expiry(subscription: Subscription, payments: Collection<Payment>): Long? {
-        val lastEnd = payments.filter { it.subscriptionId == subscription.id }.maxOfOrNull(Payment::endDay)
-        val entered = subscription.expiryDay ?: return lastEnd
-        return if (lastEnd == null) entered else maxOf(entered, lastEnd)
+        val periods = PlanPeriods(subscription, payments)
+        return listOfNotNull(periods.enteredEnd(), periods.rows.maxOfOrNull(periods::end)).maxOrNull()
     }
+
+    fun effectiveEnd(subscription: Subscription, payment: Payment, payments: Collection<Payment>): Long =
+        PlanPeriods(subscription, payments).end(payment)
+
+    fun planName(subscription: Subscription, payment: Payment, payments: Collection<Payment>): String =
+        PlanPeriods(subscription, payments).name(payment)
+
+    fun currentPlan(subscription: Subscription, payments: Collection<Payment>, day: Long): String =
+        PlanPeriods(subscription, payments).currentPlan(day)
+
+    fun upgradeSources(subscription: Subscription, payments: Collection<Payment>, day: Long,
+                       editingId: String? = null): List<UpgradeSource> =
+        PlanPeriods(subscription, payments).sources(day, editingId)
+
+    fun upgradeBreakdown(subscription: Subscription, payments: Collection<Payment>, paymentId: String): UpgradeBreakdown? =
+        PlanPeriods(subscription, payments).costs().upgrades[paymentId]
+
+    fun renewalEnd(subscription: Subscription, payments: Collection<Payment>, startDay: Long,
+                   planName: String? = null, term: ServiceTerm? = null, upgrade: Boolean = false,
+                   sourcePaymentId: String? = null): Long? =
+        PlanPeriods(subscription, payments).renewalEnd(startDay, planName, term, upgrade, sourcePaymentId)
 
     fun nextPaymentStart(subscription: Subscription, payments: Collection<Payment>): Long =
         expiry(subscription, payments) ?: subscription.startDay
@@ -90,6 +129,9 @@ object Billing {
         val updated = state.payments.toMutableMap()
         for (payment in ordered.drop(startingIndex + 1)) {
             val shiftedEnd = endDay + (payment.endDay - payment.startDay)
+            require(!payment.onlyExpiry || payment.startDay == endDay) { "仅记录到期日的权益没有可顺延的购买期限" }
+            require(payment.startDay == endDay || (payment.upgrade == null &&
+                ordered.none { it.upgrade?.sourcePaymentId == payment.id })) { "请在套餐变更中调整关联的服务日期" }
             updated[payment.id] = payment.copy(startDay = endDay, endDay = shiftedEnd)
             endDay = shiftedEnd
         }
@@ -274,7 +316,14 @@ object Billing {
             require(id == payment.id && id.isNotBlank()) { "付费记录标识无效" }
             require(payment.subscriptionId in state.subscriptions) { "付费记录所属的订阅不存在" }
             validDay(payment.paidDay)
-            validPeriod(payment.startDay, payment.endDay)
+            if (payment.onlyExpiry) {
+                validDay(payment.startDay)
+                validDay(payment.endDay)
+                require(payment.amount == null && payment.upgrade == null && payment.term == null) { "记录实付或升级时请确认服务区间" }
+            } else validPeriod(payment.startDay, payment.endDay)
+            require(payment.planName == null || payment.planName.isNotBlank()) { "请填写套餐名称" }
+            require(payment.term == null || payment.term.count > 0) { "购买期限必须大于零" }
+            payment.upgrade?.merchantCredit?.let(::validateMoney)
             payment.amount?.let(::validateMoney)
             validateRefund(payment.refund, payment.amount != null)
             if (payment.bundleId != null) {
@@ -328,6 +377,9 @@ object Billing {
         require(state.payments.values.none { it.source == PaymentSource.BUNDLE && it.bundleId == null && it.id !in detachedIds }) {
             "分摊记录缺少购买凭证"
         }
+        state.payments.values.filter { it.upgrade != null }.map(Payment::subscriptionId).toSet().forEach { id ->
+            PlanPeriods(state.subscriptions.getValue(id), state.payments.values).validateUpgrades()
+        }
         state.fx.validate()
         for ((code, rate) in state.rates) {
             require(rate.currency == code && currencyCode.matches(code) && code != state.fx.baseCurrency) { "汇率币种无效" }
@@ -336,11 +388,12 @@ object Billing {
     }
 
     fun costOn(subscription: Subscription, payments: Collection<Payment>, day: Long): BigDecimal {
-        return costSegments(subscription, payments, day, day + 1).sumOf(CostSegment::daily)
+        return costSegments(subscription, payments, day, day + 1).sumOf { it.amountBetween(day, day + 1) }
     }
 
     fun costUnknownOn(subscription: Subscription, payments: Collection<Payment>, day: Long): Boolean {
-        return payments.any { it.subscriptionId == subscription.id && it.amount == null && day in it.startDay until it.endDay }
+        val periods = PlanPeriods(subscription, payments)
+        return periods.rows.any { it.source == PaymentSource.BUNDLE && it.amount == null && day in it.startDay until periods.end(it) }
     }
 
     internal fun costSegments(
@@ -349,9 +402,7 @@ object Billing {
         startDay: Long,
         endDay: Long,
     ): List<CostSegment> {
-        return payments.filter { it.subscriptionId == subscription.id && it.amount != null &&
-            it.startDay < endDay && startDay < it.endDay
-        }.map { CostSegment(it.startDay, it.endDay, paidNet(it)) }
+        return PlanPeriods(subscription, payments).costs().segments.filter { it.startDay < endDay && startDay < it.endDay }
     }
 
     internal fun paidNet(payment: Payment): BigDecimal {
@@ -422,6 +473,7 @@ object Billing {
             validateMoneyEdit(payment.bundleWeight, previous?.bundleWeight, historical?.bundleWeight)
             validateMoneyEdit(payment.bundleFixed, previous?.bundleFixed, historical?.bundleFixed)
             validateMoneyEdit(payment.refund, previous?.refund, historical?.refund)
+            validateMoneyEdit(payment.upgrade?.merchantCredit, previous?.upgrade?.merchantCredit, historical?.upgrade?.merchantCredit)
             validateRefundEdit(payment.refundFacts(), previous?.refundFacts(), historical?.refundFacts())
         }
         for ((id, receipt) in after.bundleReceipts) {
@@ -479,7 +531,7 @@ object Billing {
         if (refund == null) return
         validateMoney(refund)
         require(amountKnown || (refund.amount.toBigDecimal().signum() == 0 && refund.base.toBigDecimal().signum() == 0)) {
-            "请先补录付费金额，再填写退款金额"
+            "现金退款需要对应的实付金额"
         }
     }
 

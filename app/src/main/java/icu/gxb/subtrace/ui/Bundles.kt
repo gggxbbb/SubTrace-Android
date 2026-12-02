@@ -45,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.nonInteractiveScrollbar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.RecordKind
+import icu.gxb.subtrace.data.PlanChangePreview
+import icu.gxb.subtrace.data.previewBundleChange
 import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
@@ -185,7 +188,7 @@ internal fun BundleDetail(
 ) {
     val bundle = state.bundles[id] ?: return EmptyPage("找不到联合会员")
     val payments = state.payments.values.filter { it.bundleId == id }.sortedBy { state.subscriptions[it.subscriptionId]?.name }
-    var confirmingDeletion by rememberSaveable(id) { mutableStateOf(false) }
+    var deletionStamp by rememberSaveable(id) { mutableStateOf<String?>(null) }
     ScrollPage {
         val pending = Billing.unallocated(bundle, payments)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -229,8 +232,9 @@ internal fun BundleDetail(
                         leadingContent = { SubscriptionAvatar(subscription) },
                         supportingContent = {
                             Column {
-                                Text(payment.amount?.let(::moneyText) ?: "待确定分摊额")
-                                Text("${dateText(payment.startDay)} 至 ${dateText(payment.endDay)}")
+                                payment.amount?.let { Text(moneyText(it)) }
+                                val actualEnd = Billing.effectiveEnd(subscription, payment, state.payments.values)
+                                Text("${dateText(payment.startDay)} 至 ${dateText(actualEnd)}")
                                 if (stackAction) paymentAction()
                             }
                         }, trailingContent = if (stackAction) null else paymentAction) { Text(subscription.name) }
@@ -248,19 +252,33 @@ internal fun BundleDetail(
                     current.copy(bundles = current.bundles + (id to entry.copy(archived = archive)))
                 }
             }
-            ManagementAction("删除", Icons.Rounded.Delete, 1, 2, !actions.busy, destructive = true) { confirmingDeletion = true }
+            ManagementAction("删除", Icons.Rounded.Delete, 1, 2, !actions.busy, destructive = true) {
+                deletionStamp = fingerprint(Json.encodeToString(state))
+            }
         }
     }
-    if (confirmingDeletion) {
+    if (deletionStamp != null) {
+        val preview = remember(state, deletionStamp) {
+            if (fingerprint(Json.encodeToString(state)) == deletionStamp)
+                state.previewBundleChange(id) { Billing.removeBundle(it, id) } else null
+        }
+        if (preview == null) {
+            LaunchedEffect(deletionStamp) { deletionStamp = null; actions.tell("账本已更新，请重新预览") }
+            return
+        }
+        val linked = preview.affectedPaymentIds.mapNotNull(state.payments::get).filter { it.upgrade != null }
+        val retained = if (linked.isEmpty()) "" else "\n相关升级继续生效 · " + linked.joinToString("、") {
+            "${it.planName}（${dateText(it.startDay)}）"
+        }
         ConfirmDialog(
             title = "删除联合会员",
-            message = "删除「${bundle.name}」后，账本保留实付、待分摊余额和子订阅的付费记录。",
+            message = "删除「${bundle.name}」后，账本保留实付、待分摊余额和子订阅的付费记录。$retained",
             confirm = "删除",
-            dismiss = { confirmingDeletion = false },
+            dismiss = { deletionStamp = null },
             destructive = true,
         ) {
-            confirmingDeletion = false
-            actions.updateWithUndo("删除联合会员 ${bundle.name}", "已删除联合会员", done = back) { Billing.removeBundle(it, id) }
+            deletionStamp = null
+            actions.updateWithUndo("删除联合会员 ${bundle.name}", "已删除联合会员", done = back, transform = preview::applyTo)
         }
     }
 }
@@ -363,14 +381,14 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             add("移除 · ${state.subscriptions.getValue(removed).name}")
         }
     }
-    var reviewing by rememberSaveable(id) { mutableStateOf(false) }
-    fun save() {
+    var reviewStamp by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    fun prepare(): PlanChangePreview {
         val bundle = Bundle(purchaseId, name.trim(), state.money(amount, currency, base, existing?.total),
             paid, start, end, existing?.archived ?: false, rule)
         val parts = drafts.map { it.part(state, rule) }
         val linked = drafts.filter(BundleMemberDraft::existing).map(BundleMemberDraft::id)
         val reviewedAllocation = allocation
-        actions.update(if (existing == null) "新建联合会员 ${bundle.name}" else "编辑联合会员 ${bundle.name}", done = back) { current ->
+        return state.previewBundleChange(purchaseId, parts.mapTo(mutableSetOf()) { it.subscription.id }) { current ->
             val currentMembers = current.payments.values.filter { it.bundleId == purchaseId }.associateBy(Payment::subscriptionId)
             require(current.bundles[purchaseId] == existing && currentMembers == previousMembers) { "联合会员已更新，请重新打开" }
             require(linked.all(current.subscriptions::containsKey)) { "关联的订阅已变更，请重新选择" }
@@ -378,6 +396,10 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             require(Billing.allocateBundle(bundle.total, currentParts, bundle.allocationRule) == reviewedAllocation) { "分摊金额已变化，请重新核对" }
             Billing.saveBundle(current, bundle, currentParts, refundExcesses)
         }
+    }
+    fun save(preview: PlanChangePreview) {
+        val description = if (existing == null) "新建联合会员" else "编辑联合会员"
+        actions.update("$description ${name.trim()}", done = back, transform = preview::applyTo)
     }
 
     ScrollPage {
@@ -402,7 +424,7 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
         SelectField("剩余金额分摊方式", rule, choices, ::allocationRuleText) { rule = it }
         for ((index, draft) in drafts.withIndex()) {
             val estimated = allocation?.amounts?.get(index)
-            val share = if (allocation != null) estimated?.let(::moneyText) ?: "待确定" else null
+            val share = estimated?.let(::moneyText)
             key(draft.id) {
                 val issues = if (submitted) memberErrors.getValue(draft.id) else emptyMap()
                 MemberForm(draft, state.fx.baseCurrency, share, rule, !draft.existing || drafts.size == 1,
@@ -443,13 +465,37 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
                 errors.reveal(firstError)
                 return@BindFormSave
             }
-            if (changes.isEmpty()) save() else reviewing = true
+            var preview: PlanChangePreview? = null
+            val failure = inputError { preview = prepare() }
+            if (failure != null) actions.tell(failure) else {
+                val draft = requireNotNull(preview)
+                if (changes.isEmpty() && !draft.requiresReview) save(draft)
+                else reviewStamp = fingerprint(Json.encodeToString(state))
+            }
         }
     }
-    if (reviewing && changes.isNotEmpty() && allocationError == null) {
-        ConfirmDialog("确认调整分摊", changes.joinToString("\n"), "确认分摊", { reviewing = false }) {
-            reviewing = false
-            save()
+    if (reviewStamp != null) {
+        val preview = remember(state, reviewStamp) {
+            if (fingerprint(Json.encodeToString(state)) == reviewStamp) prepare() else null
+        }
+        if (preview == null) {
+            LaunchedEffect(reviewStamp) { reviewStamp = null; actions.tell("账本已更新，请重新预览") }
+        } else {
+            val details = buildList {
+                addAll(changes)
+                for (id in preview.affectedPaymentIds) {
+                    val old = preview.before.payments[id] ?: continue
+                    val entry = preview.after.payments[id] ?: continue
+                    if (old.upgrade != null && entry.upgrade == null) {
+                        add("「${old.planName}」保留为独立服务记录，原套餐抵扣转入修改历史。")
+                    }
+                }
+                if (preview.requiresReview) add(preview.describeEntries(preview.effects.mapTo(mutableSetOf()) { it.paymentId }))
+            }
+            ConfirmDialog("确认调整分摊", details.filter(String::isNotBlank).joinToString("\n"), "确认分摊", { reviewStamp = null }) {
+                reviewStamp = null
+                save(preview)
+            }
         }
     }
     if (choosing) {

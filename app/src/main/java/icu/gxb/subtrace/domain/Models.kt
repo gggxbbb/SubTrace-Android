@@ -59,6 +59,16 @@ data class Subscription(
 )
 
 @Serializable
+data class ServiceTerm(val unit: CycleUnit, val count: Int = 1)
+
+@Serializable
+data class PlanUpgrade(
+    val sourcePaymentId: String?,
+    val previousPlan: String,
+    val merchantCredit: Money? = null,
+)
+
+@Serializable
 data class Payment(
     val id: String,
     val subscriptionId: String,
@@ -73,6 +83,10 @@ data class Payment(
     val bundleWeight: Money? = null,
     val bundleFixed: Money? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val confirmedRefundExcess: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val planName: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val upgrade: PlanUpgrade? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val onlyExpiry: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val term: ServiceTerm? = null,
 ) {
     val refundedBase: String get() = refund?.base ?: "0"
 }

@@ -1,0 +1,165 @@
+package icu.gxb.subtrace.domain
+
+import java.math.BigDecimal
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.temporal.ChronoUnit
+
+data class UpgradeSource(val paymentId: String?, val planName: String, val startDay: Long, val endDay: Long)
+
+data class UpgradeBreakdown(
+    val remaining: BigDecimal?,
+    val transfer: BigDecimal?,
+    val loss: BigDecimal?,
+    val discount: BigDecimal?,
+    val cost: BigDecimal?,
+)
+
+internal data class PlanCosts(val segments: List<CostSegment>, val upgrades: Map<String, UpgradeBreakdown>)
+
+internal class PlanPeriods(private val subscription: Subscription, payments: Collection<Payment>) {
+    val rows = payments.filter { it.subscriptionId == subscription.id }
+    private val byId = rows.associateBy(Payment::id)
+    private val upgrades = rows.filter { it.upgrade != null }
+    private val successor = upgrades.associateBy { requireNotNull(it.upgrade).sourcePaymentId }
+
+    fun end(payment: Payment): Long = minOf(payment.endDay, successor[payment.id]?.startDay ?: payment.endDay)
+
+    fun enteredEnd(): Long? = subscription.expiryDay?.let { minOf(it, successor[null]?.startDay ?: it) }
+
+    fun name(payment: Payment): String = payment.planName ?: successor[payment.id]?.upgrade?.previousPlan ?: subscription.name
+
+    fun currentPlan(day: Long): String {
+        val available = rows.filter { it.startDay <= day && (end(it) > it.startDay || it.onlyExpiry) }
+        val recent = compareBy(Payment::startDay, { it.upgrade != null }, Payment::id)
+        return (available.filter { day < end(it) }.maxWithOrNull(recent) ?: available.maxWithOrNull(recent))
+            ?.let(::name) ?: successor[null]?.upgrade?.previousPlan ?: subscription.name
+    }
+
+    fun sources(day: Long, editingId: String?): List<UpgradeSource> {
+        val descendants = mutableSetOf<String>()
+        var next = editingId
+        while (next != null && descendants.add(next)) next = successor[next]?.id
+        val available = rows.filter { payment ->
+            val usedBy = successor[payment.id]
+            payment.id !in descendants && (usedBy == null || usedBy.id == editingId) && canSurrender(payment, day)
+        }.map { UpgradeSource(it.id, name(it), it.startDay, it.endDay) }
+        val entered = subscription.expiryDay
+        val original = successor[null]
+        val dateOnly = if (entered != null && day < entered && (original == null || original.id == editingId))
+            UpgradeSource(null, original?.upgrade?.previousPlan ?: subscription.name, subscription.startDay, entered) else null
+        return (available + listOfNotNull(dateOnly)).sortedWith(compareBy(UpgradeSource::startDay, UpgradeSource::endDay, UpgradeSource::paymentId))
+    }
+
+    private fun canSurrender(payment: Payment, day: Long): Boolean =
+        day < payment.endDay && (payment.startDay <= day ||
+            (!payment.onlyExpiry && payment.upgrade == null && payment.paidDay <= day))
+
+    fun validateUpgrades() {
+        require(successor.size == upgrades.size) { "同一项旧权益只能用于一次折算升级" }
+        for (payment in upgrades) {
+            val change = requireNotNull(payment.upgrade)
+            require(!payment.planName.isNullOrBlank() && change.previousPlan.isNotBlank()) { "请填写原套餐与新套餐名称" }
+            require(payment.source != PaymentSource.BUNDLE && payment.bundleId == null) { "请单独登记升级时实际支付的金额" }
+            if (change.sourcePaymentId == null) {
+                require(subscription.expiryDay != null && payment.startDay < subscription.expiryDay) { "原订阅的日期权益未覆盖升级日" }
+            } else {
+                val old = byId[change.sourcePaymentId]
+                require(old != null && old.id != payment.id && canSurrender(old, payment.startDay)) { "所选旧权益无法在该日期折算升级" }
+            }
+        }
+        orderedRows()
+    }
+
+    private fun orderedRows(): List<Payment> {
+        if (upgrades.isEmpty()) return rows
+        val result = mutableListOf<Payment>()
+        for (root in rows.filter { it.upgrade?.sourcePaymentId == null }) {
+            var current: Payment? = root
+            while (current != null) {
+                result += current
+                current = successor[current.id]
+            }
+        }
+        require(result.size == rows.size) { "升级关联存在循环、重复或缺少原记录" }
+        return result
+    }
+
+    fun costs(): PlanCosts {
+        val segments = mutableListOf<CostSegment>()
+        val changes = mutableMapOf<String, UpgradeBreakdown>()
+        val remainder = mutableMapOf<String, BigDecimal>()
+        for (payment in orderedRows()) {
+            val cash = payment.amount?.let { Billing.paidNet(payment) }
+            var cost = cash
+            payment.upgrade?.let { change ->
+                val remaining = change.sourcePaymentId?.let(remainder::get)
+                val credit = change.merchantCredit?.base?.toBigDecimal()
+                val transfer = remaining?.max(BigDecimal.ZERO)?.let { if (credit == null) it else it.min(credit) }
+                val loss = if (remaining != null && transfer != null) remaining - transfer else null
+                val discount = if (credit != null && transfer != null) credit - transfer else null
+                if (transfer != null && transfer.signum() > 0) cost = (cash ?: BigDecimal.ZERO) + transfer
+                changes[payment.id] = UpgradeBreakdown(remaining, transfer, loss, discount, cost)
+                if (loss != null && loss.signum() != 0) {
+                    segments += CostSegment(payment.startDay, payment.startDay + 1, loss,
+                        requireNotNull(change.sourcePaymentId), change.previousPlan, upgradeLoss = true)
+                }
+            }
+            val knownCost = cost ?: continue
+            val effectiveEnd = end(payment)
+            val used = if (effectiveEnd > payment.startDay) {
+                val segment = CostSegment(payment.startDay, effectiveEnd, knownCost, payment.id, name(payment),
+                    originalEndDay = payment.endDay)
+                segments += segment
+                segment.net
+            } else BigDecimal.ZERO
+            if (payment.id in successor) remainder[payment.id] = knownCost - used
+        }
+        return PlanCosts(segments, changes)
+    }
+
+    fun renewalEnd(start: Long, requestedPlan: String?, selectedTerm: ServiceTerm?, upgrade: Boolean, sourceId: String?): Long? {
+        val target = requestedPlan ?: currentPlan(start)
+        val candidates = rows.filter { !it.onlyExpiry && name(it) == target && it.startDay < start && end(it) > it.startDay }
+            .sortedWith(compareByDescending<Payment> { it.startDay }.thenByDescending { it.id })
+        val legacyTerm = if (subscription.mode == TrackingMode.CYCLE) ServiceTerm(subscription.cycleUnit, subscription.cycleCount) else null
+        val last = if (upgrade && sourceId != null) byId[sourceId] else candidates.firstOrNull()
+        if (last == null) {
+            val term = selectedTerm ?: legacyTerm?.takeIf { target == subscription.name || rows.isEmpty() } ?: return null
+            return if (!upgrade && term == legacyTerm) Billing.suggestedEnd(subscription.startDay, term.unit, term.count, start)
+            else Billing.advance(start, term.unit, term.count)
+        }
+        val recordedTerm = when {
+            last.term != null -> last.term
+            last.planName == null && legacyTerm != null && upgrades.isEmpty() -> legacyTerm
+            last.onlyExpiry -> null
+            else -> inferredTerm(LocalDate.ofEpochDay(last.startDay), LocalDate.ofEpochDay(last.endDay))
+        }
+        val term = selectedTerm ?: recordedTerm ?: return null
+        if (upgrade || end(last) != start || term != recordedTerm) return Billing.advance(start, term.unit, term.count)
+        var anchor = last.startDay
+        if (last.upgrade == null) {
+            for (earlier in candidates.drop(1)) {
+                if (earlier.endDay != anchor || end(earlier) != anchor) break
+                val earlierTerm = earlier.term ?: inferredTerm(LocalDate.ofEpochDay(earlier.startDay), LocalDate.ofEpochDay(earlier.endDay))
+                if (earlierTerm != term) break
+                anchor = earlier.startDay
+                if (earlier.upgrade != null) break
+            }
+            if (legacyTerm == term && subscription.startDay <= anchor && upgrades.isEmpty()) {
+                anchor = subscription.startDay
+            }
+        }
+        return Billing.suggestedEnd(anchor, term.unit, term.count, start)
+    }
+
+    private fun inferredTerm(from: LocalDate, to: LocalDate): ServiceTerm {
+        val months = ChronoUnit.MONTHS.between(YearMonth.from(from), YearMonth.from(to))
+        if (months in 1..Int.MAX_VALUE && (from.plusMonths(months) == to ||
+                (from.dayOfMonth == from.lengthOfMonth() && to.dayOfMonth == to.lengthOfMonth()))) {
+            return if (months % 12 == 0L) ServiceTerm(CycleUnit.YEAR, (months / 12).toInt())
+            else ServiceTerm(CycleUnit.MONTH, months.toInt())
+        }
+        return ServiceTerm(CycleUnit.FIXED_DAYS, Math.toIntExact(ChronoUnit.DAYS.between(from, to)))
+    }
+}

@@ -7,7 +7,9 @@ import androidx.room.withTransaction
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Rate
+import icu.gxb.subtrace.domain.isBundleAllocation
 import icu.gxb.subtrace.domain.plain
 import icu.gxb.subtrace.platform.newId
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +18,9 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.math.BigDecimal
 
@@ -121,7 +126,8 @@ class LedgerStore private constructor(
             val current = result.records
             val target = restoreTarget(journal, revision.id, record, current)
             val changes = recordChanges(current, target).diffs(current)
-            RestorePreview(revision, record, changes, journal.lastOrNull()?.id, dao.metadata()?.datasetId)
+            RestorePreview(revision, record, changes, journal.lastOrNull()?.id, dao.metadata()?.datasetId,
+                planCostChanges(current.toState(), target.toState()))
         }
 
     suspend fun restore(preview: RestorePreview) {
@@ -364,6 +370,7 @@ private fun restoreRecord(
 
     val today = current.toState()
     val earlier = historical.toState()
+    val planSeeds = mutableSetOf<String>()
     when (ref.kind) {
         RecordKind.SUBSCRIPTION -> when {
             target == null -> {
@@ -376,7 +383,13 @@ private fun restoreRecord(
                 require(recovered.keys.none { it in result }) { "历史付费记录已关联其他订阅" }
                 result.putAll(recovered)
             }
-            else -> Unit
+            else -> {
+                if (today.subscriptions.getValue(ref.id).expiryDay != earlier.subscriptions.getValue(ref.id).expiryDay) {
+                    (today.payments.values + earlier.payments.values).filter {
+                        it.subscriptionId == ref.id && it.upgrade != null && it.upgrade.sourcePaymentId == null
+                    }.mapTo(planSeeds, Payment::id)
+                }
+            }
         }
         RecordKind.PAYMENT -> {
             val currentPayment = today.payments[ref.id]
@@ -386,6 +399,7 @@ private fun restoreRecord(
                 earlier.bundleReceipts.values.none { ref.id in it.memberIds }) {
                 "请从联合会员历史恢复分摊付费"
             }
+            planSeeds += ref.id
         }
         RecordKind.BUNDLE, RecordKind.BUNDLE_RECEIPT -> {
             val group = RecordRef(RecordKind.BUNDLE, ref.id)
@@ -400,23 +414,106 @@ private fun restoreRecord(
             }
             val detachedNow = today.bundleReceipts[ref.id]?.memberIds.orEmpty()
             val detachedThen = earlier.bundleReceipts[ref.id]?.memberIds.orEmpty()
-            for (payment in today.payments.values.filter { it.bundleId == ref.id || it.id in detachedNow }) {
+            val currentMembers = today.payments.values.filter { it.bundleId == ref.id || it.id in detachedNow }
+            val previousMembers = earlier.payments.values.filter { it.bundleId == ref.id || it.id in detachedThen }
+            for (payment in currentMembers) {
                 result.remove(RecordRef(RecordKind.PAYMENT, payment.id))
             }
-            for (payment in earlier.payments.values.filter { it.bundleId == ref.id || it.id in detachedThen }) {
+            for (payment in previousMembers) {
                 val key = RecordRef(RecordKind.PAYMENT, payment.id)
                 require(payment.subscriptionId in today.subscriptions) { "请先找回这项分摊对应的订阅" }
                 require(key !in result) { "历史分摊付费已关联其他记录" }
                 result[key] = historical.getValue(key)
             }
+            val currentIds = currentMembers.mapTo(mutableSetOf(), Payment::id)
+            val previousIds = previousMembers.mapTo(mutableSetOf(), Payment::id)
+            restoreBundleUpgradeLinks(journal, ref.id, result, today, currentIds - previousIds, previousIds - currentIds)
         }
         RecordKind.RATE, RecordKind.FX_SETTINGS -> Unit
     }
+    restoreLinkedPlans(ref, planSeeds, result, historical, today, earlier)
     val targetState = result.toState()
     val normalized = Billing.retainReceiptFacts(targetState)
     val normalizedChanges = recordChanges(targetState.toRecords(), normalized.toRecords())
     result.applyChanges(normalizedChanges)
     return result
+}
+
+private fun restoreBundleUpgradeLinks(
+    journal: List<RecordedRevision>,
+    bundleId: String,
+    result: MutableMap<RecordRef, JsonObject>,
+    current: LedgerState,
+    removed: Set<String>,
+    recovered: Set<String>,
+) {
+    if (removed.isEmpty() && recovered.isEmpty()) return
+    for (payment in current.payments.values) {
+        if (payment.upgrade?.sourcePaymentId in removed) {
+            result[RecordRef(RecordKind.PAYMENT, payment.id)] = ledgerJson.encodeToJsonElement(payment.copy(upgrade = null)).jsonObject
+        }
+    }
+    val pending = recovered.toMutableSet()
+    for (revision in journal.asReversed()) {
+        if (pending.isEmpty()) break
+        val changedPurchase = revision.changes.any { it.record.id == bundleId && it.record.kind in
+            setOf(RecordKind.BUNDLE, RecordKind.BUNDLE_RECEIPT) }
+        val memberRemovals = revision.changes.filter { it.after == null && it.record.kind == RecordKind.PAYMENT && it.record.id in pending }
+            .mapTo(mutableSetOf()) { it.record.id }
+        if (memberRemovals.isEmpty()) continue
+        pending.removeAll(memberRemovals)
+        val before = journal.recordsAt(revision.parents.single()).toState()
+        if (!changedPurchase && before.payments.values.none { it.id in memberRemovals && it.bundleId == bundleId }) continue
+        for (change in revision.changes) {
+            if (change.record.kind != RecordKind.PAYMENT || change.after == null) continue
+            val row = current.payments[change.record.id] ?: continue
+            val link = before.payments[row.id]?.upgrade ?: continue
+            if (row.upgrade != null || link.sourcePaymentId !in memberRemovals) continue
+            val detached = ledgerJson.decodeFromJsonElement<Payment>(change.after)
+            if (detached.upgrade == null) {
+                result[change.record] = ledgerJson.encodeToJsonElement(row.copy(upgrade = link)).jsonObject
+            }
+        }
+    }
+}
+
+private fun restoreLinkedPlans(
+    selected: RecordRef,
+    seeds: Set<String>,
+    result: MutableMap<RecordRef, JsonObject>,
+    historical: Map<RecordRef, JsonObject>,
+    today: LedgerState,
+    earlier: LedgerState,
+) {
+    if (seeds.isEmpty()) return
+    val all = today.payments.values + earlier.payments.values
+    val restoreSources = selected.kind == RecordKind.PAYMENT && selected in historical
+    val related = relatedPlanPayments(seeds, all, includeSources = restoreSources)
+    if (all.none { it.id in related && it.upgrade != null }) return
+    for (id in related) {
+        val key = RecordRef(RecordKind.PAYMENT, id)
+        val old = earlier.payments[id]
+        val current = today.payments[id]
+        if (old != null && earlier.isBundleAllocation(old) || current != null && today.isBundleAllocation(current)) {
+            // 分摊付款由购买凭证重建，恢复个人记录时沿用现有的联合会员事实。
+            require(old == null || key in result) { "请先恢复升级来源所属的联合会员" }
+            continue
+        }
+        if (old == null) {
+            result.remove(key)
+            continue
+        }
+        val owner = RecordRef(RecordKind.SUBSCRIPTION, old.subscriptionId)
+        val previousSubscription = earlier.subscriptions.getValue(old.subscriptionId)
+        val existing = result[owner]?.let { subscriptionRecord(it.toString()) }
+        if (existing == null) result[owner] = historical.getValue(owner)
+        else if (old.upgrade != null && old.upgrade.sourcePaymentId == null &&
+            existing.expiryDay != previousSubscription.expiryDay) {
+            val restored = existing.copy(mode = previousSubscription.mode, expiryDay = previousSubscription.expiryDay)
+            result[owner] = ledgerJson.encodeToJsonElement(restored).jsonObject
+        }
+        result[key] = historical.getValue(key)
+    }
 }
 
 private fun coDeletedPayments(journal: List<RecordedRevision>, sourceId: String, subscription: RecordRef): Map<RecordRef, JsonObject> {

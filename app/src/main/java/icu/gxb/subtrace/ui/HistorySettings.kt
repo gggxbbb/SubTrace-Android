@@ -57,6 +57,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.heading
@@ -69,11 +71,14 @@ import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.ChangeKind
 import icu.gxb.subtrace.data.ImportKind
 import icu.gxb.subtrace.data.ImportPreview
+import icu.gxb.subtrace.data.PlanCostChange
+import icu.gxb.subtrace.data.PlanCostSnapshot
 import icu.gxb.subtrace.data.RecordDiff
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.RestorePreview
 import icu.gxb.subtrace.data.Revision
+import icu.gxb.subtrace.data.relatedPlanPayments
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.domain.Bundle
@@ -150,8 +155,14 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
     }
     val names = remember(revisions) { historyNames(revisions) }
     val days = remember(revisions, selected) {
+        val related = if (selected?.kind == RecordKind.PAYMENT) {
+            val upgraded = revisions.asSequence().flatMap { it.changes }.filter { it.record.kind == RecordKind.PAYMENT }
+                .flatMap { sequenceOf(it.before, it.after).filterNotNull() }
+                .map { Json.decodeFromString<Payment>(it) }.filter { it.upgrade != null }.toList()
+            relatedPlanPayments(setOf(selected.id), upgraded, includeSources = true)
+        } else emptySet()
         revisions.mapNotNull { revision ->
-            revision.changesFor(selected).takeIf { it.isNotEmpty() || selected == null }?.let { revision to it }
+            revision.changesFor(selected, related).takeIf { it.isNotEmpty() || selected == null }?.let { revision to it }
         }.groupBy { (revision, _) -> HISTORY_DAY.format(Instant.ofEpochMilli(revision.occurredAt)) }
     }
     if (days.isEmpty() && selected == null) {
@@ -233,6 +244,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
                     item { Text("恢复到 ${revisionTime(preview.revision.occurredAt)}，并保存为新的版本。") }
                     item { Text(summarize(preview.changes)) }
                     items(preview.changes, key = { "${it.record.kind}/${it.record.id}" }) { HistoryDifference(it, names) }
+                    items(preview.planEffects, key = { "plan/${it.paymentId}" }) { PlanCostDifference(it) }
                 }
             },
             confirmButton = { TextButton(enabled = !actions.busy, onClick = {
@@ -246,6 +258,23 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?) {
             }) { Text("恢复") } },
             dismissButton = { TextButton(enabled = !actions.busy, onClick = dismissRestore) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+internal fun PlanCostDifference(change: PlanCostChange) {
+    val previous = change.before
+    val next = change.after
+    fun summary(snapshot: PlanCostSnapshot): String = buildList {
+        add("到期 ${dateText(snapshot.endDay)}")
+        snapshot.serviceCost?.let { add("期间摊销 ${displayAmount(it, snapshot.currency)}") }
+        snapshot.transfer?.let { add("转入 ${displayAmount(it, snapshot.currency)}") }
+        snapshot.loss?.let { add("未抵扣成本 ${displayAmount(it, snapshot.currency)}") }
+    }.joinToString(" · ")
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(requireNotNull(next ?: previous).name, style = MaterialTheme.typography.titleSmall)
+        previous?.let { DetailLine("变更前", summary(it)) }
+        next?.let { DetailLine("变更后", summary(it)) } ?: Text("移除本期权益", style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -294,13 +323,15 @@ internal fun SettingsScreen(
     val incoming = pendingImport.preview
     val safetySaved = pendingImport.safetySaved
     var about by rememberSaveable { mutableStateOf<String?>(null) }
-    val version = remember(context) {
+    val uriHandler = LocalUriHandler.current
+    val applicationName = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
+    val packageInfo = remember(context) {
         val packages = context.packageManager
         if (Build.VERSION.SDK_INT >= 33) {
-            packages.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L)).versionName
+            packages.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L))
         } else {
             @Suppress("DEPRECATION")
-            packages.getPackageInfo(context.packageName, 0).versionName
+            packages.getPackageInfo(context.packageName, 0)
         }
     }
 
@@ -344,13 +375,30 @@ internal fun SettingsScreen(
             }
         }
         PreferenceSection("关于") {
-            SettingsAction("应用版本", 0, 2, value = version) { about = "ledger" }
-            SettingsAction("隐私说明", 1, 2) { about = "privacy" }
+            SettingsAction("应用版本", 0, 4, value = packageInfo.versionName, summary = "$applicationName · 本地订阅账本") { about = "app" }
+            SettingsAction("GitHub 项目", 1, 4, summary = PROJECT_URL) {
+                actions.run { uriHandler.openUri(PROJECT_URL) }
+            }
+            SettingsAction("账本概况", 2, 4) { about = "ledger" }
+            SettingsAction("隐私说明", 3, 4) { about = "privacy" }
         }
     }
 
     val dismissAbout = { about = null }
     when (about) {
+        "app" -> AlertDialog(
+            onDismissRequest = dismissAbout,
+            title = { Text(applicationName) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("个人订阅账本，用于记录服务日期、付款和套餐变更。")
+                    packageInfo.versionName?.let { DetailLine("版本号", it) }
+                    DetailLine("构建号", PackageInfoCompat.getLongVersionCode(packageInfo).toString())
+                    DetailLine("应用包名", context.packageName)
+                }
+            },
+            confirmButton = { TextButton(onClick = dismissAbout) { Text("关闭") } },
+        )
         "ledger" -> {
             val history by actions.store.history.collectAsStateWithLifecycle(initialValue = null)
             AlertDialog(
@@ -570,7 +618,8 @@ private fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): S
         RecordKind.PAYMENT -> {
             val payment = Json.decodeFromString<Payment>(payload)
             val subscription = names[RecordRef(RecordKind.SUBSCRIPTION, payment.subscriptionId)]
-            listOfNotNull(subscription, dateText(payment.paidDay)).joinToString(" · ")
+            listOfNotNull(subscription, payment.planName, dateText(if (payment.onlyExpiry) payment.endDay else payment.paidDay))
+                .distinct().joinToString(" · ")
         }
         RecordKind.RATE -> Json.decodeFromString<Rate>(payload).currency
         RecordKind.FX_SETTINGS -> Json.decodeFromString<FxSettings>(payload).baseCurrency
@@ -606,10 +655,10 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
             "名称" to it.name,
             "分类" to it.category,
             "起始日" to dateText(it.startDay),
-            "计费方式" to when (it.mode) {
-                TrackingMode.CYCLE -> "固定周期"
-                TrackingMode.MANUAL -> "充值延长"
-                TrackingMode.DATE_ONLY -> "仅记录到期日"
+            "到期日来源" to when (it.mode) {
+                TrackingMode.CYCLE -> "服务记录与已设周期"
+                TrackingMode.MANUAL -> "服务记录"
+                TrackingMode.DATE_ONLY -> "手填日期"
             },
             "计费周期" to if (it.mode == TrackingMode.CYCLE) "${it.cycleCount} ${cycleText(it.cycleUnit)}" else "",
             "预计首次续费" to if (it.mode == TrackingMode.CYCLE) {
@@ -631,12 +680,17 @@ private fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Stri
     RecordKind.PAYMENT -> Json.decodeFromString<Payment>(payload).let {
         mapOf(
             "所属订阅" to (names[RecordRef(RecordKind.SUBSCRIPTION, it.subscriptionId)] ?: "关联订阅"),
-            "付款日" to dateText(it.paidDay),
-            "服务起始日" to dateText(it.startDay),
+            "付款日" to if (it.onlyExpiry) "" else dateText(it.paidDay),
+            "服务起始日" to if (it.onlyExpiry) "" else dateText(it.startDay),
             "服务到期日" to dateText(it.endDay),
-            "金额" to (it.amount?.let(::historyMoney) ?: if (it.source == PaymentSource.BUNDLE) "按联合会员分摊条件计算" else "金额待补录"),
+            "套餐" to it.planName.orEmpty(),
+            "原套餐" to it.upgrade?.previousPlan.orEmpty(),
+            "升级生效日" to it.upgrade?.let { _ -> dateText(it.startDay) }.orEmpty(),
+            "商户抵扣" to it.upgrade?.merchantCredit?.let(::historyMoney).orEmpty(),
+            "所选期限" to it.term?.let { term -> "${term.count} ${cycleText(term.unit)}" }.orEmpty(),
+            "金额" to (it.amount?.let(::historyMoney) ?: if (it.source == PaymentSource.BUNDLE) "按联合会员分摊条件计算" else ""),
             "退款金额" to it.refund?.let(::historyMoney).orEmpty(),
-            "来源" to paymentSourceText(it.source),
+            "来源" to if (it.onlyExpiry) "" else paymentSourceText(it.source),
             "联合会员" to it.bundleId?.let { id -> names[RecordRef(RecordKind.BUNDLE, id)] ?: "关联联合会员" }.orEmpty(),
             "分摊权重" to it.bundleWeight?.let(::historyMoney).orEmpty(),
             "手填分摊金额" to it.bundleFixed?.let(::historyMoney).orEmpty(),
@@ -683,3 +737,4 @@ private val HISTORY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZ
 private val HISTORY_DAY = DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日").withZone(BeijingCalendar.zone)
 private val HISTORY_CLOCK = DateTimeFormatter.ofPattern("HH:mm").withZone(BeijingCalendar.zone)
 private const val JSON_MEDIA_TYPE = "application/json"
+private const val PROJECT_URL = "https://github.com/gggxbbb/SubTrace-Android"

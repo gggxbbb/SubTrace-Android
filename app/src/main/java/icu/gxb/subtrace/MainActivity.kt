@@ -94,6 +94,6 @@ class MainActivity : ComponentActivity() {
         val id = intent.getStringExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID) ?: return null
         val registerFor = if (intent.action == RenewalReminders.REGISTER_RENEWAL && intent.hasExtra(RenewalReminders.EXTRA_RENEWAL_DAY))
             intent.getLongExtra(RenewalReminders.EXTRA_RENEWAL_DAY, Long.MIN_VALUE) else null
-        return ReminderDestination(id, registerFor)
+        return ReminderDestination(id, registerFor, intent.getStringExtra(RenewalReminders.EXTRA_RENEWAL_PROOF))
     }
 }

@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,6 +51,8 @@ import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.isEstimatedRenewal
 import icu.gxb.subtrace.domain.reminderDate
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.PlanPeriods
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.Subscription
 import java.time.Duration
@@ -64,18 +67,31 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal data class ReminderDestination(val subscriptionId: String, val registerFor: Long?)
+internal data class ReminderDestination(val subscriptionId: String, val registerFor: Long?, val renewalProof: String? = null)
 
-internal fun LedgerState.matchesReminder(id: String, day: Long): Boolean {
-    val subscription = subscriptions[id] ?: return false
-    return subscription.status == SubscriptionStatus.ACTIVE && subscription.remindDays.isNotEmpty() &&
-        reminderDate(subscription, payments.values.filter { it.subscriptionId == id }) == day
+private data class ReminderPeriod(val day: Long, val label: String, val proof: String?, val estimated: Boolean)
+
+private fun Subscription.reminderPeriod(payments: List<Payment>): ReminderPeriod? {
+    if (status != SubscriptionStatus.ACTIVE || remindDays.isEmpty()) return null
+    val day = reminderDate(this, payments) ?: return null
+    val periods = PlanPeriods(this, payments)
+    val endingUpgrade = periods.rows.filter { it.upgrade != null && it.startDay < day && periods.end(it) == day }
+        .maxWithOrNull(compareBy(Payment::startDay, Payment::id))
+    val plan = endingUpgrade?.planName
+    val label = if (plan != null && plan != name) "$name · $plan" else name
+    return ReminderPeriod(day, label, endingUpgrade?.id, isEstimatedRenewal(this, payments))
+}
+
+internal fun LedgerState.matchesReminder(id: String, day: Long, proof: String? = null): Boolean {
+    val period = subscriptions[id]?.reminderPeriod(payments.values.filter { it.subscriptionId == id }) ?: return false
+    return period.day == day && period.proof == proof
 }
 
 object RenewalReminders {
     const val EXTRA_SUBSCRIPTION_ID = "icu.gxb.subtrace.extra.SUBSCRIPTION_ID"
     internal const val REGISTER_RENEWAL = "icu.gxb.subtrace.action.REGISTER_RENEWAL"
     internal const val EXTRA_RENEWAL_DAY = "icu.gxb.subtrace.extra.RENEWAL_DAY"
+    internal const val EXTRA_RENEWAL_PROOF = "icu.gxb.subtrace.extra.RENEWAL_PROOF"
     internal const val CHANNEL_ID = "subscription_renewals"
     internal const val DAILY = "daily"
     internal const val SCHEDULED_AT = "scheduled_at"
@@ -183,9 +199,7 @@ internal fun publishRenewalNotifications(
     val deliveries = context.getSharedPreferences("renewal_deliveries", Context.MODE_PRIVATE)
     val visible = manager.activeNotifications.associateBy { it.tag }
     val payments = ledger.payments.values.groupBy { it.subscriptionId }
-    val currentExpiries = ledger.subscriptions.values
-        .filter { it.status == SubscriptionStatus.ACTIVE && it.remindDays.isNotEmpty() }
-        .associate { it.id to reminderDate(it, payments[it.id].orEmpty()) }
+    val periods = ledger.subscriptions.mapValues { (id, subscription) -> subscription.reminderPeriod(payments[id].orEmpty()) }
     for ((key, value) in deliveries.all) {
         val path = Uri.parse(key).pathSegments
         val subscription = path.firstOrNull()?.let(ledger.subscriptions::get)
@@ -193,24 +207,26 @@ internal fun publishRenewalNotifications(
         val offset = path.getOrNull(2)?.toIntOrNull()
         if (recordedExpiry < today - 90 || subscription == null) deliveries.edit().remove(key).apply()
         val overdue = offset == ReminderTiming.OVERDUE && timing.afterExpiry && recordedExpiry >= today - 7
-        if (subscription == null || recordedExpiry != currentExpiries[subscription.id] || offset == null ||
+        val period = subscription?.let { periods[it.id] }
+        if (subscription == null || period == null || recordedExpiry != period.day || offset == null ||
             (!overdue && offset !in subscription.remindDays) || (recordedExpiry < today && !overdue)) {
             manager.cancel(key, 0)
             continue
         }
         val previous = visible[key]?.notification ?: continue
-        val estimated = isEstimatedRenewal(subscription, payments[subscription.id].orEmpty())
-        val content = reminderContent(context, subscription.name, recordedExpiry, today, estimated)
+        val content = reminderContent(context, period.label, recordedExpiry, today, period.estimated)
         if (previous.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() != content.first ||
-            previous.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() != content.second) {
-            val update = renewalNotification(context, subscription, recordedExpiry, Uri.parse(key), content, previous)
+            previous.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() != content.second ||
+            previous.extras.getString(RenewalReminders.EXTRA_RENEWAL_PROOF) != period.proof) {
+            val update = renewalNotification(context, subscription, period, Uri.parse(key), content, previous)
             manager.notify(key, 0, update)
         }
     }
 
     if (eligibleDay == null) return
     for (subscription in ledger.subscriptions.values) {
-        val expiry = currentExpiries[subscription.id] ?: continue
+        val period = periods[subscription.id] ?: continue
+        val expiry = period.day
         val offset = timing.dueOffset(expiry - eligibleDay, subscription.remindDays) ?: continue
         if (expiry < today && (offset != ReminderTiming.OVERDUE || today - expiry > 7)) continue
         fun reminderUri(days: Int): Uri = Uri.Builder().scheme("subtrace").authority("renewal")
@@ -221,9 +237,8 @@ internal fun publishRenewalNotifications(
         if (priorOffsets.any { it <= offset }) continue
         for (prior in priorOffsets) manager.cancel(reminderUri(prior).toString(), 0)
 
-        val estimated = isEstimatedRenewal(subscription, payments[subscription.id].orEmpty())
-        val content = reminderContent(context, subscription.name, expiry, today, estimated)
-        manager.notify(key, 0, renewalNotification(context, subscription, expiry, reminder, content))
+        val content = reminderContent(context, period.label, expiry, today, period.estimated)
+        manager.notify(key, 0, renewalNotification(context, subscription, period, reminder, content))
         check(deliveries.edit().putLong(key, expiry).commit()) { "无法保存到期通知记录" }
     }
 }
@@ -240,17 +255,20 @@ private fun reminderContent(context: Context, name: String, expiry: Long, today:
 }
 
 private fun renewalNotification(
-    context: Context, subscription: Subscription, expiry: Long, reminder: Uri, content: Pair<String, String>, previous: Notification? = null,
+    context: Context, subscription: Subscription, period: ReminderPeriod, reminder: Uri, content: Pair<String, String>, previous: Notification? = null,
 ): Notification {
+    val target = period.proof?.let { reminder.buildUpon().appendQueryParameter("plan", it).build() } ?: reminder
     val destination = Intent(context, MainActivity::class.java)
-        .setData(reminder)
+        .setData(target)
         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         .putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, subscription.id)
-        .putExtra(RenewalReminders.EXTRA_RENEWAL_DAY, expiry)
+        .putExtra(RenewalReminders.EXTRA_RENEWAL_DAY, period.day)
+        .putExtra(RenewalReminders.EXTRA_RENEWAL_PROOF, period.proof)
     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     val pending = PendingIntent.getActivity(context, 0, destination, flags)
     val register = PendingIntent.getActivity(context, 0, Intent(destination).setAction(RenewalReminders.REGISTER_RENEWAL), flags)
     return NotificationCompat.Builder(context, RenewalReminders.CHANNEL_ID)
+        .addExtras(Bundle().apply { putString(RenewalReminders.EXTRA_RENEWAL_PROOF, period.proof) })
         .setSmallIcon(R.drawable.ic_subtrace)
         .setContentTitle(content.first)
         .setContentText(content.second)

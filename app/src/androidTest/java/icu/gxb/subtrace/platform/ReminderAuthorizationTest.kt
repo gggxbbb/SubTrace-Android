@@ -51,8 +51,9 @@ class ReminderAuthorizationTest {
                 val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     .putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, id)
                 ActivityScenario.launch<MainActivity>(intent).use {
-                    compose.waitUntil(15_000) { compose.onAllNodesWithText("累计实付净额").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("记一笔").fetchSemanticsNodes().isNotEmpty() }
                     compose.onNodeWithText("编辑").performScrollTo().performClick()
+                    compose.onNodeWithText("到期提醒").performScrollTo().performClick()
                     compose.onNodeWithText("提前 3 天").performScrollTo().performClick()
                     compose.onNodeWithText("已停用").performScrollTo().assertIsDisplayed()
                     compose.onNodeWithText("保存").performClick()
@@ -61,6 +62,7 @@ class ReminderAuthorizationTest {
                     assertEquals(listOf(3), runBlocking { store.state.first().subscriptions.getValue(id).remindDays })
                     assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS))
                     compose.onNodeWithText("编辑").performScrollTo().performClick()
+                    compose.onNodeWithText("到期提醒").performScrollTo().performClick()
                     compose.onNodeWithText("已停用").performScrollTo().assertIsDisplayed()
                 }
             } finally {

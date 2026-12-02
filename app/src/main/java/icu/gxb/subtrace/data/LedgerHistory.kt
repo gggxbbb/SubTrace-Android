@@ -52,8 +52,11 @@ data class Revision(
     val updated: Int get() = changes.count { it.kind == ChangeKind.UPDATED }
     val deleted: Int get() = changes.count { it.kind == ChangeKind.DELETED }
 
-    internal fun changesFor(record: RecordRef?): List<RecordDiff> {
+    internal fun changesFor(record: RecordRef?, relatedPayments: Set<String> = emptySet()): List<RecordDiff> {
         if (record == null) return changes
+        if (record.kind == RecordKind.PAYMENT && relatedPayments.isNotEmpty()) {
+            return changes.filter { it.record.kind == RecordKind.PAYMENT && it.record.id in relatedPayments }
+        }
         if (record.kind != RecordKind.BUNDLE && record.kind != RecordKind.BUNDLE_RECEIPT) {
             return changes.filter { it.record == record }
         }
@@ -83,6 +86,7 @@ class RestorePreview internal constructor(
     val changes: List<RecordDiff>,
     val expectedHead: String?,
     internal val expectedDataset: String?,
+    internal val planEffects: List<PlanCostChange>,
 ) {
     val added: Int get() = changes.count { it.kind == ChangeKind.ADDED }
     val updated: Int get() = changes.count { it.kind == ChangeKind.UPDATED }
@@ -117,10 +121,11 @@ class ImportPreview internal constructor(
 
 class StalePreviewException : IllegalStateException("账本已更新，请重新预览")
 
-internal const val BACKUP_FORMAT = 3
-internal const val REVISION_FORMAT = 3
+internal const val BACKUP_FORMAT = 4
+internal const val REVISION_FORMAT = 4
 
 private const val FX_ID = "ledger-currency"
+private val planPaymentFields = setOf("planName", "upgrade", "onlyExpiry", "term")
 
 internal val ledgerJson = Json { encodeDefaults = true }
 
@@ -299,7 +304,7 @@ internal fun List<RecordedRevision>.recordsAt(revisionId: String): Map<RecordRef
 
 internal fun validateBackup(archive: BackupArchive): LedgerBackup {
     require(archive.format in 1..BACKUP_FORMAT) { "备份格式版本不受支持" }
-    require(archive.format >= 3 || archive.revisions.none { it.version >= 3 }) { "备份格式与账目版本不匹配" }
+    require(archive.revisions.none { it.version >= 3 && it.version > archive.format }) { "备份格式与账目版本不匹配" }
     require(validUuid(archive.datasetId) && archive.exportedAt >= 0) { "备份标识或导出时间无效" }
     require(archive.headId == archive.revisions.lastOrNull()?.id) { "备份标记的最新版本与历史记录不一致" }
     return LedgerBackup(archive, archive.revisions.replay(validate = true).records)
@@ -313,12 +318,12 @@ internal fun List<RecordedRevision>.replay(includeHistory: Boolean = false, vali
     val records = mutableMapOf<RecordRef, JsonObject>()
     var previous: String? = null
     var previousState: LedgerState? = null
-    var currentFormatStarted = false
+    var minimumVersion = 1
     for (revision in this) {
         if (includeHistory) history.add(revision.publicRevision(revision.changes.diffs(records)))
         if (validate) {
-            require(!currentFormatStarted || revision.version >= 3) { "历史版本格式出现倒退" }
-            currentFormatStarted = currentFormatStarted || revision.version >= 3
+            require(revision.version >= minimumVersion) { "历史版本格式出现倒退" }
+            if (revision.version >= 3) minimumVersion = revision.version
             validateRevision(revision, records, revisions, sequences, previous)
             revisions += revision.id
             sequences[revision.actorId] = revision.sequence
@@ -371,6 +376,9 @@ private fun validateRevision(
             "历史版本包含重复或无效的记录变更"
         }
         val payload = change.after ?: continue
+        if (revision.version < 4 && change.record.kind == RecordKind.PAYMENT) {
+            require(payload.keys.none { it in planPaymentFields }) { "旧版本不能写入套餐或新服务期限记录" }
+        }
         if (revision.version < 3) {
             when (change.record.kind) {
                 RecordKind.PAYMENT -> require("confirmedRefundExcess" !in payload) { "旧版本不支持退款汇差确认" }

@@ -283,6 +283,16 @@ internal fun ReportScreen(
                     item { ReportTotals(page, Modifier.fillMaxWidth(), today) }
                     if (hasTrend) item { ReportChart(report, Modifier.fillMaxWidth(), today, trendDay) { trendDay = it } }
                 }
+                if (report.services.isNotEmpty()) {
+                    item { Section("服务日期") }
+                    itemsIndexed(report.services) { index, service ->
+                        val interval = service.start?.let { "${dateText(it)} 至 ${dateText(service.end)}" }
+                            ?: "${dateText(service.end)} 到期"
+                        SegmentedListItem(onClick = { openSubscription(service.subscriptionId) },
+                            shapes = ListItemDefaults.segmentedShapes(index, report.services.size),
+                            supportingContent = { Text(interval) }) { Text(service.name) }
+                    }
+                }
                 if (report.categories.isNotEmpty()) {
                     item { Box(Modifier.padding(top = 12.dp)) {
                         Section(if (report.categories.first().share == null) "分类净摊销（占比不适用）" else "分类占比")
@@ -304,7 +314,7 @@ internal fun ReportScreen(
                     ReportTableHeader(ReportExport.ITEMS, !actions.busy && exportKind == null, export)
                     if (report.items.isEmpty()) ReportEmpty("本区间没有摊销记录")
                 }
-                itemsIndexed(report.items, key = { _, item -> "item:${item.id}" }) { index, item ->
+                itemsIndexed(report.items, key = { _, item -> "item:${item.id.length}:${item.id}:${item.upgradeLoss}:${item.planName.orEmpty()}" }) { index, item ->
                     SegmentedListItem(
                         onClick = { openSubscription(item.id) }, shapes = ListItemDefaults.segmentedShapes(index, report.items.size),
                         modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
@@ -330,7 +340,7 @@ internal fun ReportScreen(
                         trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
                         supportingContent = {
                             Text(
-                                text = if (payment.amount != null && payment.currency != report.baseCurrency) {
+                                text = if (payment.currency != report.baseCurrency) {
                                     "${dateText(payment.day)} · ${displayAmount(payment.amount, payment.currency)}"
                                 } else {
                                     dateText(payment.day)
@@ -340,7 +350,7 @@ internal fun ReportScreen(
                             )
                         },
                     ) {
-                        DetailLine(payment.name, if (payment.amount == null) "金额待补录" else currency(payment.amountBase),
+                        DetailLine(payment.name, currency(payment.amountBase),
                             mergeDescendants = false)
                     }
                 }
@@ -358,13 +368,16 @@ private fun ReportTotals(page: ReportPage, modifier: Modifier, today: Long) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${dateText(report.startDay)} 至 ${dateText(report.endExclusive - 1)}",
                 style = MaterialTheme.typography.labelLarge)
-            AmountFigure(if (report.endExclusive > today + 1) "已登记服务摊销" else "摊销成本", currency(report.totalAmortized))
-            page.difference?.let { difference ->
-                DetailLine("较上期同期", (if (difference.signum() > 0) "+" else "") + percent(difference))
+            if (report.items.isNotEmpty()) {
+                AmountFigure(if (report.endExclusive > today + 1) "完整期间已记录摊销" else "已记录摊销", currency(report.totalAmortized))
+                page.difference?.let { difference ->
+                    DetailLine("较上期同期", (if (difference.signum() > 0) "+" else "") + percent(difference))
+                }
+                DetailLine("日均摊销", currency(report.dailyAverage))
             }
-            DetailLine("实付净额", currency(report.totalPaid))
+            if (report.payments.isNotEmpty()) DetailLine("已记录实付", currency(report.totalPaid))
             if (report.unallocated.signum() > 0) DetailLine("其中待分摊", currency(report.unallocated))
-            DetailLine("日均摊销", currency(report.dailyAverage))
+            if (report.items.isEmpty() && report.payments.isEmpty()) ReportEmpty("本期间没有已记录的支出")
         }
     }
 }

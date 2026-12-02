@@ -10,9 +10,11 @@ import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.domain.Reports
 import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.platform.newId
 import kotlinx.coroutines.coroutineScope
@@ -33,6 +35,77 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LedgerStoreTest {
+    @Test
+    fun planChainRestoreIncludesDownstreamPurchasesAndLeavesOtherRecordsIntact() = runBlocking {
+        store().use { store ->
+            val service = Subscription("service", "服务", startDay = START)
+            val first = Payment("lite", service.id, START, START, START + 366, Money("100", "CNY"), planName = "Lite")
+            val standard = Payment("standard", service.id, START + 183, START + 183, START + 549, Money("150", "CNY"),
+                planName = "Standard", upgrade = PlanUpgrade(first.id, "Lite", Money("50", "CNY")))
+            val pro = Payment("pro", service.id, START + 300, START + 300, START + 665, null,
+                planName = "Pro", upgrade = PlanUpgrade(standard.id, "Standard"))
+            store.update("开通 Lite") { it.copy(subscriptions = mapOf(service.id to service), payments = mapOf(first.id to first)) }
+            val opened = store.history.first().first().id
+            val form = store.state.first().previewPlanChange(service.id, standard.id) {
+                it.copy(payments = it.payments + (standard.id to standard))
+            }
+            store.update("升级至 Standard", form::applyTo)
+            store.update("再次保存升级", form::applyTo)
+            assertEquals(2, store.history.first().size)
+            store.update("升级至 Pro") { it.copy(payments = it.payments + (pro.id to pro)) }
+            val withPro = store.history.first().first().id
+            val current = store.state.first()
+            val removal = current.previewPlanChange(service.id, standard.id) { it.removePaymentWithUpgrades(standard.id) }
+            assertTrue(removal.requiresReview)
+            assertEquals(setOf(first.id, standard.id, pro.id), removal.affectedPaymentIds)
+            assertEquals(setOf(first.id), removal.after.payments.keys)
+            val receipt = requireNotNull(store.updateWithReceipt("删除升级", removal::applyTo))
+            assertTrue(store.undoRevision(receipt))
+            assertEquals(current, store.state.first())
+            val edit = current.previewPlanChange(service.id, first.id) {
+                it.copy(payments = it.payments + (first.id to first.copy(amount = Money("90", "CNY"))))
+            }
+            store.update("补充备注") { it.copy(payments = it.payments + (pro.id to pro.copy(note = "已确认"))) }
+            expect<StalePreviewException> { store.update("提交旧预览", edit::applyTo) }
+            val independent = payment("other", service.id).copy(startDay = START + 800, endDay = START + 831)
+            store.update("单独购买") { it.copy(payments = it.payments + (independent.id to independent)) }
+            val original = store.previewRestore(opened, RecordRef(RecordKind.PAYMENT, first.id))
+            assertEquals(setOf(standard.id, pro.id), original.changes.map { it.record.id }.toSet())
+            assertEquals(setOf(first.id, standard.id, pro.id), original.planEffects.map { it.paymentId }.toSet())
+            store.restore(original)
+            assertEquals(setOf(first.id, independent.id), store.state.first().payments.keys)
+            store.restore(store.previewRestore(withPro, RecordRef(RecordKind.PAYMENT, pro.id)))
+            val restored = store.state.first()
+            assertEquals(current.payments + (independent.id to independent), restored.payments)
+            val archive = store.parseBackup(store.exportBackup())
+            assertEquals(4, archive.archive.format)
+            assertEquals(restored, archive.records.toState())
+            val forged = archive.archive.copy(format = 3, revisions = archive.archive.revisions.map { it.copy(version = 3) })
+            expect<IllegalArgumentException> { store.parseBackup(ledgerJson.encodeToString(forged)) }
+        }
+    }
+
+    @Test
+    fun restoringDateOnlyUpgradeRestoresItsSourceDateAndPreservesOtherSettings() = runBlocking {
+        store().use { store ->
+            val service = Subscription("date", "Lite", startDay = START, mode = TrackingMode.DATE_ONLY, expiryDay = START + 90)
+            val upgrade = Payment("upgrade", service.id, START + 30, START + 30, START + 395,
+                planName = "Standard", upgrade = PlanUpgrade(null, "Lite"))
+            store.update("登记到期日") { it.copy(subscriptions = mapOf(service.id to service)) }
+            store.update("升级") { it.copy(payments = mapOf(upgrade.id to upgrade)) }
+            val purchase = store.history.first().first().id
+            store.update("移除升级并更正日期") { it.copy(
+                subscriptions = mapOf(service.id to service.copy(name = "我的服务", expiryDay = START + 20)), payments = emptyMap()) }
+            val preview = store.previewRestore(purchase, RecordRef(RecordKind.PAYMENT, upgrade.id))
+            assertEquals(setOf(RecordKind.SUBSCRIPTION, RecordKind.PAYMENT), preview.changes.map { it.record.kind }.toSet())
+            store.restore(preview)
+            val result = store.state.first()
+            assertEquals(service.copy(name = "我的服务"), result.subscriptions.getValue(service.id))
+            assertEquals(upgrade, result.payments.getValue(upgrade.id))
+            assertEquals(result, store.parseBackup(store.exportBackup()).records.toState())
+        }
+    }
+
     @Test
     fun versionTwoBackupPreservesPartialAllocationsAndAllowsCorrectingHistoricalRefunds() = runBlocking {
         val music = Subscription("music", "音乐", startDay = START, standardPrice = Money("15", "CNY"))

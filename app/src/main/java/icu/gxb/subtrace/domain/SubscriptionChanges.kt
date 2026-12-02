@@ -62,5 +62,9 @@ internal fun LedgerState.savePayment(payment: Payment, previous: Payment?): Ledg
             "请在联合会员中修改该分摊记录"
         }
     }
-    return copy(payments = payments + (payment.id to payment))
+    val next = copy(payments = payments + (payment.id to payment))
+    if (next.payments.values.any { it.subscriptionId == payment.subscriptionId && it.upgrade != null }) {
+        PlanPeriods(subscriptions.getValue(payment.subscriptionId), next.payments.values).validateUpgrades()
+    }
+    return next
 }

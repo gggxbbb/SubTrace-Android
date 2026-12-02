@@ -9,6 +9,10 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import androidx.test.core.app.ActivityScenario
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
@@ -22,6 +26,7 @@ import androidx.work.workDataOf
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Subscription
@@ -39,11 +44,13 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PlatformIntegrationTest {
+    @get:Rule val compose = createEmptyComposeRule()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
 
@@ -117,7 +124,7 @@ class PlatformIntegrationTest {
                 val sent = manager.activeNotifications.single { it.tag == tag }.notification
                 assertEquals("通知验证 将在 2 天后到期", sent.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
                 assertNotNull(sent.contentIntent)
-                assertEquals("登记续费", sent.actions.single().title)
+                assertEquals("记一笔", sent.actions.single().title)
                 runWorker()
                 assertEquals(sent.`when`, manager.activeNotifications.single { it.tag == tag }.notification.`when`)
                 store.update("更新通知验证记录") {
@@ -161,19 +168,19 @@ class PlatformIntegrationTest {
                 val action = sent.actions.single().actionIntent
                 val device = UiDevice.getInstance(instrumentation)
                 sendFromForeground(activity, action)
-                assertTrue(device.wait(Until.hasObject(By.text("付费信息")), 15_000))
+                awaitText("本次实付（可留空）")
                 assertFalse(store.state.first().payments.values.any { it.subscriptionId == id })
-                requireNotNull(device.wait(Until.findObject(By.text("保存").enabled(true)), 10_000)).click()
+                compose.onNodeWithText("保存").performClick()
                 val updated = withTimeout(15_000) { store.state.first { state -> state.payments.values.any { it.subscriptionId == id } } }
                 val row = updated.payments.values.single { it.subscriptionId == id }
                 assertEquals(due, row.startDay)
                 assertEquals(due + 10, row.endDay)
-                assertEquals(0, requireNotNull(row.amount).amount.toBigDecimal().compareTo("12".toBigDecimal()))
-                assertTrue(device.wait(Until.hasObject(By.text("累计实付净额")), 10_000))
+                assertNull(row.amount)
+                awaitText("编辑")
                 device.pressBack()
                 sendFromForeground(activity, action)
-                assertTrue(device.wait(Until.hasObject(By.text("累计实付净额")), 10_000))
-                assertFalse(device.hasObject(By.text("付费信息")))
+                awaitText("编辑")
+                assertTrue(compose.onAllNodesWithText("保存").fetchSemanticsNodes().isEmpty())
             } finally {
                 instrumentation.runOnMainSync { activity.finish() }
                 instrumentation.waitForIdleSync()
@@ -193,6 +200,74 @@ class PlatformIntegrationTest {
                 options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
             }
             action.send(activity, 0, null, null, null, null, options.toBundle())
+        }
+    }
+
+    private fun awaitText(text: String) {
+        compose.waitUntil(15_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun prepaidUpgradeInvalidatesAnOpenRenewalEvenWhenExpiryIsUnchanged() = runBlocking {
+        if (Build.VERSION.SDK_INT >= 33) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val today = BeijingCalendar.today()
+        val due = today + 2
+        val sub = Subscription(newId(), "升级通知验证", startDay = today - 10, mode = TrackingMode.MANUAL)
+        val lite = Payment(newId(), sub.id, today - 10, today - 10, due, Money("12", "CNY"), planName = "Lite")
+        val standard = Payment(newId(), sub.id, today, today + 1, due, planName = "Standard",
+            upgrade = PlanUpgrade(lite.id, "Lite"))
+        val tag = "subtrace://renewal/" + sub.id + "/" + due + "/3"
+        val original = RenewalReminders.timing(context)
+        LedgerStore.open(context).use { store ->
+            store.update("登记通知核对所用的权益") {
+                it.copy(subscriptions = it.subscriptions + (sub.id to sub), payments = it.payments + (lite.id to lite))
+            }
+            try {
+                RenewalReminders.setTiming(context, ReminderTiming(LocalTime.MIDNIGHT, false))
+                runWorker()
+                val first = manager.activeNotifications.single { it.tag == tag }.notification
+                val staleAction = first.actions.single().actionIntent
+                val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                try {
+                    sendFromForeground(activity, staleAction)
+                    awaitText("本次实付（可留空）")
+                    store.update("提前登记次日生效的同日到期升级") { it.copy(payments = it.payments + (standard.id to standard)) }
+                    runWorker()
+                    val refreshed = manager.activeNotifications.single { it.tag == tag }.notification
+                    assertEquals("升级通知验证 · Standard 将在 2 天后到期", refreshed.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+                    assertEquals(first.`when`, refreshed.`when`)
+                    assertNotEquals(staleAction, refreshed.actions.single().actionIntent)
+                    compose.onNodeWithText("保存").performClick()
+                    awaitText("这期提醒已更新，请从订阅详情重新登记")
+                    assertEquals(2, store.state.first().payments.values.count { it.subscriptionId == sub.id })
+                    sendFromForeground(activity, staleAction)
+                    compose.waitUntil(10_000) {
+                        compose.onAllNodesWithText("编辑").fetchSemanticsNodes().isNotEmpty() &&
+                            compose.onAllNodesWithText("保存").fetchSemanticsNodes().isEmpty()
+                    }
+                    assertFalse(store.state.first().matchesReminder(sub.id, due))
+                    assertTrue(store.state.first().matchesReminder(sub.id, due, standard.id))
+                    sendFromForeground(activity, refreshed.actions.single().actionIntent)
+                    compose.waitUntil(10_000) {
+                        compose.onAllNodesWithText("本次实付（可留空）").fetchSemanticsNodes().isNotEmpty()
+                    }
+                    store.update("更改新套餐到期日") { it.copy(payments = it.payments + (standard.id to standard.copy(endDay = due + 30))) }
+                    runWorker()
+                    assertFalse(manager.activeNotifications.any { it.tag == tag })
+                } finally {
+                    instrumentation.runOnMainSync { activity.finish() }
+                    instrumentation.waitForIdleSync()
+                }
+            } finally {
+                store.update("删除升级通知核对记录") {
+                    it.copy(subscriptions = it.subscriptions - sub.id, payments = it.payments - lite.id - standard.id)
+                }
+                manager.cancel(tag, 0)
+                RenewalReminders.setTiming(context, original)
+            }
         }
     }
 

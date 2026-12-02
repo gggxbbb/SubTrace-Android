@@ -275,6 +275,7 @@ internal fun MoneyFields(
     currencyLabel: String = "币种",
     conversionLabel: String? = null,
     modifier: Modifier = Modifier,
+    compactCurrency: Boolean = false,
 ) {
     val ledger = LocalLedger.current
     val main = ledger.fx.baseCurrency
@@ -284,14 +285,15 @@ internal fun MoneyFields(
         (listOf(main) + ledger.rates.keys.sorted() + listOf("CNY", "USD", "HKD", "JPY", "EUR", "GBP")).distinct()
     }
     BoxWithConstraints(modifier.fillMaxWidth()) {
+        val showCurrency = !compactCurrency || amount.isNotBlank()
         if (maxWidth >= 400.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.weight(2f)) { TextField(label, amount, setAmount, KeyboardType.Decimal, error = error) }
-                Box(Modifier.weight(1f)) { CurrencyField(currencyLabel, currency, choices, setCurrency) }
+                if (showCurrency) Box(Modifier.weight(1f)) { CurrencyField(currencyLabel, currency, choices, setCurrency) }
             }
         } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TextField(label, amount, setAmount, KeyboardType.Decimal, error = error)
-            CurrencyField(currencyLabel, currency, choices, setCurrency)
+            if (showCurrency) CurrencyField(currencyLabel, currency, choices, setCurrency)
         }
     }
     RevealSection(code.isNotEmpty() && code != main) {
@@ -424,7 +426,7 @@ internal fun displayAmount(amount: BigDecimal, currency: String): String {
 }
 
 internal fun moneyText(value: Money?): String = when {
-    value == null -> "金额待补录"
+    value == null -> "—"
     value.currency == value.entryCurrency -> displayAmount(value.entryBase.toBigDecimal(), value.entryCurrency)
     else -> "${displayAmount(value.amount.toBigDecimal(), value.currency)}（${displayAmount(value.entryBase.toBigDecimal(), value.entryCurrency)}）"
 }

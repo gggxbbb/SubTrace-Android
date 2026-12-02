@@ -8,14 +8,12 @@ internal data class Renewal(val subscription: Subscription, val day: Long, val e
 internal data class Overview(
     val currency: String,
     val todayCost: BigDecimal,
-    val hasUnknownCostToday: Boolean,
     val monthPaid: BigDecimal,
     val changeFromLastMonth: BigDecimal,
     val recent: Report,
     val activeIds: Set<String>,
     val upcoming: List<Renewal>,
     val overdue: Renewal?,
-    val missingPayments: List<Payment>,
     val month: Report,
 ) {
     val activeCount: Int get() = activeIds.size
@@ -30,9 +28,6 @@ internal fun ledgerOverview(ledger: LedgerState, today: Long): Overview {
     val previousPaid = Reports.calculate(ledger, month.minusMonths(1).toEpochDay(), previous.toEpochDay() + 1).totalPaid
     val active = ledger.subscriptions.values.filter { it.status == SubscriptionStatus.ACTIVE }
     val bySubscription = ledger.payments.values.groupBy(Payment::subscriptionId)
-    val hasUnknownCostToday = ledger.subscriptions.values.any { subscription ->
-        subscription.includedInReports && Billing.costUnknownOn(subscription, bySubscription[subscription.id].orEmpty(), today)
-    }
     val activeIds = active.filter { subscription ->
         subscription.isEffectiveOn(today, bySubscription[subscription.id].orEmpty())
     }.mapTo(mutableSetOf(), Subscription::id)
@@ -41,14 +36,10 @@ internal fun ledgerOverview(ledger: LedgerState, today: Long): Overview {
         reminderDate(subscription, payments)?.let { Renewal(subscription, it, isEstimatedRenewal(subscription, payments)) }
     }.sortedWith(compareBy(Renewal::day, { it.subscription.name }, { it.subscription.id }))
     return Overview(
-        ledger.fx.baseCurrency, recent.days.last().amortized, hasUnknownCostToday, monthly.totalPaid, monthly.totalPaid - previousPaid, recent,
+        ledger.fx.baseCurrency, recent.days.last().amortized, monthly.totalPaid, monthly.totalPaid - previousPaid, recent,
         activeIds,
         renewals.filter { it.day in (today + 1)..(today + 30) },
         renewals.lastOrNull { it.day <= today },
-        ledger.payments.values.filter { payment ->
-            payment.amount == null && payment.source != PaymentSource.BUNDLE &&
-                ledger.subscriptions[payment.subscriptionId]?.status != SubscriptionStatus.ARCHIVED
-        }.sortedWith(compareBy(Payment::paidDay, Payment::id)),
         monthly,
     )
 }

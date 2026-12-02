@@ -132,9 +132,16 @@ class WideLayoutTest {
             }
             try {
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                    compose.waitUntil(10_000) {
-                        compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() &&
-                            compose.onAllNodesWithText("选择订阅以查看详情").fetchSemanticsNodes().isNotEmpty()
+                    try {
+                        compose.waitUntil(10_000) {
+                            compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() &&
+                                compose.onAllNodesWithText("选择订阅以查看详情").fetchSemanticsNodes().isNotEmpty()
+                        }
+                    } catch (timeout: ComposeTimeoutException) {
+                        val window = context.resources.configuration
+                        throw AssertionError("期望显示清单与空详情，窗口 " + window.screenWidthDp + "×" +
+                            window.screenHeightDp + " dp，密度 " + window.densityDpi + "\n" +
+                            compose.onRoot().printToString(maxDepth = 8), timeout)
                     }
                     compose.onNodeWithText("选择订阅以查看详情").assertIsDisplayed()
                     val list = compose.onNodeWithTag("subscription-directory")
@@ -149,9 +156,9 @@ class WideLayoutTest {
                     assertEquals(collapsedLeft, list.fetchSemanticsNode().boundsInRoot.left, 1f)
                     list.performScrollToNode(hasText(subscription.name))
                     compose.onNodeWithText(subscription.name).performClick()
-                    compose.waitUntil(10_000) { compose.onAllNodesWithText("累计实付净额").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(10_000) { compose.onAllNodesWithText("记一笔").fetchSemanticsNodes().isNotEmpty() }
                     list.assertIsDisplayed()
-                    compose.onNodeWithText("累计实付净额").assertIsDisplayed()
+                    compose.onNodeWithText("记一笔").assertIsDisplayed()
                     val brand = requireNotNull(BrandIcons.match(subscription.name))
                     assertEquals("neteasecloudmusic", brand)
                     assertTrue(BrandIcons.image(context, brand).width > 0)

@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.PlanPeriods
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.isBundleAllocation
@@ -81,7 +82,13 @@ internal fun SubscriptionPayments(
     var untilDay by rememberSaveable(subscription.id) { mutableStateOf<Long?>(null) }
     var visibleCount by rememberSaveable(subscription.id, note, source, fromDay, untilDay) { mutableIntStateOf(20) }
     val matches = remember(payments, note, source, fromDay, untilDay) { matchingPayments(payments, note, source, fromDay, untilDay) }
-    val breaks = remember(payments) { serviceBreaks(payments) }
+    val periods = remember(subscription, payments) { PlanPeriods(subscription, payments) }
+    val breaks = remember(periods) {
+        serviceBreaks(payments.mapNotNull { row ->
+            val end = periods.end(row)
+            if (row.onlyExpiry || end <= row.startDay) null else row.copy(endDay = end)
+        })
+    }
     var showBreaks by rememberSaveable(subscription.id) { mutableStateOf(false) }
     var repairPreview by rememberSaveable(subscription.id) { mutableStateOf<String?>(null) }
     if (breaks.isNotEmpty()) {
@@ -90,7 +97,7 @@ internal fun SubscriptionPayments(
         RevealSection(showBreaks) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 breaks.forEach { DetailLine(if (it.overlap) "服务重叠" else "服务空档", "${dateText(it.start)} 至 ${dateText(it.end)}（${it.end - it.start} 天）") }
-                TextButton(onClick = { repairPreview = repairBaseline(state, payments.sortedWith(repairOrder)) }) {
+                if (payments.none { it.upgrade != null || it.onlyExpiry }) TextButton(onClick = { repairPreview = repairBaseline(state, payments.sortedWith(repairOrder)) }) {
                     Text("调整后续服务区间")
                 }
             }
@@ -131,7 +138,7 @@ internal fun SubscriptionPayments(
         }
     }
     if (payments.isNotEmpty()) {
-        FilterChip(showFilters, { showFilters = !showFilters }, label = { Text("筛选付费记录") },
+        FilterChip(showFilters, { showFilters = !showFilters }, label = { Text("筛选服务记录") },
             trailingIcon = { DisclosureArrow(showFilters) })
         RevealSection(showFilters) {
             FormGroup {
@@ -145,19 +152,27 @@ internal fun SubscriptionPayments(
             }
         }
     }
-    if (matches.isEmpty()) Text(if (payments.isEmpty()) "暂无付费记录" else "没有符合条件的付费记录")
+    if (matches.isEmpty()) Text(if (payments.isEmpty()) "暂无逐笔记录" else "没有符合条件的服务记录")
     val visible = matches.take(visibleCount)
     if (visible.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         visible.forEachIndexed { index, payment ->
+            val plan = periods.name(payment)
+            val heading = payment.upgrade?.let { "${it.previousPlan} → $plan" } ?: plan
+            val end = periods.end(payment)
+            val dates = when {
+                end < payment.startDay -> "${dateText(end)} 生效前折算升级"
+                payment.onlyExpiry -> "${dateText(end)} 到期"
+                else -> "${dateText(payment.startDay)} 至 ${dateText(end)}"
+            }
             SegmentedListItem(onClick = { open(payment.id) }, modifier = Modifier.fillMaxWidth(),
                 shapes = ListItemDefaults.segmentedShapes(index, visible.size),
-                overlineContent = { Text(paymentSourceText(payment.source)) },
-                supportingContent = { Text("付款 ${dateText(payment.paidDay)}\n服务 ${dateText(payment.startDay)} 至 ${dateText(payment.endDay)}") },
-            ) { Text(paymentAmountText(payment), style = MaterialTheme.typography.titleMedium) }
+                overlineContent = if (payment.amount != null) {{ Text(heading) }} else null,
+                supportingContent = { Text(dates) },
+            ) { Text(payment.amount?.let(::moneyText) ?: heading, style = MaterialTheme.typography.titleMedium) }
         }
     }
-    if (matches.size > visibleCount) TextButton(onClick = { visibleCount += 20 }) { Text("更多付费记录") }
+    if (matches.size > visibleCount) TextButton(onClick = { visibleCount += 20 }) { Text("更多服务记录") }
 }
 
 internal fun paymentAmountText(payment: Payment): String =
-    if (payment.amount == null && payment.source == PaymentSource.BUNDLE) "待分摊" else moneyText(payment.amount)
+    moneyText(payment.amount)

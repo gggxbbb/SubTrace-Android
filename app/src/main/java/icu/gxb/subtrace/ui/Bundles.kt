@@ -64,6 +64,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -109,6 +110,7 @@ internal fun BundleList(state: LedgerState, selectedId: String? = null, create: 
                 members[bundle.id].orEmpty().any { it.name.contains(text, ignoreCase = true) })
         }
     }
+    val grid = rememberLazyGridState()
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val side = if (maxWidth >= 600.dp) 24.dp else 16.dp
         Column(Modifier.widthIn(max = 1140.dp).fillMaxSize()) {
@@ -122,7 +124,6 @@ internal fun BundleList(state: LedgerState, selectedId: String? = null, create: 
                     includeArchived = true
                 })
             } else {
-                val grid = rememberLazyGridState()
                 val scrollbar = grid.scrollIndicatorState?.let { Modifier.nonInteractiveScrollbar(it, Orientation.Vertical) } ?: Modifier
                 val motion = MaterialTheme.motionScheme
                 LazyVerticalGrid(
@@ -154,7 +155,8 @@ private fun BundleListItem(bundle: Bundle, members: List<Subscription>, selected
             else MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(bundle.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLargeEmphasized)
+                Text(bundle.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLargeEmphasized,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (selected == true) Icon(Icons.Rounded.Check, null)
             }
             Text(moneyText(bundle.total), style = MaterialTheme.typography.titleMedium.tabularNumbers())

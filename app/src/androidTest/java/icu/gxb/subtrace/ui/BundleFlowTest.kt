@@ -1,5 +1,6 @@
 package icu.gxb.subtrace.ui
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -14,7 +15,10 @@ import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
@@ -29,12 +33,71 @@ import icu.gxb.subtrace.platform.BeijingCalendar
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.util.UUID
 
 class BundleFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun bundleSearchRestoresScrollAfterNoMatchesAndLimitsLongTitles() {
+        val today = BeijingCalendar.today()
+        val prefix = "联合会员滚动 ${UUID.randomUUID().toString().take(8)}"
+        val entries = (0 until 14).map { index ->
+            val id = "$prefix-$index"
+            val title = if (index == 13) "$prefix ${"长标题".repeat(32)}" else "$prefix $index"
+            val bundle = Bundle(id, title, Money("18.00", "CNY"), today - index, today, today + 14)
+            val member = Subscription("$id-member", "影音子订阅 $index", startDay = today)
+            bundle to BundlePart(member, today, today + 14)
+        }
+        val lastTitle = entries.last().first.name
+        val bundleIds = entries.map { it.first.id }.toSet()
+        val memberIds = entries.map { it.second.subscription.id }.toSet()
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(target).use { store ->
+            runBlocking {
+                store.update("登记联合会员滚动验收记录") { state ->
+                    entries.fold(state) { ledger, (bundle, member) -> Billing.saveBundle(ledger, bundle, listOf(member)) }
+                }
+            }
+            try {
+                click("联合会员")
+                val search = find(hasText("搜索联合会员或子订阅") and hasSetTextAction())
+                search.performTextReplacement(prefix)
+                val grid = compose.onNode(hasScrollAction())
+                val last = hasText(lastTitle) and hasClickAction()
+                grid.performScrollToNode(last)
+                compose.onNode(last).assertIsDisplayed()
+                val title = compose.onNode(hasText(lastTitle), useUnmergedTree = true)
+                title.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read ->
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    assertTrue(read(layouts))
+                    val layout = layouts.single()
+                    assertEquals(2, layout.lineCount)
+                    assertTrue(layout.isLineEllipsized(1))
+                }
+                val axis = SemanticsProperties.VerticalScrollAxisRange
+                val scroll = grid.fetchSemanticsNode().config[axis].value()
+                assertTrue(scroll > 0f)
+
+                search.performTextReplacement("$prefix 无此项目")
+                find(hasText("没有符合条件的联合会员")).assertIsDisplayed()
+                search.performTextReplacement(prefix)
+                compose.waitUntil(5_000) { compose.onNode(last).isDisplayed() }
+                assertEquals(scroll, grid.fetchSemanticsNode().config[axis].value(), 0.01f)
+            } finally {
+                runBlocking {
+                    store.update("移除联合会员滚动验收记录") {
+                        it.copy(bundles = it.bundles - bundleIds, bundleReceipts = it.bundleReceipts - bundleIds,
+                            subscriptions = it.subscriptions - memberIds,
+                            payments = it.payments.filterValues { payment -> payment.bundleId !in bundleIds })
+                    }
+                }
+            }
+        }
+    }
 
     @Test
     fun searchesArchivedBundleByMemberAndClearsFilters() {

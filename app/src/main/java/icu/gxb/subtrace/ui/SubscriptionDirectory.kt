@@ -8,12 +8,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -85,6 +87,8 @@ internal enum class SubscriptionFilter(val label: String) {
 internal enum class SubscriptionSort(val label: String) {
     EXPIRY("到期日"), NAME("名称"), DAILY("今日摊销"), MONTHLY("本月摊销"),
 }
+
+private const val ARCHIVED_MONTHLY_LABEL = "本月未计入报表"
 
 internal data class SubscriptionRow(
     val subscription: Subscription,
@@ -255,12 +259,13 @@ internal fun SubscriptionList(
         }
         itemsIndexed(filtered, key = { _, row -> row.subscription.id }) { index, row ->
             val subscription = row.subscription
-            val summary = subscriptionRowSummary(row, today)
+            val active = subscription.id == selectedId
+            val summary = subscriptionRowSummary(row, today, selected = active)
             val daily = row.daily?.let { displayAmount(it, directory.overview.currency) }
             val monthly = row.monthly?.let { displayAmount(it, directory.overview.currency) }
-            val amountLabel = if (sort == SubscriptionSort.MONTHLY) "本月摊销" else "今日摊销"
-            val amount = if (sort == SubscriptionSort.MONTHLY) monthly else daily
-            val active = subscription.id == selectedId
+            val archived = subscription.status == SubscriptionStatus.ARCHIVED
+            val showMonthly = sort == SubscriptionSort.MONTHLY
+            val amount = if (showMonthly) monthly else daily
             val animation = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec())
             if (cards) Surface(
                     onClick = { open(subscription.id) },
@@ -276,7 +281,7 @@ internal fun SubscriptionList(
                         }
                         Text(subscription.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(summary, style = MaterialTheme.typography.bodyMedium)
-                        val month = if (subscription.status == SubscriptionStatus.ARCHIVED) "本月未计入报表"
+                        val month = if (archived) ARCHIVED_MONTHLY_LABEL
                             else "本月摊销 ${monthly ?: "金额未知"}"
                         Text("今日摊销 ${daily ?: "金额未知"} · $month", style = MaterialTheme.typography.labelLarge.tabularNumbers())
                     }
@@ -293,9 +298,16 @@ internal fun SubscriptionList(
                         }) { SubscriptionAvatar(subscription) }
                     },
                     trailingContent = {
-                        Column(Modifier.widthIn(max = 120.dp), horizontalAlignment = Alignment.End) {
-                            if (amount != null) Text(amountLabel, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
-                            Text(amount ?: "金额未知", style = MaterialTheme.typography.labelLarge.tabularNumbers(), textAlign = TextAlign.End)
+                        Column(Modifier.widthIn(max = 120.dp * fontScale.coerceAtLeast(1f)).width(IntrinsicSize.Max)) {
+                            if (amount != null) {
+                                Text(if (showMonthly) "本月摊销" else "今日摊销",
+                                    Modifier.fillMaxWidth(), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.End)
+                            }
+                            Text(
+                                if (showMonthly && archived) ARCHIVED_MONTHLY_LABEL else amount ?: "金额未知",
+                                Modifier.fillMaxWidth(),
+                                style = MaterialTheme.typography.labelLarge.tabularNumbers(), textAlign = TextAlign.End,
+                            )
                         }
                     },
                     supportingContent = { Text(summary, style = MaterialTheme.typography.bodyMedium) },
@@ -323,7 +335,7 @@ private fun ActiveFilterChip(label: String, clear: () -> Unit) {
 }
 
 @Composable
-private fun subscriptionRowSummary(row: SubscriptionRow, today: Long): androidx.compose.ui.text.AnnotatedString {
+private fun subscriptionRowSummary(row: SubscriptionRow, today: Long, selected: Boolean): androidx.compose.ui.text.AnnotatedString {
     val colors = MaterialTheme.colorScheme
     val expiry = row.expiry
     val near = row.matches(SubscriptionFilter.DUE, today)
@@ -340,13 +352,14 @@ private fun subscriptionRowSummary(row: SubscriptionRow, today: Long): androidx.
     return buildAnnotatedString {
         if (row.subscription.category.isNotBlank()) append("${row.subscription.category} · ")
         when {
-            expired -> withStyle(SpanStyle(color = colors.error)) { append(status) }
-            near -> withStyle(SpanStyle(color = colors.tertiary)) { append(status) }
+            !selected && expired -> withStyle(SpanStyle(color = colors.error)) { append(status) }
+            !selected && near -> withStyle(SpanStyle(color = colors.tertiary)) { append(status) }
             else -> append(status)
         }
         if (row.unknownPayments > 0) {
             append(" · ")
-            withStyle(SpanStyle(color = colors.tertiary)) { append("待补金额") }
+            if (selected) append("待补金额")
+            else withStyle(SpanStyle(color = colors.tertiary)) { append("待补金额") }
         }
     }
 }

@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -29,6 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Subscription
@@ -148,6 +153,7 @@ internal fun SubscriptionCategoryField(value: String, categories: List<String>, 
         TextField("分类", value, change)
         return
     }
+    val focus = LocalFocusManager.current
     var expanded by remember { mutableStateOf(false) }
     var showAll by remember { mutableStateOf(true) }
     val choices = if (showAll) categories else categories.filter { it != value && it.contains(value.trim(), ignoreCase = true) }
@@ -162,6 +168,11 @@ internal fun SubscriptionCategoryField(value: String, categories: List<String>, 
             },
             label = { Text("分类") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            keyboardActions = KeyboardActions(onNext = {
+                expanded = false
+                focus.moveFocus(FocusDirection.Next)
+            }),
             modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable).fillMaxWidth(),
             trailingIcon = {
                 ExposedDropdownMenuDefaults.TrailingIcon(menuVisible,

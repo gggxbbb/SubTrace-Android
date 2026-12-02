@@ -65,6 +65,7 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
@@ -196,7 +197,10 @@ internal class LedgerActions(
         changed()
         done()
         showFeedback {
-            if (snackbar.showSnackbar(message, actionLabel = "撤销", withDismissAction = true) == SnackbarResult.ActionPerformed) {
+            if (snackbar.showSnackbar(
+                    message, actionLabel = "撤销", withDismissAction = true, duration = SnackbarDuration.Long,
+                ) == SnackbarResult.ActionPerformed
+            ) {
                 scope.launch {
                     snapshotFlow { busy }.first { !it }
                     run {

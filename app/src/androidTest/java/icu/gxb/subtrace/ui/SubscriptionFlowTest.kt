@@ -1,5 +1,7 @@
 package icu.gxb.subtrace.ui
 
+import android.content.Context
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
@@ -52,6 +54,64 @@ import java.util.UUID
 
 class SubscriptionFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun archivedSubscriptionInListDistinguishesExcludedMonthFromUnknownDailyCost() {
+        val today = BeijingCalendar.today()
+        val id = newId()
+        val subscription = Subscription(id, "归档摊销 ${id.take(8)}", startDay = today,
+            mode = TrackingMode.MANUAL, status = SubscriptionStatus.ARCHIVED)
+        val payment = Payment(newId(), id, today, today, today + 7)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferences = context.getSharedPreferences("subscription-list", Context.MODE_PRIVATE)
+        val wasCards = preferences.getBoolean("cards", false)
+        LedgerStore.open(context).use { store ->
+            runBlocking {
+                store.update("登记待补金额的归档订阅") {
+                    it.copy(subscriptions = it.subscriptions + (id to subscription), payments = it.payments + (payment.id to payment))
+                }
+            }
+            try {
+                waitForDirectory()
+                val directory = compose.onNodeWithTag("subscription-directory")
+                directory.performScrollToNode(hasContentDescription("筛选与排序"))
+                if (wasCards) compose.onNodeWithContentDescription("切换为清单").performClick()
+                compose.onNodeWithContentDescription("切换为卡片").assertIsDisplayed()
+                compose.onNodeWithContentDescription("筛选与排序").performClick()
+                clickText("状态")
+                clickText("已归档")
+                clickText("排序字段")
+                clickText("本月摊销")
+                clickText("完成")
+
+                val archivedRow = hasText(subscription.name) and hasClickAction()
+                directory.performScrollToNode(archivedRow)
+                val row = compose.onNode(archivedRow)
+                row.assertIsDisplayed().assert(hasText("已归档", substring = true))
+                    .assert(hasText("待补金额", substring = true))
+                    .assert(hasText("本月未计入报表"))
+                    .assert(!hasText("金额未知"))
+                    .assert(!hasText("本月摊销"))
+
+                directory.performScrollToNode(hasContentDescription("筛选与排序"))
+                compose.onNodeWithContentDescription("筛选与排序").performClick()
+                clickText("排序字段")
+                clickText("今日摊销")
+                clickText("完成")
+                directory.performScrollToNode(archivedRow)
+                row.assert(hasText("已归档", substring = true))
+                    .assert(hasText("金额未知"))
+                    .assert(!hasText("本月未计入报表"))
+            } finally {
+                preferences.edit().putBoolean("cards", wasCards).apply()
+                runBlocking {
+                    store.update("移除归档摊销验收记录") {
+                        it.copy(subscriptions = it.subscriptions - id, payments = it.payments - payment.id)
+                    }
+                }
+            }
+        }
+    }
 
     @Test
     fun reminderPresetsAndCustomDaysStayInSync() {

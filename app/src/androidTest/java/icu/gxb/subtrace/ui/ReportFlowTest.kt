@@ -117,6 +117,19 @@ class ReportFlowTest {
     }
 
     @Test
+    fun amortizedRowExposesNameAmountAndActionTogether() = withReportData { _, _, subscription ->
+        compose.onNodeWithText("报表").performClick()
+        val result = hasText(subscription.name) and hasText("¥77.00") and
+            hasText("${subscription.category} · 日均", substring = true) and hasClickAction()
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("摊销成本").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasScrollAction()).performScrollToNode(result)
+        compose.onNode(result).assertIsDisplayed().performClick()
+        compose.onNodeWithText("累计实付净额").assertIsDisplayed()
+    }
+
+    @Test
     fun opensPaymentActiveBundleAndDeletedBundleHistoryFromCashRows() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val today = BeijingCalendar.today()
@@ -144,7 +157,7 @@ class ReportFlowTest {
                     fun openCashRow(name: String) {
                         val list = compose.onNode(hasScrollAction())
                         list.performScrollToNode(hasText("实付流水"))
-                        val row = hasText(name) and hasClickAction()
+                        val row = hasText(name) and hasText(dateText(today)) and hasClickAction()
                         list.performScrollToNode(row)
                         compose.onNode(row).performClick()
                     }

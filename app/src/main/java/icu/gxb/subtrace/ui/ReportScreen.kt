@@ -302,7 +302,7 @@ internal fun ReportScreen(
                             Text("${item.category} · 日均 ${currency(item.daily)} · ${percent(item.share)}",
                                 style = MaterialTheme.typography.bodyMedium.tabularNumbers())
                         },
-                    ) { DetailLine(item.name, currency(item.cost)) }
+                    ) { DetailLine(item.name, currency(item.cost), mergeDescendants = false) }
                 }
                 item {
                     ReportTableHeader(ReportExport.PAYMENTS, !actions.busy && exportKind == null, export)

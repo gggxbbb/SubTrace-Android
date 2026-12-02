@@ -1,6 +1,7 @@
 package icu.gxb.subtrace.ui
 
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -61,7 +62,7 @@ class SubscriptionIconFlowTest {
                 }
                 choose("图形")
                 compose.onNodeWithText("音乐").performClick()
-                compose.onNodeWithContentDescription("强调色").performClick()
+                compose.onNodeWithContentDescription("强调色").performScrollTo().assertIsDisplayed().performClick()
                 save(SubscriptionIcon.Symbol(IconSymbol.MUSIC, IconTone.TERTIARY))
                 choose("品牌")
                 compose.onNodeWithText("搜索品牌").performTextReplacement("奈飞")

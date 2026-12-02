@@ -81,6 +81,9 @@ class SubscriptionFlowTest {
         waitForDirectory()
 
         compose.onNodeWithContentDescription("新建订阅").performClick()
+        compose.onNodeWithText("保存").performScrollTo().performClick()
+        val nameError = compose.onNodeWithText("请输入订阅名称")
+        compose.waitUntil(5_000) { nameError.isDisplayed() }
         enterText("订阅名称", "未保存的订阅")
         compose.onNodeWithContentDescription("返回").performClick()
         compose.onNodeWithText("继续编辑").assertIsDisplayed().performClick()
@@ -253,6 +256,10 @@ class SubscriptionFlowTest {
 
         waitFor("待登记到期日")
         clickText("登记付费")
+        enterText("退款金额", "2.00")
+        compose.onNodeWithText("保存").performScrollTo().performClick()
+        val refundError = compose.onNodeWithText("请先补录付费金额，再填写退款金额")
+        compose.waitUntil(5_000) { refundError.isDisplayed() }
         enterText("备注", "尚未保存的备注")
         goBack()
         clickText("放弃")

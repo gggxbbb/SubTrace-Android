@@ -15,20 +15,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasImeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,6 +57,35 @@ import org.junit.Test
 
 class FormAccessibilityTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun invalidDateExposesTheDateLabelAndErrorTogether() {
+        val day = BeijingCalendar.today()
+        val error = "到期日必须晚于起始日"
+        compose.setContent {
+            CompactLargeText { DateField("到期日", day, error = error) {} }
+        }
+
+        val date = compose.onNode(hasText("到期日") and hasText(dateText(day)) and hasClickAction())
+        date.assert(SemanticsMatcher.expectValue(SemanticsProperties.Error, error))
+        assertTouchTarget(date)
+        assertTextFits(error)
+    }
+
+    @Test
+    fun nextImeActionMovesFocusToTheFollowingInput() {
+        compose.setContent {
+            CompactLargeText {
+                TextField("订阅名称", "", {})
+                TextField("备注", "", {}, imeAction = ImeAction.Done)
+            }
+        }
+
+        compose.onNode(hasText("订阅名称") and hasImeAction(ImeAction.Next))
+            .performClick().assertIsFocused().performImeAction()
+        compose.onNode(hasText("备注") and hasImeAction(ImeAction.Done))
+            .assertIsFocused()
+    }
 
     @Test
     fun dateAndNotificationControlsFitLargeTextOnCompactPhone() {

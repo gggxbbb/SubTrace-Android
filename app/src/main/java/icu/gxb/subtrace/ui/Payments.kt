@@ -156,7 +156,6 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     GuardFormBack(id, actions.busy, back, amount, currency, base, refund, refundCurrency, refundBase,
         paidDay, start, end, source, note)
     val errors = rememberFormErrors(id)
-    errors.ScrollToError()
 
     ScrollPage {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

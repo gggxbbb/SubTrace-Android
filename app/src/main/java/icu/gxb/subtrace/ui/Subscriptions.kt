@@ -249,7 +249,6 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         count, amount, currency, base, reminderDays, recordFirst, firstPaidDay, firstStartOverride, firstSource,
         amountChoice, firstAmount, firstCurrency, firstBase, end)
     val errors = rememberFormErrors(id)
-    errors.ScrollToError()
 
     ScrollPage {
         FormGroup("基本信息") {

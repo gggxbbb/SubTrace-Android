@@ -4,10 +4,10 @@
 
 | 检查项 | 验证结果 |
 | --- | --- |
-| A1 表单离开保护 | 订阅、付费记录和联合会员的未保存修改触发放弃确认。订阅表单覆盖顶栏、系统返回回调、继续编辑和重建 Activity 后的草稿。预测性返回的取消和完成已通过应用回调测试。MuMu 的系统边缘手势见环境记录。 |
-| A2 联合会员校验 | 空提交显示名称和实付总额错误。折叠的子订阅卡片会在保存失败时展开、显示错误并滚动到字段。测试对照了提交前后的账本版本。 |
-| A3 日期字段 | 日期字段显示错误边框和内联提示，合并语义保留日期及标签。 |
-| A4 滚动定位与键盘 | 三个表单按字段顺序定位首个错误。文本输入提供「下一项」，末尾输入提供「完成」。 |
+| A1 表单离开保护 | 三种表单均通过顶栏返回、系统边缘手势和系统返回键的放弃确认测试，选择「继续编辑」后保留草稿。未修改的三个表单均可直接返回。设置页、订阅详情和未修改的订阅表单已通过系统手势返回检查，设置页和订阅表单取消手势后仍保留当前页面。订阅草稿通过重建 Activity 的恢复测试。 |
+| A2 联合会员校验 | 空提交显示名称和实付总额错误。折叠的子订阅卡片在保存失败时展开，展开动画结束后滚动到出错字段。短屏测试核对错误提示进入可视区，以及提交前后的账本版本一致。 |
+| A3 日期字段 | 日期字段显示错误边框和内联提示。320 dp、1.45 倍字体测试核对同一个合并语义节点包含日期、标签和具体错误，日期触控区域达到 48 dp。 |
+| A4 滚动定位与键盘 | 界面测试验证订阅名称、付费退款金额和联合会员子订阅的首个错误自动滚入可视区。另一个测试触发软键盘的「下一项」动作，验证焦点移至提供「完成」动作的输入项。 |
 | A5 搜索框 | 左侧保留放大镜，右侧提供清除操作。订阅、联合会员、成员、应用和品牌选择使用同一组件。 |
 | A6 撤销 | 订阅状态及订阅、付费记录、联合会员的删除提供撤销回执。界面测试撤销订阅归档。数据库测试验证追加恢复版本、首条记录保护和并发版本变化时的拒绝。 |
 | A7 预览状态 | 历史恢复、服务区间调整与备份导入均通过重建 Activity 的流程测试。 |
@@ -33,9 +33,9 @@
 | C2 返回本期 | 按月和按年各自通过返回当期的界面测试。 |
 | C3 趋势图 | 选中柱体使用完整颜色，其他柱体降低不透明度。拖动、方向键、`SetProgress` 和重建后选中状态均通过。 |
 | C4 联合会员清单 | 已通过子订阅名称检索、归档过滤与清除筛选测试。滚动条根据可用的滚动指标显示。 |
-| C5 空列表 | 订阅和联合会员提供新建入口，保留原有悬浮按钮的无障碍描述。 |
+| C5 空列表 | 订阅和联合会员提供引导文字和新建入口，保留原有悬浮按钮的无障碍描述。 |
 | C6 品牌搜索 | 品牌搜索框固定在网格上方，品牌选择的原有测试通过。 |
-| C7 导航与宽屏 | 清单项目保留排列动画。窄屏底栏在过渡期间连续保留系统底部边距。测试覆盖尺寸切换、右侧详情关闭、导航轨偏好重建恢复，以及 `Ctrl+N` 和 `Esc`。 |
+| C7 导航与宽屏 | 清单项目保留排列动画。窄屏底栏在过渡期间连续保留系统底部边距。测试覆盖窄屏与 1000 × 900 dp 双栏之间的切换、右侧详情关闭、导航轨偏好重建恢复，以及 `Ctrl+N` 和 `Esc`。 |
 | C8 关于与隐私 | 测试核对包管理器读取的版本、账本概况和本地隐私说明。 |
 
 ## 构建和测试
@@ -46,16 +46,17 @@
 | D2 触控、字体与配色 | 已执行 320 dp、1.45 倍字体的表单无障碍测试，检查日期和管理控件的触控区域。已检查约 434 dp 和 1000 dp 的实际界面截图。四套配色均通过对比度测试。 |
 | D3 单元测试 | `gradlew.bat testDebugUnitTest` 通过，32 项。 |
 | D4 Debug 构建 | `gradlew.bat assembleDebug assembleDebugAndroidTest` 通过。 |
-| D5 仪表化测试 | 51 项中 50 项已通过。在 MuMu Android 15 上运行 `gradlew.bat connectedDebugAndroidTest`，对归档后的撤销使用 `-Pandroid.testInstrumentationRunnerArguments.class=icu.gxb.subtrace.ui.SubscriptionFlowTest#savesSubscriptionAndPaymentThenReadsHistoryAfterRecreation` 复验。另用 `adb shell am instrument -w -r` 执行宽度切换、窄屏和宽屏展示、应用关联及联网汇率测试。应用回调的预测性返回通过，系统边缘手势见环境记录。 |
+| D5 仪表化测试 | MuMu Android 15 分批通过 53 项。运行 `gradlew.bat connectedDebugAndroidTest`，并使用 `-Pandroid.testInstrumentationRunnerArguments.class` 分别指定 `SubscriptionFlowTest#savesSubscriptionAndPaymentThenReadsHistoryAfterRecreation` 和 `FormAccessibilityTest`，验证归档撤销及表单无障碍。使用 `adb shell am instrument -w -r` 验证宽度切换、窄屏和宽屏展示、应用关联及联网汇率。系统边缘手势测试以 `-e edgeBackCheck true` 启用。 |
 
 已从 Android 系统文件选择器实际保存并读取两份 CSV，校验付费和摊销明细。MuMu 的下载提供器会拒绝写入其返回的部分文件地址。应用会提示系统未授予写入权限；CSV 测试通过本机存储的 Download 文件夹验证。
 
-实体折叠屏开合与实体键盘的组合仍待真机验证。MuMu 的 `qemu.hw.mainkeys=1` 隐藏系统导航栏，启用手势覆盖层后，基准版本 `6919876` 与当前版本的系统边缘手势用例都在完成返回时超时。Android Studio API 36 模拟器在本次运行中无法连接 ADB，系统边缘手势仍待具备系统导航栏的设备验证。
+系统边缘手势在独立的 MuMu Android 15 实例上执行。该实例启用系统导航栏和手势导航，宽度为 432 dp。测试通过 `UiAutomation` 注入边缘触摸事件，使用 `input keyevent KEYCODE_BACK` 验证系统返回键。实体折叠屏开合和实体键盘组合仍待真机验证。
 
 ## 文件清单
 
 | 目录 | 文件 |
 | --- | --- |
+| `app/src/main` | `AndroidManifest.xml` |
 | `app/src/main/java/icu/gxb/subtrace` | `MainActivity.kt`、`LedgerViewModel.kt` |
 | `data`、`domain` | `LedgerStore.kt`、`Reports.kt` |
 | `platform` | `LinkedApps.kt`、`SubscriptionIconField.kt` |
@@ -70,9 +71,9 @@
 
 - `LedgerStoreTest` 覆盖撤销追加恢复版本和拒绝过期回执。
 - `BundleFlowTest` 覆盖空提交、折叠成员校验、归档过滤与按子订阅检索。
-- `SubscriptionFlowTest` 覆盖三种表单的离开保护、提醒预设同步、历史恢复和服务区间预览重建、归档后撤销。
+- `SubscriptionFlowTest` 覆盖订阅与付费表单的离开保护和自动滚动定位、提醒预设同步、历史恢复和服务区间预览重建、归档后撤销。
 - `SettingsFlowTest` 覆盖备份导入预览重建、版本号、账本概况和隐私说明。
-- `FormAccessibilityTest` 扩展币种候选和手动输入断言。
-- `PredictiveBackTest` 覆盖应用返回回调的取消与完成。
+- `FormAccessibilityTest` 覆盖币种候选和手动输入、日期错误的合并语义，以及软键盘「下一项」的焦点移动。
+- `PredictiveBackTest` 覆盖应用回调和系统边缘手势的取消与完成，以及三种表单的系统返回键保护。
 - `ReportFlowTest` 和 `ReportsTest` 覆盖实付流水钻取、返回本期、记录标识及删除联合会员前后的报表相等性。
 - `WideLayoutTest` 覆盖关闭详情、导航轨偏好持久化和键盘快捷键。

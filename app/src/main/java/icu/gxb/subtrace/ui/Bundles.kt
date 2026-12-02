@@ -1,5 +1,6 @@
 package icu.gxb.subtrace.ui
 
+import androidx.compose.animation.EnterExitState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
@@ -324,7 +325,6 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     var attempts by rememberSaveable(id) { mutableIntStateOf(0) }
     val submitted = attempts > 0
     val errors = rememberFormErrors(id)
-    errors.ScrollToError()
     val memberSnapshot = remember(drafts) { fingerprint(Json.encodeToString(drafts)) }
     GuardFormBack(id, actions.busy, back, name, paid, start, end, amount, currency, base, memberSnapshot)
 
@@ -466,7 +466,6 @@ private fun MemberForm(draft: BundleMemberDraft, currency: String, share: String
             lastExpansion = invalidAttempt
         }
     }
-    fun field(name: String) = errors.field("${draft.id}/$name")
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column {
             ListItem(
@@ -477,6 +476,8 @@ private fun MemberForm(draft: BundleMemberDraft, currency: String, share: String
                     .clickable(onClickLabel = if (open) "收起分摊设置" else "展开分摊设置") { expanded = !open },
             ) { Text(draft.name.ifBlank { "新建子订阅" }) }
             RevealSection(open) {
+                val ready = transition.currentState == EnterExitState.Visible && !transition.isRunning && open
+                val field: @Composable (String) -> Modifier = { name -> errors.field("${draft.id}/$name", ready) }
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (!draft.existing) {

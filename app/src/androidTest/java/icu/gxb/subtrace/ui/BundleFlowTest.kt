@@ -86,7 +86,8 @@ class BundleFlowTest {
                 SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已展开")
             find(expandedMember).performClick()
             click("保存")
-            compose.onNode(hasText("请输入子订阅名称")).assertIsDisplayed()
+            val memberError = compose.onNode(hasText("请输入子订阅名称"))
+            compose.waitUntil(5_000) { memberError.isDisplayed() }
             assertEquals(before, runBlocking { store.history.first() }.firstOrNull()?.id)
             compose.onNode(hasContentDescription("返回")).performClick()
             click("放弃")

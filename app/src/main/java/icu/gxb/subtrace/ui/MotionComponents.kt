@@ -1,6 +1,7 @@
 package icu.gxb.subtrace.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -90,11 +91,11 @@ internal fun LedgerSearchField(
 }
 
 @Composable
-internal fun RevealSection(expanded: Boolean, content: @Composable () -> Unit) {
+internal fun RevealSection(expanded: Boolean, content: @Composable AnimatedVisibilityScope.() -> Unit) {
     val motion = MaterialTheme.motionScheme
     AnimatedVisibility(visible = expanded,
         enter = expandVertically(motion.defaultSpatialSpec()) + fadeIn(motion.fastEffectsSpec()),
-        exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut(motion.fastEffectsSpec())) { content() }
+        exit = shrinkVertically(motion.fastSpatialSpec()) + fadeOut(motion.fastEffectsSpec()), content = content)
 }
 
 @Composable

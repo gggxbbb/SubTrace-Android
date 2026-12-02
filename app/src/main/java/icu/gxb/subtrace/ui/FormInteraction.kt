@@ -58,26 +58,26 @@ internal fun GuardFormBack(id: String, busy: Boolean, back: () -> Unit, vararg v
 }
 
 internal class FormErrors {
-    private val requesters = mutableMapOf<String, BringIntoViewRequester>()
-    private var pending by mutableStateOf<String?>(null)
+    private class Reveal(val key: String)
 
-    fun field(key: String): Modifier =
-        Modifier.bringIntoViewRequester(requesters.getOrPut(key) { BringIntoViewRequester() })
+    private var pending by mutableStateOf<Reveal?>(null)
 
     fun reveal(key: String) {
-        pending = key
+        pending = Reveal(key)
     }
 
     @Composable
-    fun ScrollToError() {
+    fun field(key: String, ready: Boolean = true): Modifier {
+        val requester = remember(this, key) { BringIntoViewRequester() }
         val target = pending
-        LaunchedEffect(target) {
-            if (target != null) {
+        if (target?.key == key && ready) {
+            LaunchedEffect(target) {
                 withFrameNanos { }
-                requesters[target]?.bringIntoView()
-                pending = null
+                requester.bringIntoView()
+                if (pending === target) pending = null
             }
         }
+        return Modifier.bringIntoViewRequester(requester)
     }
 }
 

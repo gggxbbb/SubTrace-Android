@@ -59,6 +59,87 @@ class SubscriptionFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test
+    fun createsAnEditableFieldTemplateFromSettings() {
+        val name = "测试模板 ${newId().take(8)}"
+        waitForDirectory()
+        compose.onNodeWithContentDescription("设置").performClick()
+        clickText("字段模板")
+        clickText("新建字段模板")
+        enterText("模板名称", name)
+        clickText("添加字段")
+        enterText("字段名称", "用量")
+        clickText("字段类型")
+        clickText("数字")
+        clickText("必填")
+        clickText("保存")
+        clickText(name)
+        waitFor("用量")
+        waitFor("数字")
+        compose.onNode(hasText("必填") and hasClickAction()).assertIsSelected()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            val template = runBlocking { store.state.first().fieldTemplates.values.single { it.name == name } }
+            runBlocking { store.update("移除字段模板验证记录") { it.copy(fieldTemplates = it.fieldTemplates - template.id) } }
+        }
+    }
+
+    @Test
+    fun directoryShowsLifetimeAndSuspectedFieldValueRequiresConfirmedSaving() {
+        val name = "lifetime-${newId().take(8)}.example.com"
+        val sampleLink = "https://example.com/control?access_token=sample-test-value"
+        val publicLink = "https://example.com/control"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        compose.waitUntil(35_000) { compose.onAllNodesWithContentDescription("新建订阅").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("新建订阅").performClick()
+        enterText("订阅名称", name)
+        clickText("终身订阅")
+        clickText("字段模板")
+        clickText("域名")
+        enterText("注册商", "示例注册商")
+        enterText("管理链接", sampleLink)
+        waitFor("疑似含有敏感信息")
+        clickText("保存")
+        waitFor("发现疑似敏感信息")
+        compose.onNode(hasText(sampleLink) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        clickText("返回修改")
+        LedgerStore.open(context).use { store ->
+            assertTrue(runBlocking { store.state.first().subscriptions.values.none { it.name == name } })
+            visibleNode("管理链接", hasText("管理链接") and hasSetTextAction()).performTextReplacement(publicLink)
+            clickText("保存")
+            waitForDirectory()
+            val ledger = runBlocking { store.state.first() }
+            val subscription = ledger.subscriptions.values.single { it.name == name }
+            val payment = ledger.payments.values.single { it.subscriptionId == subscription.id }
+            try {
+                assertEquals("builtin:domain", subscription.templateId)
+                assertEquals("域名", ledger.fieldTemplates.getValue("builtin:domain").name)
+                assertEquals(publicLink, subscription.fieldValues.getValue("builtin:domain").getValue("management-url"))
+                assertTrue(payment.lifetime)
+                assertEquals(null, payment.paidDay)
+                assertEquals(null, payment.endDay)
+                val row = hasText(name) and hasClickAction() and !hasSetTextAction()
+                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                visibleNode(name, row).performClick()
+                waitFor("编辑终身权益")
+                waitFor("示例注册商")
+                clickText("编辑")
+                visibleNode("管理链接", hasText("管理链接") and hasSetTextAction()).performTextReplacement("https://")
+                clickText("字段模板")
+                clickText("无")
+                clickText("保存")
+                waitFor("编辑终身权益")
+                val switched = runBlocking { store.state.first() }.subscriptions.getValue(subscription.id)
+                assertEquals(null, switched.templateId)
+                assertEquals(subscription.fieldValues, switched.fieldValues)
+            } finally {
+                runBlocking { store.update("移除终身权益验证记录") {
+                    it.copy(subscriptions = it.subscriptions - subscription.id, payments = it.payments - payment.id)
+                } }
+            }
+        }
+    }
+
+    @Test
     fun archivedDateEntryStaysOffCashTasksInBothCostSorts() {
         val today = BeijingCalendar.today()
         val id = newId()
@@ -246,8 +327,9 @@ class SubscriptionFlowTest {
         waitFor("¥29.00")
         clickText("记一笔")
         clickText("采用 ¥29.00")
-        val nextEnd = requireNotNull(Billing.renewalEnd(subscription, listOf(first), first.endDay))
-        compose.onNode(hasText("服务开始日期") and hasText(dateText(first.endDay))).performScrollTo().assertIsDisplayed()
+        val firstEnd = requireNotNull(first.endDay)
+        val nextEnd = requireNotNull(Billing.renewalEnd(subscription, listOf(first), firstEnd))
+        compose.onNode(hasText("服务开始日期") and hasText(dateText(firstEnd))).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("到期日") and hasText(dateText(nextEnd))).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("保存").assertIsDisplayed().performClick()
         waitFor("¥58.00")

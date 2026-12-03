@@ -4,6 +4,7 @@ import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundleReceipt
+import icu.gxb.subtrace.domain.FieldTemplate
 import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
@@ -11,9 +12,11 @@ import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionCategory
+import icu.gxb.subtrace.domain.domainFieldTemplate
 import icu.gxb.subtrace.domain.withCategoryIdentities
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -23,7 +26,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Serializable
-enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY }
+enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE }
 
 @Serializable
 data class RecordRef(val kind: RecordKind, val id: String)
@@ -90,6 +93,7 @@ class RestorePreview internal constructor(
     val expectedHead: String?,
     internal val expectedDataset: String?,
     internal val planEffects: List<PlanCostChange>,
+    val credentialLocations: Set<String>,
 ) {
     val added: Int get() = changes.count { it.kind == ChangeKind.ADDED }
     val updated: Int get() = changes.count { it.kind == ChangeKind.UPDATED }
@@ -105,6 +109,7 @@ class LedgerBackup internal constructor(
     val exportedAt: Long get() = archive.exportedAt
     val revisionCount: Int get() = archive.revisions.size
     val headId: String? get() = archive.headId
+    internal val credentialLocations: Set<String> = backupCredentialLocations(archive.revisions)
 }
 
 class ImportPreview internal constructor(
@@ -115,6 +120,7 @@ class ImportPreview internal constructor(
     internal val backup: LedgerBackup,
 ) {
     val requiresSafetyBackup: Boolean get() = kind == ImportKind.DIFFERENT
+    val credentialLocations: Set<String> get() = if (kind == ImportKind.CURRENT) emptySet() else backup.credentialLocations
     val revisionCount: Int get() = backup.revisionCount
     val added: Int get() = changes.count { it.kind == ChangeKind.ADDED }
     val updated: Int get() = changes.count { it.kind == ChangeKind.UPDATED }
@@ -124,8 +130,8 @@ class ImportPreview internal constructor(
 
 class StalePreviewException : IllegalStateException("账本已更新，请重新预览")
 
-internal const val BACKUP_FORMAT = 5
-internal const val REVISION_FORMAT = 5
+internal const val BACKUP_FORMAT = 6
+internal const val REVISION_FORMAT = 6
 
 private const val FX_ID = "ledger-currency"
 private val planPaymentFields = setOf("planName", "upgrade", "onlyExpiry", "term")
@@ -187,6 +193,10 @@ internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
     categorized.categories.forEach { (id, value) ->
         put(RecordRef(RecordKind.CATEGORY, id), ledgerJson.encodeToJsonElement(value).jsonObject)
     }
+    fieldTemplates.forEach { (id, value) ->
+        require(id.isNotBlank() && id == value.id) { "字段模板标识与索引不一致" }
+        put(RecordRef(RecordKind.FIELD_TEMPLATE, id), ledgerJson.encodeToJsonElement(value).jsonObject)
+    }
     categorized.subscriptions.forEach { (id, value) ->
         require(id.isNotBlank() && id == value.id) { "订阅标识与索引不一致" }
         put(RecordRef(RecordKind.SUBSCRIPTION, id), ledgerJson.encodeToJsonElement(value).jsonObject)
@@ -214,6 +224,7 @@ internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
 internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
     val subscriptions = mutableMapOf<String, Subscription>()
     val categories = mutableMapOf<String, SubscriptionCategory>()
+    val templates = mutableMapOf<String, FieldTemplate>()
     val payments = mutableMapOf<String, Payment>()
     val bundles = mutableMapOf<String, Bundle>()
     val rates = mutableMapOf<String, Rate>()
@@ -223,6 +234,11 @@ internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
         val id = record.id
         require(id.isNotBlank()) { "记录缺少标识" }
         when (record.kind) {
+            RecordKind.FIELD_TEMPLATE -> {
+                val value = ledgerJson.decodeFromJsonElement<FieldTemplate>(payload)
+                require(value.id == id) { "字段模板标识与历史记录不一致" }
+                templates[id] = value
+            }
             RecordKind.CATEGORY -> {
                 val value = ledgerJson.decodeFromJsonElement<SubscriptionCategory>(payload)
                 require(value.id == id) { "分类标识与历史记录不一致" }
@@ -261,7 +277,35 @@ internal fun Map<RecordRef, JsonObject>.toState(): LedgerState {
         }
     }
     return Billing.deriveBundleShares(LedgerState(subscriptions = subscriptions, payments = payments,
-        bundles = bundles, rates = rates, fx = fx, bundleReceipts = receipts, categories = categories).withCategoryIdentities())
+        bundles = bundles, rates = rates, fx = fx, bundleReceipts = receipts, categories = categories,
+        fieldTemplates = templates).withCategoryIdentities())
+}
+
+internal fun MutableMap<RecordRef, JsonObject>.keepReferencedFieldTemplates(
+    source: Map<RecordRef, JsonObject>,
+    kept: (String) -> Unit = {},
+) {
+    val references = mutableMapOf<String, MutableSet<String>>()
+    for ((record, payload) in this) {
+        if (record.kind != RecordKind.SUBSCRIPTION) continue
+        val subscription = subscriptionRecord(payload)
+        subscription.templateId?.let { references.getOrPut(it) { mutableSetOf() } }
+        for ((id, fields) in subscription.fieldValues) references.getOrPut(id) { mutableSetOf() }.addAll(fields.keys)
+    }
+    for ((id, usedFields) in references) {
+        val record = RecordRef(RecordKind.FIELD_TEMPLATE, id)
+        val preset = domainFieldTemplate.takeIf { it.id == id }
+        val selected = this[record]?.let { ledgerJson.decodeFromJsonElement<FieldTemplate>(it) } ?: preset
+        val missing = usedFields - selected?.fields.orEmpty().map { it.id }.toSet()
+        if (selected != null && missing.isEmpty()) continue
+        val retained = source[record]?.let { ledgerJson.decodeFromJsonElement<FieldTemplate>(it) } ?: preset ?: continue
+        val value = if (selected == null) retained else selected.copy(fields = selected.fields +
+            retained.fields.filter { it.id in missing }.map { it.copy(retired = true) })
+        if (value != selected) {
+            put(record, ledgerJson.encodeToJsonElement(value).jsonObject)
+            kept(value.name)
+        }
+    }
 }
 
 /** 首次写入格式 5 时补齐分类记录，原有订阅的其他历史字段保持原样。 */
@@ -428,11 +472,26 @@ private fun validateRevision(
     val changedRecords = mutableSetOf<RecordRef>()
     for (change in revision.changes) {
         if (revision.version < 5) require(change.record.kind != RecordKind.CATEGORY) { "旧版本不支持独立分类" }
+        if (revision.version < 6) require(change.record.kind != RecordKind.FIELD_TEMPLATE) { "旧版本不支持字段模板" }
         require(changedRecords.add(change.record) && records[change.record] != change.after) {
             "历史版本包含重复或无效的记录变更"
         }
         val payload = change.after ?: continue
+        if (revision.version < 6) {
+            val lifetime = when (change.record.kind) {
+                RecordKind.PAYMENT -> "lifetime" in payload || "refundDay" in payload || payload["endDay"] == JsonNull
+                RecordKind.BUNDLE -> payload["endDay"] == JsonNull
+                RecordKind.BUNDLE_RECEIPT -> payload.getValue("bundle").jsonObject["endDay"] == JsonNull ||
+                    payload.getValue("members").jsonObject.values.any { row ->
+                        val member = row.jsonObject
+                        "lifetime" in member || "refundDay" in member || member["endDay"] == JsonNull
+                    }
+                else -> false
+            }
+            require(!lifetime) { "旧版本不支持终身权益" }
+        }
         if (change.record.kind == RecordKind.SUBSCRIPTION) {
+            if (revision.version < 6) require("templateId" !in payload && "fieldValues" !in payload) { "旧版本不支持自定义字段" }
             if (revision.version < 5) require("categoryId" !in payload) { "旧版本不支持分类标识" }
             else if (revision.action == RevisionAction.UPDATE || revision.action == RevisionAction.REVERT) {
                 val sub = subscriptionRecord(payload)

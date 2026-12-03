@@ -59,7 +59,7 @@ internal fun RevertDialog(id: String, actions: LedgerActions, names: Map<RecordR
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(listOfNotNull(payment.planName, payment.amount?.let { "实付 ${it.currency} ${it.amount}" }).joinToString(" · "))
-                    Text("${dateText(payment.startDay)} 至 ${dateText(payment.endDay)}")
+                    Text(servicePeriodText(payment.startDay, payment.endDay))
                     SelectField("后续升级的抵扣关系", choices[payment.id] ?: "keep", options.keys.toList(),
                         { options[it] ?: "重新选择抵扣来源" }) {
                         choices = choices + (payment.id to it)
@@ -77,7 +77,8 @@ internal fun RevertDialog(id: String, actions: LedgerActions, names: Map<RecordR
     }, confirmButton = {
         if (result?.canApply == true) TextButton(enabled = !actions.busy, onClick = {
             actions.run {
-                actions.store.revert(result)
+                if (!actions.confirmCredentials(result.credentialLocations, LedgerActions.CredentialAction.HISTORY)) return@run
+                actions.store.revert(result, credentialsConfirmed = true)
                 dismiss()
                 actions.changed()
                 actions.tell("已保存撤销记录")

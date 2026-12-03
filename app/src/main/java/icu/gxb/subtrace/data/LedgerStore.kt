@@ -9,9 +9,12 @@ import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Rate
+import icu.gxb.subtrace.domain.availableFieldTemplates
+import icu.gxb.subtrace.domain.containsSuspectedCredential
 import icu.gxb.subtrace.domain.isBundleAllocation
 import icu.gxb.subtrace.domain.plain
 import icu.gxb.subtrace.platform.newId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -35,6 +38,13 @@ internal data class CurrencyRequest(
 )
 
 internal data class RevisionReceipt(val appliedHead: String, val datasetId: String)
+
+private data class PreparedUpdate(
+    val head: String?,
+    val datasetId: String?,
+    val changes: List<RecordedChange>,
+    val credentialLocations: Set<String>,
+)
 
 class LedgerStore private constructor(
     private val database: LedgerDatabase,
@@ -93,28 +103,59 @@ class LedgerStore private constructor(
         updateWithReceipt(description, transform)
     }
 
-    internal suspend fun updateWithReceipt(description: String, transform: (LedgerState) -> LedgerState): RevisionReceipt? {
+    internal suspend fun updateWithReceipt(description: String, transform: (LedgerState) -> LedgerState): RevisionReceipt? =
+        updateWithReceipt(description, null, transform)
+
+    internal suspend fun updateWithReceipt(
+        description: String,
+        reviewCredentials: (suspend (Set<String>) -> Boolean)?,
+        transform: (LedgerState) -> LedgerState,
+    ): RevisionReceipt? {
         require(description.isNotBlank()) { "版本说明不能为空" }
-        return database.withTransaction {
+        var receipt: RevisionReceipt? = null
+        val prepared = database.withTransaction {
             val before = currentRecords().toState()
             val next = Billing.retainReceiptFacts(transform(before))
             Billing.validate(next)
             Billing.validateEdits(before, next)
-            val changes = recordChanges(before.toRecords(), next.toRecords())
+            val oldRecords = before.toRecords()
+            val changes = recordChanges(oldRecords, next.toRecords())
             if (changes.isEmpty()) return@withTransaction null
-            val applied = appendRevision(description, changes)
-            RevisionReceipt(applied, checkNotNull(dao.metadata()).datasetId)
+            val locations = credentialLocations(changes, oldRecords, next.availableFieldTemplates())
+            if (locations.isEmpty()) {
+                receipt = commitUpdate(description, changes)
+                return@withTransaction null
+            }
+            PreparedUpdate(dao.latestRevision()?.id, dao.metadata()?.datasetId, changes, locations)
+        } ?: return receipt
+        val review = requireNotNull(reviewCredentials) { "发现疑似敏感信息，请通过编辑界面再次确认" }
+        if (!review(prepared.credentialLocations)) throw CancellationException("用户返回修改疑似敏感信息")
+        return database.withTransaction {
+            checkPreview(prepared.head, prepared.datasetId)
+            commitUpdate(description, prepared.changes)
         }
     }
 
-    internal suspend fun undoRevision(receipt: RevisionReceipt): Boolean = database.withTransaction {
-        if (dao.latestRevision()?.id != receipt.appliedHead || dao.metadata()?.datasetId != receipt.datasetId) {
-            return@withTransaction false
+    private suspend fun commitUpdate(description: String, changes: List<RecordedChange>): RevisionReceipt {
+        val applied = appendRevision(description, changes)
+        return RevisionReceipt(applied, checkNotNull(dao.metadata()).datasetId)
+    }
+
+    internal suspend fun undoRevision(receipt: RevisionReceipt, reviewCredentials: (suspend (Set<String>) -> Boolean)? = null): Boolean {
+        val preview = database.withTransaction {
+            if (dao.latestRevision()?.id != receipt.appliedHead || dao.metadata()?.datasetId != receipt.datasetId) null
+            else previewRevert(receipt.appliedHead).takeIf(RevertPreview::canApply)
+        } ?: return false
+        if (preview.credentialLocations.isNotEmpty()) {
+            val review = requireNotNull(reviewCredentials) { "请再次确认历史记录中的疑似敏感信息" }
+            if (!review(preview.credentialLocations)) throw CancellationException("用户取消恢复疑似敏感信息")
         }
-        val preview = previewRevert(receipt.appliedHead)
-        if (!preview.canApply) return@withTransaction false
-        revert(preview)
-        true
+        return try {
+            revert(preview, credentialsConfirmed = true)
+            true
+        } catch (_: StalePreviewException) {
+            false
+        }
     }
 
     internal suspend fun currencyRequest(): CurrencyRequest = database.withTransaction {
@@ -148,22 +189,21 @@ class LedgerStore private constructor(
             } else selected
             val current = currentRecords()
             val target = restoreTarget(revision.id, record, current, ::recordsAt, ::recordedRevisions)
-            val changes = recordChanges(current, target).diffs(current)
-            RestorePreview(revision, record, changes, dao.latestRevision()?.id, dao.metadata()?.datasetId,
-                planCostChanges(current.toState(), target.toState()))
+            val writes = recordChanges(current, target)
+            val targetState = target.toState()
+            RestorePreview(revision, record, writes.diffs(current), dao.latestRevision()?.id, dao.metadata()?.datasetId,
+                planCostChanges(current.toState(), targetState), credentialLocations(writes, current, targetState.availableFieldTemplates()))
         }
 
-    suspend fun restore(preview: RestorePreview) {
+    suspend fun restore(preview: RestorePreview, credentialsConfirmed: Boolean = false) {
+        require(preview.credentialLocations.isEmpty() || credentialsConfirmed) { "请再次确认历史记录中的疑似敏感信息" }
         database.withTransaction {
             checkPreview(preview.expectedHead, preview.expectedDataset)
-            appendRestore(preview.revision.id, preview.record)
+            val current = currentRecords()
+            val revisionId = preview.revision.id
+            val target = restoreTarget(revisionId, preview.record, current, ::recordsAt, ::recordedRevisions)
+            appendRevision("恢复历史版本", recordChanges(current, target), revisionId, RevisionAction.RESTORE)
         }
-    }
-
-    private suspend fun appendRestore(revisionId: String, record: RecordRef?) {
-        val current = currentRecords()
-        val target = restoreTarget(revisionId, record, current, ::recordsAt, ::recordedRevisions)
-        appendRevision("恢复历史版本", recordChanges(current, target), revisionId, RevisionAction.RESTORE)
     }
 
     internal suspend fun previewRevert(
@@ -184,9 +224,10 @@ class LedgerStore private constructor(
             current, objects.journal(later), resolutions, head.id, dao.metadata()?.datasetId)
     }
 
-    internal suspend fun revert(preview: RevertPreview) = database.withTransaction {
+    internal suspend fun revert(preview: RevertPreview, credentialsConfirmed: Boolean = false) = database.withTransaction {
         checkPreview(preview.expectedHead, preview.expectedDataset)
         require(preview.canApply) { preview.blockedReason ?: "这次操作已无可撤销的更改" }
+        require(preview.credentialLocations.isEmpty() || credentialsConfirmed) { "请再次确认历史记录中的疑似敏感信息" }
         appendRevision("撤销：${preview.description}", preview.writes, preview.revisionId, RevisionAction.REVERT)
         Unit
     }
@@ -213,7 +254,8 @@ class LedgerStore private constructor(
         return contents
     }
 
-    suspend fun applyImport(preview: ImportPreview, safetyBackupSaved: Boolean = false) {
+    suspend fun applyImport(preview: ImportPreview, safetyBackupSaved: Boolean = false, credentialsConfirmed: Boolean = false) {
+        require(preview.credentialLocations.isEmpty() || credentialsConfirmed) { "请再次确认备份中的疑似敏感信息" }
         database.withTransaction {
             checkPreview(preview.expectedHead, preview.expectedDataset)
             val current = recordedRevisions()
@@ -261,7 +303,7 @@ class LedgerStore private constructor(
             sequence = Math.incrementExact(dao.maxSequence(writer) ?: 0L),
             parents = listOfNotNull(parent?.id),
             occurredAt = clock(),
-            description = description,
+            description = if (containsSuspectedCredential(description)) "更新账本" else description,
             restoredFrom = restoredFrom,
             changes = changes,
             action = action,
@@ -519,10 +561,11 @@ private suspend fun restoreRecord(
             val previousIds = previousMembers.mapTo(mutableSetOf(), Payment::id)
             restoreBundleUpgradeLinks(journal, recordsAt, ref.id, result, today, currentIds - previousIds, previousIds - currentIds)
         }
-        RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.CATEGORY -> Unit
+        RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE -> Unit
     }
     restoreLinkedPlans(ref, planSeeds, result, historical, today, earlier)
     if (ref.kind == RecordKind.SUBSCRIPTION || ref.kind == RecordKind.CATEGORY) restoreCategoryRecords(ref, result, historical)
+    result.keepReferencedFieldTemplates(if (ref.kind == RecordKind.FIELD_TEMPLATE) current else current + historical)
     val targetState = result.toState()
     val normalized = Billing.retainReceiptFacts(targetState)
     val normalizedChanges = recordChanges(targetState.toRecords(), normalized.toRecords())

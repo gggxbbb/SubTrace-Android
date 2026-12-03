@@ -6,20 +6,46 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import icu.gxb.subtrace.domain.containsSuspectedCredential
 import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 import java.util.Base64
 
 internal val LocalFormActions = compositionLocalOf<FormActions?>(defaultFactory = { null })
+internal val LocalCredentialNotice = compositionLocalOf<() -> Unit> { {} }
+internal const val CREDENTIAL_NOTICE = "账本和导出备份均未额外加密。请勿保存密码、私钥、API 密钥或恢复码。"
+
+internal fun credentialFieldWarning(value: String, label: String): String? =
+    "疑似含有敏感信息".takeIf { containsSuspectedCredential(value, label) }
+
+@Composable
+internal fun rememberLedgerText(vararg keys: Any?, label: String = "", initial: () -> String): MutableState<String> {
+    val saver = remember(label) {
+        Saver<String, String>(save = { it.takeUnless { value -> containsSuspectedCredential(value, label) } }, restore = { it })
+    }
+    return rememberSaveable(*keys, stateSaver = saver) { mutableStateOf(initial()) }
+}
+
+@Composable
+internal fun rememberOptionalLedgerText(key: Any?, initial: () -> String?): MutableState<String?> {
+    val saver = remember {
+        Saver<String?, List<String>>(save = { value ->
+            listOfNotNull(value).takeUnless { value != null && containsSuspectedCredential(value) }
+        }, restore = { it.singleOrNull() })
+    }
+    return rememberSaveable(key, stateSaver = saver) { mutableStateOf(initial()) }
+}
 
 internal class FormActions {
     var intercept: (() -> Boolean)? = null

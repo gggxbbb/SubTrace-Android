@@ -134,7 +134,7 @@ class AdaptiveShowcaseTest {
                     compose.onNode(selected).performClick()
                     compose.waitUntil(15_000) { compose.onAllNodesWithText("记一笔").fetchSemanticsNodes().isNotEmpty() }
                     val detail = compose.onNodeWithText("记一笔").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-                    compose.onAllNodesWithText("${dateText(spotify.second.endDay)} 到期", substring = true).onFirst().assertExists()
+                    compose.onAllNodesWithText("${dateText(requireNotNull(spotify.second.endDay))} 到期", substring = true).onFirst().assertExists()
                     if (widthDp >= 840f) {
                         val list = directory.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                         assertTrue(if (rtl) detail.center.x < list.left else detail.center.x > list.right)

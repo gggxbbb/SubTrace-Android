@@ -4,11 +4,16 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import icu.gxb.subtrace.domain.FieldDefinition
+import icu.gxb.subtrace.domain.FieldTemplate
+import icu.gxb.subtrace.domain.FieldType
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionCategory
 import icu.gxb.subtrace.domain.createCategory
 import icu.gxb.subtrace.domain.removeCategory
 import icu.gxb.subtrace.domain.renameCategory
+import icu.gxb.subtrace.domain.saveFieldTemplate
+import icu.gxb.subtrace.domain.saveSubscription
 import icu.gxb.subtrace.platform.newId
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -22,6 +27,30 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LedgerSnapshotStorageTest {
+    @Test
+    fun restoringOneSubscriptionRestoresItsMissingTemplateAndValues() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val database = Room.inMemoryDatabaseBuilder(context, LedgerDatabase::class.java).build()
+        LedgerStore(database, newId()).use { store ->
+            val first = Subscription("reading", "期刊", startDay = 20_000)
+            store.update("登记期刊") { it.saveSubscription(first, null, null) }
+            val opening = store.history.first().first().id
+            val template = FieldTemplate("server", "服务器", listOf(FieldDefinition("region", "区域", FieldType.TEXT)))
+            val server = Subscription("server", "主机", startDay = 20_000, templateId = template.id,
+                fieldValues = mapOf(template.id to mapOf("region" to "香港")))
+            store.update("登记服务器") { it.saveFieldTemplate(template, null).saveSubscription(server, null, null) }
+            val beforeRestore = store.history.first().first().id
+            store.restore(store.previewRestore(opening))
+            val reference = RecordRef(RecordKind.SUBSCRIPTION, server.id)
+            val preview = store.previewRestore(beforeRestore, reference)
+            assertEquals(setOf(reference, RecordRef(RecordKind.FIELD_TEMPLATE, template.id)), preview.changes.map(RecordDiff::record).toSet())
+            store.restore(preview)
+            val current = store.state.first()
+            assertEquals(template, current.fieldTemplates.getValue(template.id))
+            assertEquals(server, current.subscriptions.getValue(server.id))
+        }
+    }
+
     @Test
     fun restoringOneCategoryOrMemberPreviewsAffectedNamesAndKeepsOtherMemberships() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

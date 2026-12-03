@@ -78,7 +78,7 @@ class LedgerStoreTest {
             val restored = store.state.first()
             assertEquals(current.payments + (independent.id to independent), restored.payments)
             val archive = store.parseBackup(store.exportBackup())
-            assertEquals(5, archive.archive.format)
+            assertEquals(6, archive.archive.format)
             assertEquals(restored, archive.records.toState())
             val forged = archive.archive.copy(format = 3, revisions = archive.archive.revisions.map { it.copy(version = 3) })
             expect<IllegalArgumentException> { store.parseBackup(ledgerJson.encodeToString(forged)) }

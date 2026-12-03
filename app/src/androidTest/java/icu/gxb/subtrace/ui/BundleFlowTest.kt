@@ -389,7 +389,7 @@ class BundleFlowTest {
             val bundle = ledger.bundles.values.single { it.name == name }
             val members = ledger.payments.values.filter { it.bundleId == bundle.id }
             val member = members.single()
-            assertEquals(12L, member.endDay - member.startDay)
+            assertEquals(12L, requireNotNull(member.endDay) - member.startDay)
             assertEquals(0, ledger.fx.display(Billing.unallocated(bundle, members)).compareTo(pending.toBigDecimal()))
             val cost = member.amount?.base?.toBigDecimal() ?: 0.toBigDecimal()
             assertEquals(0, ledger.fx.display(cost).compareTo(assigned.toBigDecimal()))

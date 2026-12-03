@@ -52,8 +52,10 @@ internal fun serviceBreaks(payments: List<Payment>): List<ServiceBreak> {
     return buildList {
         for (row in sorted.drop(1)) {
             if (row.startDay > previousEnd) add(ServiceBreak(previousEnd, row.startDay, false))
-            if (row.startDay < previousEnd) add(ServiceBreak(row.startDay, minOf(previousEnd, row.endDay), true))
-            previousEnd = maxOf(previousEnd, row.endDay)
+            val end = row.endDay
+            if (row.startDay < previousEnd) add(ServiceBreak(row.startDay, end?.coerceAtMost(previousEnd) ?: previousEnd, true))
+            if (end == null) break
+            previousEnd = maxOf(previousEnd, end)
         }
     }
 }
@@ -62,7 +64,8 @@ internal fun matchingPayments(
     payments: List<Payment>, note: String, source: PaymentSource?, fromDay: Long?, untilDay: Long?,
 ): List<Payment> = payments.filter {
     it.note.contains(note.trim(), ignoreCase = true) && (source == null || source == it.source) &&
-        (fromDay == null || it.paidDay >= fromDay) && (untilDay == null || it.paidDay <= untilDay)
+        (fromDay == null || it.paidDay?.let { day -> day >= fromDay } == true) &&
+        (untilDay == null || it.paidDay?.let { day -> day <= untilDay } == true)
 }
 
 private val repairOrder = compareBy(Payment::startDay, Payment::endDay, Payment::id)
@@ -86,7 +89,7 @@ internal fun SubscriptionPayments(
     val breaks = remember(periods) {
         serviceBreaks(payments.mapNotNull { row ->
             val end = periods.end(row)
-            if (row.onlyExpiry || end <= row.startDay) null else row.copy(endDay = end)
+            if (row.onlyExpiry || (end != null && end <= row.startDay)) null else row.copy(endDay = end)
         })
     }
     var showBreaks by rememberSaveable(subscription.id) { mutableStateOf(false) }
@@ -97,7 +100,7 @@ internal fun SubscriptionPayments(
         RevealSection(showBreaks) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 breaks.forEach { DetailLine(if (it.overlap) "服务重叠" else "服务空档", "${dateText(it.start)} 至 ${dateText(it.end)}（${it.end - it.start} 天）") }
-                if (payments.none { it.upgrade != null || it.onlyExpiry }) TextButton(onClick = { repairPreview = repairBaseline(state, payments.sortedWith(repairOrder)) }) {
+                if (payments.none { it.upgrade != null || it.onlyExpiry || it.lifetime }) TextButton(onClick = { repairPreview = repairBaseline(state, payments.sortedWith(repairOrder)) }) {
                     Text("调整后续服务区间")
                 }
             }
@@ -122,7 +125,7 @@ internal fun SubscriptionPayments(
         } else {
             val text = changed.joinToString("\n") { prior ->
                 val next = repaired.payments.getValue(prior.id)
-                "${dateText(prior.startDay)} 至 ${dateText(prior.endDay)} → ${dateText(next.startDay)} 至 ${dateText(next.endDay)}"
+                "${servicePeriodText(prior.startDay, prior.endDay)} → ${servicePeriodText(next.startDay, next.endDay)}"
             }
             ConfirmDialog("调整 ${changed.size} 笔服务区间", text, "调整", { repairPreview = null }) {
                 actions.update("调整后续服务区间 · ${subscription.name}") { current ->
@@ -142,7 +145,7 @@ internal fun SubscriptionPayments(
             trailingIcon = { DisclosureArrow(showFilters) })
         RevealSection(showFilters) {
             FormGroup {
-                TextField("搜索备注", note, { note = it })
+                TextField("搜索备注", note, { note = it }, checkCredentials = false)
                 val sources = remember(payments) { payments.map(Payment::source).distinct().sorted() }
                 SelectField("付款来源", source, listOf(null) + sources, { it?.let(::paymentSourceText) ?: "全部" }) { source = it }
                 DateField("付款起始日期", fromDay) { fromDay = it }
@@ -160,9 +163,10 @@ internal fun SubscriptionPayments(
             val heading = payment.upgrade?.let { "${it.previousPlan} → $plan" } ?: plan
             val end = periods.end(payment)
             val dates = when {
-                end < payment.startDay -> "${dateText(end)} 生效前折算升级"
-                payment.onlyExpiry -> "${dateText(end)} 到期"
-                else -> "${dateText(payment.startDay)} 至 ${dateText(end)}"
+                end != null && end < payment.startDay -> "${dateText(end)} 生效前折算升级"
+                payment.onlyExpiry -> "${dateText(requireNotNull(end))} 到期"
+                payment.lifetime -> "终身权益 · ${servicePeriodText(payment.startDay, end)}"
+                else -> servicePeriodText(payment.startDay, end)
             }
             SegmentedListItem(onClick = { open(payment.id) }, modifier = Modifier.fillMaxWidth(),
                 shapes = ListItemDefaults.segmentedShapes(index, visible.size),

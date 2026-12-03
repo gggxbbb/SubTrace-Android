@@ -93,11 +93,20 @@ internal fun PaymentDetail(
             FilledTonalButton(onClick = { history(RecordKind.PAYMENT, id) }, shapes = ButtonDefaults.shapes()) { Text("修改历史") }
         }
         FormGroup {
-            if (payment.amount != null || !payment.onlyExpiry) DetailLine("登记日期", dateText(payment.paidDay))
+            if (!payment.onlyExpiry) payment.paidDay?.let { DetailLine(if (payment.lifetime) "付款日期" else "登记日期", dateText(it)) }
             if (!payment.onlyExpiry) DetailLine("服务开始日期", dateText(payment.startDay))
-            if (end != payment.endDay) DetailLine("原定到期日", dateText(payment.endDay))
-            DetailLine(if (end < payment.startDay) "生效前折算升级" else "到期日", dateText(end))
-            if (!payment.onlyExpiry || payment.source != PaymentSource.MANUAL) DetailLine("来源", paymentSourceText(payment.source))
+            if (payment.lifetime) {
+                DetailLine("权益类型", "终身")
+                end?.let { DetailLine("权益结束日", dateText(it)) }
+            } else {
+                if (end != payment.endDay) DetailLine("原定到期日", dateText(requireNotNull(payment.endDay)))
+                val actualEnd = requireNotNull(end)
+                DetailLine(if (actualEnd < payment.startDay) "生效前折算升级" else "到期日", dateText(actualEnd))
+            }
+            payment.refundDay?.let { DetailLine("退款日期", dateText(it)) }
+            if ((!payment.onlyExpiry && payment.paidDay != null) || payment.source != PaymentSource.MANUAL) {
+                DetailLine("来源", paymentSourceText(payment.source))
+            }
             if (payment.note.isNotEmpty()) DetailLine("备注", payment.note)
         }
         if (change != null && (change.cost != null || change.transfer != null || change.loss?.signum() == 1 ||
@@ -117,7 +126,7 @@ internal fun PaymentDetail(
             FilledTonalButton(onClick = { history(RecordKind.BUNDLE, receipt.bundle.id) }, shapes = ButtonDefaults.shapes()) { Text("联合会员历史") }
         } else {
             SettingsGroup("管理") {
-                val canRechain = related.none { it.onlyExpiry || it.upgrade != null }
+                val canRechain = related.none { it.onlyExpiry || it.upgrade != null || it.lifetime }
                 if (canRechain) ManagementAction("顺延后续服务区间", Icons.Rounded.DateRange, 0, 2, !actions.busy) { rechain = true }
                 ManagementAction("删除记录", Icons.Rounded.Delete, if (canRechain) 1 else 0, if (canRechain) 2 else 1,
                     !actions.busy, destructive = true, onClick = delete)
@@ -150,27 +159,30 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val today = BeijingCalendar.today()
     val originalChange = payment?.upgrade
     val linkedBundle = payment != null && state.isBundleAllocation(payment)
-    var upgrading by rememberSaveable(id) { mutableStateOf(originalChange != null) }
-    var paidDay by rememberSaveable(id) { mutableStateOf(payment?.paidDay ?: today) }
-    val previousEnd = Billing.expiry(subscription, related)
+    var upgradeRequested by rememberSaveable(id) { mutableStateOf(originalChange != null) }
+    var lifetime by rememberSaveable(id) { mutableStateOf(payment?.lifetime == true) }
+    var paidDay by rememberSaveable(id) { mutableStateOf(payment?.paidDay) }
+    val paymentDate = paidDay ?: today
+    val previousEnd = Billing.expiry(subscription, related, today)
     var startOverride by rememberSaveable(id) { mutableStateOf(payment?.startDay) }
-    val start = startOverride ?: if (upgrading) paidDay else maxOf(paidDay, renewalDay ?: previousEnd ?: paidDay)
+    val start = startOverride ?: if (upgradeRequested || lifetime) paymentDate else maxOf(paymentDate, renewalDay ?: previousEnd ?: paymentDate)
     var endOverride by rememberSaveable(id) { mutableStateOf(payment?.endDay) }
     var termUnit by rememberSaveable(id) { mutableStateOf(payment?.term?.unit) }
     var termCount by rememberSaveable(id) { mutableIntStateOf(payment?.term?.count ?: 1) }
-    val sources = remember(subscription, related, start, entryId, upgrading) {
-        if (upgrading) Billing.upgradeSources(subscription, related, start, entryId) else emptyList()
+    val sources = remember(subscription, related, start, entryId, upgradeRequested, lifetime) {
+        if (upgradeRequested || (payment == null && lifetime)) Billing.upgradeSources(subscription, related, start, entryId) else emptyList()
     }
+    val upgrading = upgradeRequested || (lifetime && sources.isNotEmpty())
     var sourceKey by rememberSaveable(id) { mutableStateOf(originalChange?.sourcePaymentId ?: "".takeIf { originalChange != null }) }
     val selected = sources.singleOrNull() ?: sources.firstOrNull { (it.paymentId ?: "") == sourceKey }
     val periods = remember(subscription, related) { PlanPeriods(subscription, related) }
     val originalPlanName = payment?.let(periods::explicitName).orEmpty()
     val ordinaryPlan = payment?.let(periods::name) ?: periods.currentPlan(start).name
-    var nextPlan by rememberSaveable(id) { mutableStateOf(originalPlanName) }
+    var nextPlan by rememberLedgerText(id) { originalPlanName }
     val planNameEdited = payment != null && nextPlan.trim() != originalPlanName.trim()
-    var previousPlanOverride by rememberSaveable(id) { mutableStateOf(originalChange?.previousPlan) }
+    var previousPlanOverride by rememberOptionalLedgerText(id) { originalChange?.previousPlan }
     val previousPlan = previousPlanOverride ?: selected?.planName.orEmpty()
-    val suggestion = if (upgrading) null else Billing.renewalAmount(subscription, related, start, ordinaryPlan)
+    val suggestion = if (upgrading || lifetime) null else Billing.renewalAmount(subscription, related, start, ordinaryPlan)
     var amount by rememberSaveable(id) { mutableStateOf(payment?.amount?.amount.orEmpty()) }
     var currency by rememberSaveable(id) { mutableStateOf(payment?.amount?.currency ?: suggestion?.currency ?: state.fx.baseCurrency) }
     var base by rememberSaveable(id) { mutableStateOf(payment?.amount?.let(state.fx::inputBase).orEmpty()) }
@@ -183,19 +195,21 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val originalRefund = payment?.refund
     var more by rememberSaveable(id) { mutableStateOf(false) }
     var refund by rememberSaveable(id) { mutableStateOf(originalRefund?.amount.orEmpty()) }
+    var refundDay by rememberSaveable(id) { mutableStateOf(payment?.refundDay ?: today) }
     var refundCurrency by rememberSaveable(id) { mutableStateOf(originalRefund?.currency ?: currency) }
     var refundBase by rememberSaveable(id) { mutableStateOf(originalRefund?.let(state.fx::inputBase).orEmpty()) }
     var source by rememberSaveable(id) { mutableStateOf(payment?.source ?: PaymentSource.MANUAL) }
-    var note by rememberSaveable(id) { mutableStateOf(payment?.note.orEmpty()) }
+    var note by rememberLedgerText(id) { payment?.note.orEmpty() }
     var submitted by rememberSaveable(id) { mutableStateOf(false) }
     val errors = rememberFormErrors(id)
     val candidatePlan = if (upgrading || planNameEdited) nextPlan.trim().ifBlank { subscription.name } else ordinaryPlan
-    val recommendation = if (endOverride == null) Billing.renewalEnd(subscription, related.filterNot { it.id == entryId }, start,
+    val recommendation = if (endOverride == null && !lifetime) Billing.renewalEnd(subscription, related.filterNot { it.id == entryId }, start,
         if (upgrading) selected?.planName else candidatePlan, termUnit?.let { ServiceTerm(it, termCount) }, upgrading, selected?.paymentId) else null
     val selectedEnd = endOverride ?: recommendation
-    val onlyExpiry = !upgrading && amount.isBlank() && termUnit == null &&
+    val onlyExpiry = !lifetime && !upgrading && amount.isBlank() && termUnit == null &&
         (payment?.onlyExpiry == true && startOverride == payment.startDay || (payment == null && startOverride == null && previousEnd == null && recommendation == null && renewalDay == null))
-    val endError = serviceEndError(start, selectedEnd, onlyExpiry, payment?.endDay)
+    val endError = if (lifetime) "权益结束日须在开始日当天或之后".takeIf { selectedEnd != null && selectedEnd < start }
+        else serviceEndError(start, selectedEnd, onlyExpiry, payment?.endDay)
     val sourceError = when {
         !upgrading -> null
         sources.isEmpty() -> "升级日没有可折算的权益，请核对服务开始日期"
@@ -206,6 +220,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val planError = "请输入新套餐名称".takeIf { upgrading && nextPlan.isBlank() }
     val moneyError = if (linkedBundle || amount.isBlank()) null else inputError { state.money(amount, currency, base, payment?.amount) }
     val creditError = if (upgrading && credit.isNotBlank()) inputError { state.money(credit, creditCurrency, creditBase, previousCredit) } else null
+    val refundDateError = "退款日期须在付款日期当天或之后".takeIf { lifetime && refund.isNotBlank() && refundDay < paymentDate }
     var confirmedFxDifference by rememberSaveable(id, amount, currency, base, refund, refundCurrency, refundBase) { mutableStateOf(false) }
     var fxDifference: String? = null
     var confirmedExcess: String? = null
@@ -224,30 +239,35 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         val refunded = refund.takeIf(String::isNotBlank)?.let { state.money(it, refundCurrency, refundBase, originalRefund) }
         val savedPlan = when {
             upgrading -> nextPlan.trim()
-            payment == null -> ordinaryPlan.takeUnless { it == subscription.name }
+            payment == null -> nextPlan.trim().ifBlank { ordinaryPlan }.takeUnless { it == subscription.name }
             planNameEdited -> nextPlan.trim().ifBlank { null }
             else -> payment.planName
         }
+        val recordedRefundDay = refundDay.takeIf { lifetime && refunded != null }
         if (payment != null && linkedBundle) return payment.copy(planName = savedPlan, refund = refunded,
+            endDay = if (lifetime) selectedEnd else payment.endDay, refundDay = recordedRefundDay,
             note = note.trim(), confirmedRefundExcess = confirmedExcess)
         val change = if (upgrading) {
             PlanUpgrade(requireNotNull(selected).paymentId, previousPlan.trim(), credit.takeIf(String::isNotBlank)?.let {
                 state.money(it, creditCurrency, creditBase, previousCredit)
             })
         } else null
-        return Payment(entryId, subscription.id, paidDay, start, requireNotNull(selectedEnd),
+        val recordedPaidDay = paidDay ?: paymentDate.takeUnless { lifetime && amount.isBlank() }
+        return Payment(entryId, subscription.id, recordedPaidDay, start, selectedEnd,
             amount.takeIf(String::isNotBlank)?.let { state.money(it, currency, base, payment?.amount) },
             refund = refunded, source = source, note = note.trim(), confirmedRefundExcess = confirmedExcess,
             upgrade = change, planName = savedPlan,
-            onlyExpiry = onlyExpiry, term = termUnit?.let { ServiceTerm(it, termCount) })
+            onlyExpiry = onlyExpiry, term = termUnit?.takeUnless { lifetime }?.let { ServiceTerm(it, termCount) },
+            lifetime = lifetime, refundDay = recordedRefundDay)
     }
     GuardFormBack(id, actions.busy, back, amount, currency, base, refund, refundCurrency, refundBase, source, note,
-        paidDay, startOverride, endOverride, termUnit, termCount, upgrading, sourceKey, previousPlanOverride, nextPlan,
-        credit, creditCurrency, creditBase, invoice)
+        paidDay, startOverride, endOverride, termUnit, termCount, upgradeRequested, sourceKey, previousPlanOverride, nextPlan,
+        credit, creditCurrency, creditBase, invoice, lifetime, refundDay)
     var review by remember(id) { mutableStateOf<Pair<PlanChangePreview, String>?>(null) }
     fun commit(preview: PlanChangePreview) {
         val text = when {
             payment != null -> "编辑服务记录"
+            lifetime -> "终身买断"
             upgrading -> "折算升级"
             else -> "登记服务"
         }
@@ -267,11 +287,21 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         if (linkedBundle) {
             FormGroup {
                 payment?.amount?.let { DetailLine("联合会员分摊", moneyText(it)) }
-                DetailLine("服务区间", "${dateText(start)} 至 ${dateText(requireNotNull(selectedEnd))}")
+                DetailLine("服务区间", servicePeriodText(start, selectedEnd))
+                if (lifetime) LifetimeEndField(selectedEnd, endError.takeIf { submitted }, errors.field("end")) { endOverride = it }
             }
         } else {
             if (payment == null && (related.isNotEmpty() || subscription.expiryDay != null)) {
-                FilterChip(upgrading, onClick = { upgrading = !upgrading }, label = { Text("折算升级") })
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!lifetime) FilterChip(upgradeRequested, onClick = { upgradeRequested = !upgradeRequested }, label = { Text("折算升级") })
+                    FilterChip(lifetime, onClick = {
+                        lifetime = !lifetime
+                        endOverride = null
+                        termUnit = null
+                        if (lifetime && nextPlan.isBlank()) nextPlan = "终身权益"
+                        if (!lifetime && nextPlan == "终身权益") nextPlan = ""
+                    }, label = { Text("终身买断") })
+                }
             }
             if (upgrading) {
                 FormGroup {
@@ -298,11 +328,12 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                         if (refund.isBlank()) refundCurrency = currency
                     }, label = { Text("采用 ${displayAmount(suggestion.amount.toBigDecimal(), suggestion.currency)}") })
                 }
-                ServiceEndField(selectedEnd, termUnit, endError.takeIf { submitted }, errors.field("end"),
+                if (lifetime) LifetimeEndField(selectedEnd, endError.takeIf { submitted }, errors.field("end")) { endOverride = it }
+                else ServiceEndField(selectedEnd, termUnit, endError.takeIf { submitted }, errors.field("end"),
                     chooseDate = { endOverride = it; termUnit = null; termCount = 1 },
                     chooseUnit = { termUnit = it; termCount = 1; endOverride = null })
-                DateField("服务开始日期", start.takeUnless { onlyExpiry }) { startOverride = it }
-                if (!upgrading && payment == null && previousEnd != null && previousEnd < paidDay) {
+                DateField(if (lifetime) "权益开始日期" else "服务开始日期", start.takeUnless { onlyExpiry }) { startOverride = it }
+                if (!lifetime && !upgrading && payment == null && previousEnd != null && previousEnd < paymentDate) {
                     FilterChip(selected = start == previousEnd, onClick = { startOverride = if (start == previousEnd) null else previousEnd },
                         label = { Text("接上期 · ${dateText(previousEnd)}") })
                 }
@@ -346,7 +377,8 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                         "${previousPlan.trim()} 至 ${dateText(start)}",
                         row.upgrade?.merchantCredit?.let { "商户抵扣 ${moneyText(it)}" },
                         row.amount?.let { "本次实付 ${moneyText(it)}" },
-                        "${nextPlan.trim()} 至 ${dateText(requireNotNull(selectedEnd))}",
+                        if (lifetime) "${nextPlan.trim()} · ${servicePeriodText(start, selectedEnd)}"
+                        else "${nextPlan.trim()} 至 ${dateText(requireNotNull(selectedEnd))}",
                     )
                     DetailLine("升级后", result.joinToString("，"))
                     breakdown?.cost?.let { DetailLine("新套餐成本", displayAmount(state.fx.display(it), state.fx.baseCurrency)) }
@@ -356,13 +388,16 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         FormDisclosure("更多信息", more) { more = !more }
         if (more) FormGroup {
             if (!linkedBundle) {
-                DateField("付款日期", paidDay) { paidDay = it }
+                DateField("付款日期", paidDay ?: paymentDate.takeUnless { lifetime && amount.isBlank() }) { paidDay = it }
                 if (amount.isNotBlank() || payment != null) SelectField("付款来源", source, individualPaymentSources, ::paymentSourceText) { source = it }
                 if (upgrading && selected != null) TextField("原套餐名称", previousPlan, { previousPlanOverride = it })
             }
             MoneyFields("退款金额", refund, { refund = it; refundBase = "" }, refundCurrency, { refundCurrency = it; refundBase = "" },
                 refundBase, { refundBase = it }, error = refundError.takeIf { submitted }, currencyLabel = "退款币种",
                 conversionLabel = "退款折算金额（${state.fx.baseCurrency}）", modifier = errors.field("refund"), compactCurrency = true)
+            if (lifetime && refund.isNotBlank()) {
+                DateField("退款日期", refundDay, refundDateError.takeIf { submitted }, errors.field("refundDate")) { refundDay = it }
+            }
             fxDifference?.let { difference ->
                 FilterChip(confirmedFxDifference, onClick = { confirmedFxDifference = !confirmedFxDifference },
                     label = { Text("确认退款折算后多出 $difference") })
@@ -380,16 +415,17 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                 return@BindFormSave
             }
             val firstError = when {
-                !linkedBundle && endError != null -> "end"
+                (!linkedBundle || lifetime) && endError != null -> "end"
                 sourceError != null -> "upgradeSource"
                 planError != null -> "plan"
                 moneyError != null -> "money"
                 creditError != null -> "credit"
                 refundError != null -> "refund"
+                refundDateError != null -> "refundDate"
                 else -> null
             }
             if (firstError != null) {
-                if (firstError == "refund" || (firstError == "upgradeSource" && previousPlan.isBlank())) more = true
+                if (firstError in setOf("refund", "refundDate") || (firstError == "upgradeSource" && previousPlan.isBlank())) more = true
                 errors.reveal(firstError)
                 return@BindFormSave
             }

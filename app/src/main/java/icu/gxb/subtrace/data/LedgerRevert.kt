@@ -6,6 +6,7 @@ import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PlanPeriods
 import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.UpgradeSource
+import icu.gxb.subtrace.domain.availableFieldTemplates
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -31,6 +32,7 @@ internal class RevertPreview(
     val blockedReason: String?,
     internal val writes: List<RecordedChange>,
     val categorySummary: String? = null,
+    val credentialLocations: Set<String> = emptySet(),
 ) {
     val canApply: Boolean get() = blockedReason == null && changes.isNotEmpty()
 }
@@ -73,6 +75,7 @@ private fun preservedMessage(ref: RecordRef, payload: JsonObject?, fields: Set<S
         RecordKind.SUBSCRIPTION -> "订阅"
         RecordKind.PAYMENT -> "服务记录"
         RecordKind.CATEGORY -> "分类"
+        RecordKind.FIELD_TEMPLATE -> "字段模板"
         RecordKind.BUNDLE, RecordKind.BUNDLE_RECEIPT -> "联合会员"
         RecordKind.FX_SETTINGS -> "汇率设置"
         RecordKind.RATE -> "汇率"
@@ -134,6 +137,7 @@ private fun MutableMap<RecordRef, JsonObject>.keepUsedRecords(current: Records, 
             preserved += "「${member.string("name")}」的原分类已移除，保留当前归属"
         }
     }
+    keepReferencedFieldTemplates(current) { name -> preserved += "保留「$name」：仍有订阅使用其中的字段" }
 }
 
 private fun MutableMap<RecordRef, JsonObject>.keepOccupiedCategoryNames(current: Records, preserved: MutableList<String>) {
@@ -268,5 +272,6 @@ internal fun previewLedgerRevert(
     }
     val writes = recordChanges(current, reversed)
     return RevertPreview(revision.id, revision.description, expectedHead, expectedDataset, writes.diffs(current), preserved,
-        dependencies, planCostChanges(currentState, target), null, writes, summary)
+        dependencies, planCostChanges(currentState, target), null, writes, summary,
+        credentialLocations(writes, current, target.availableFieldTemplates()))
 }

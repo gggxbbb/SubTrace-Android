@@ -17,16 +17,31 @@ internal fun Subscription.isEffectiveOn(day: Long, payments: Collection<Payment>
     val periods = PlanPeriods(this, payments)
     val entered = periods.enteredEnd()
     if (mode == TrackingMode.DATE_ONLY && entered != null && day < entered) return true
-    return periods.rows.any { day in it.startDay until periods.end(it) }
+    return periods.rows.any { periods.covers(it, day) }
 }
 
-internal fun isEstimatedRenewal(subscription: Subscription, payments: Collection<Payment>): Boolean =
-    subscription.estimateFirstRenewal && subscription.mode == TrackingMode.CYCLE &&
-        Billing.expiry(subscription, payments) == null
+internal fun Bundle.isInProgress(day: Long, payments: Collection<Payment>): Boolean = !archived && (
+    endDay?.let { day in startDay until it } == true || payments.any {
+        it.bundleId == id && it.lifetime && day >= it.startDay && (it.endDay == null || day < it.endDay)
+    }
+)
 
-internal fun reminderDate(subscription: Subscription, payments: Collection<Payment>): Long? {
-    val confirmed = Billing.expiry(subscription, payments)
-    if (confirmed != null) return confirmed
-    if (subscription.mode != TrackingMode.CYCLE || !subscription.estimateFirstRenewal) return null
-    return Billing.advance(subscription.startDay, subscription.cycleUnit, subscription.cycleCount)
+internal data class RenewalSchedule(val day: Long, val estimated: Boolean)
+
+internal fun renewalSchedule(subscription: Subscription, payments: Collection<Payment>, today: Long = Long.MAX_VALUE): RenewalSchedule? {
+    val periods = PlanPeriods(subscription, payments)
+    if (periods.latestLifetime(today) != null) return null
+    val nextLifetime = periods.nextLifetime(today)?.startDay
+    val confirmed = periods.finiteExpiry(nextLifetime)
+    val day = confirmed ?: if (subscription.mode == TrackingMode.CYCLE && subscription.estimateFirstRenewal) {
+        Billing.advance(subscription.startDay, subscription.cycleUnit, subscription.cycleCount)
+    } else return null
+    if (nextLifetime != null && day >= nextLifetime) return null
+    return RenewalSchedule(day, estimated = confirmed == null)
 }
+
+internal fun isEstimatedRenewal(subscription: Subscription, payments: Collection<Payment>, today: Long = Long.MAX_VALUE): Boolean =
+    renewalSchedule(subscription, payments, today)?.estimated == true
+
+internal fun reminderDate(subscription: Subscription, payments: Collection<Payment>, today: Long = Long.MAX_VALUE): Long? =
+    renewalSchedule(subscription, payments, today)?.day

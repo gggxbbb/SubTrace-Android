@@ -114,6 +114,10 @@ internal data class ReportPage(val report: Report, val difference: BigDecimal?) 
     val paymentKeys: List<String> = buildList {
         val occurrences = mutableMapOf<Pair<Long, String>, Int>()
         for (payment in report.payments) {
+            if (payment.refundOfPaymentId != null) {
+                add("refund:${payment.refundOfPaymentId}")
+                continue
+            }
             if (payment.paymentId != null) {
                 add("payment:${payment.paymentId}")
                 continue
@@ -286,11 +290,11 @@ internal fun ReportScreen(
                 if (report.services.isNotEmpty()) {
                     item { Section("服务日期") }
                     itemsIndexed(report.services) { index, service ->
-                        val interval = service.start?.let { "${dateText(it)} 至 ${dateText(service.end)}" }
-                            ?: "${dateText(service.end)} 到期"
+                        val interval = service.start?.let { servicePeriodText(it, service.end) }
+                            ?: "${dateText(requireNotNull(service.end))} 到期"
                         SegmentedListItem(onClick = { openSubscription(service.subscriptionId) },
                             shapes = ListItemDefaults.segmentedShapes(index, report.services.size),
-                            supportingContent = { Text(interval) }) { Text(service.name) }
+                            supportingContent = { Text(if (service.lifetime) "终身权益 · $interval" else interval) }) { Text(service.name) }
                     }
                 }
                 if (report.categories.isNotEmpty()) {
@@ -339,11 +343,13 @@ internal fun ReportScreen(
                         modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
                         trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
                         supportingContent = {
+                            val date = dateText(payment.day)
+                            val event = if (payment.refundOfPaymentId == null) date else "退款 · $date"
                             Text(
                                 text = if (payment.currency != report.baseCurrency) {
-                                    "${dateText(payment.day)} · ${displayAmount(payment.amount, payment.currency)}"
+                                    "$event · ${displayAmount(payment.amount, payment.currency)}"
                                 } else {
-                                    dateText(payment.day)
+                                    event
                                 },
                                 style = MaterialTheme.typography.bodySmall.tabularNumbers(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

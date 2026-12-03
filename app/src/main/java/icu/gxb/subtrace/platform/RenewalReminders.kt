@@ -48,8 +48,7 @@ import androidx.work.workDataOf
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.LedgerStore
-import icu.gxb.subtrace.domain.isEstimatedRenewal
-import icu.gxb.subtrace.domain.reminderDate
+import icu.gxb.subtrace.domain.renewalSchedule
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PlanPeriods
@@ -71,19 +70,20 @@ internal data class ReminderDestination(val subscriptionId: String, val register
 
 private data class ReminderPeriod(val day: Long, val label: String, val proof: String?, val estimated: Boolean)
 
-private fun Subscription.reminderPeriod(payments: List<Payment>): ReminderPeriod? {
+private fun Subscription.reminderPeriod(payments: List<Payment>, today: Long): ReminderPeriod? {
     if (status != SubscriptionStatus.ACTIVE || remindDays.isEmpty()) return null
-    val day = reminderDate(this, payments) ?: return null
+    val schedule = renewalSchedule(this, payments, today) ?: return null
+    val day = schedule.day
     val periods = PlanPeriods(this, payments)
     val endingUpgrade = periods.rows.filter { it.upgrade != null && it.startDay < day && periods.end(it) == day }
         .maxWithOrNull(compareBy(Payment::startDay, Payment::id))
     val plan = endingUpgrade?.planName
     val label = if (plan != null && plan != name) "$name · $plan" else name
-    return ReminderPeriod(day, label, endingUpgrade?.id, isEstimatedRenewal(this, payments))
+    return ReminderPeriod(day, label, endingUpgrade?.id, schedule.estimated)
 }
 
 internal fun LedgerState.matchesReminder(id: String, day: Long, proof: String? = null): Boolean {
-    val period = subscriptions[id]?.reminderPeriod(payments.values.filter { it.subscriptionId == id }) ?: return false
+    val period = subscriptions[id]?.reminderPeriod(payments.values.filter { it.subscriptionId == id }, BeijingCalendar.today()) ?: return false
     return period.day == day && period.proof == proof
 }
 
@@ -199,7 +199,7 @@ internal fun publishRenewalNotifications(
     val deliveries = context.getSharedPreferences("renewal_deliveries", Context.MODE_PRIVATE)
     val visible = manager.activeNotifications.associateBy { it.tag }
     val payments = ledger.payments.values.groupBy { it.subscriptionId }
-    val periods = ledger.subscriptions.mapValues { (id, subscription) -> subscription.reminderPeriod(payments[id].orEmpty()) }
+    val periods = ledger.subscriptions.mapValues { (id, subscription) -> subscription.reminderPeriod(payments[id].orEmpty(), today) }
     for ((key, value) in deliveries.all) {
         val path = Uri.parse(key).pathSegments
         val subscription = path.firstOrNull()?.let(ledger.subscriptions::get)

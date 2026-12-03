@@ -65,11 +65,12 @@ internal class PlanChangePreview internal constructor(
 
 internal data class PlanCostSnapshot(
     val name: String,
-    val endDay: Long,
+    val endDay: Long?,
     val currency: String,
     val serviceCost: BigDecimal?,
     val transfer: BigDecimal?,
     val loss: BigDecimal?,
+    val lifetime: Boolean,
 )
 
 internal data class PlanCostChange(val paymentId: String, val before: PlanCostSnapshot?, val after: PlanCostSnapshot?)
@@ -90,10 +91,10 @@ internal fun planCostChanges(before: LedgerState, after: LedgerState, selected: 
             for (payment in affected) {
                 val upgrade = costs.upgrades[payment.id]
                 val service = byPayment[payment.id]?.sumOf { it.net }
-                    ?: BigDecimal.ZERO.takeIf { payment.amount != null || upgrade?.cost != null }
+                    ?: BigDecimal.ZERO.takeIf { !payment.lifetime && (payment.amount != null || upgrade?.cost != null) }
                 put(payment.id, PlanCostSnapshot(periods.name(payment), periods.end(payment), state.fx.baseCurrency,
                     service?.let(state.fx::display), upgrade?.transfer?.let(state.fx::display),
-                    upgrade?.loss?.takeIf { it.signum() != 0 }?.let(state.fx::display)))
+                    upgrade?.loss?.takeIf { it.signum() != 0 }?.let(state.fx::display), payment.lifetime))
             }
         }
     }

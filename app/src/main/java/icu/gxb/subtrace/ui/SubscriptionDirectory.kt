@@ -72,12 +72,12 @@ import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Overview
 import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.PlanPeriods
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.ledgerOverview
 import icu.gxb.subtrace.domain.includedInReports
-import icu.gxb.subtrace.domain.isEstimatedRenewal
-import icu.gxb.subtrace.domain.reminderDate
+import icu.gxb.subtrace.domain.renewalSchedule
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import java.math.BigDecimal
 import java.text.Collator
@@ -108,6 +108,7 @@ internal data class SubscriptionRow(
     val monthly: BigDecimal?,
     val activeToday: Boolean,
     val estimatedDay: Long? = null,
+    val lifetime: Payment? = null,
 ) {
     val attentionDay: Long? get() = estimatedDay ?: expiry
 
@@ -115,7 +116,8 @@ internal data class SubscriptionRow(
         SubscriptionFilter.ALL, SubscriptionFilter.UNKNOWN -> subscription.status != SubscriptionStatus.ARCHIVED
         SubscriptionFilter.ACTIVE -> activeToday
         SubscriptionFilter.DUE -> subscription.status == SubscriptionStatus.ACTIVE && expiry != null && expiry in (today + 1)..(today + 14)
-        SubscriptionFilter.EXPIRED -> subscription.status == SubscriptionStatus.ACTIVE && expiry != null && expiry <= today
+        SubscriptionFilter.EXPIRED -> subscription.status == SubscriptionStatus.ACTIVE &&
+            (expiry?.let { it <= today } == true || lifetime?.endDay?.let { it <= today } == true)
         SubscriptionFilter.CANCELLED -> subscription.status == SubscriptionStatus.CANCELLED
         SubscriptionFilter.ARCHIVED -> subscription.status == SubscriptionStatus.ARCHIVED
     }
@@ -130,6 +132,7 @@ private fun SubscriptionRow.attentionGroup(today: Long): AttentionGroup {
     return when {
         subscription.status == SubscriptionStatus.ARCHIVED -> AttentionGroup.ARCHIVED
         subscription.status == SubscriptionStatus.CANCELLED -> AttentionGroup.CANCELLED
+        lifetime?.endDay?.let { it <= today } == true -> AttentionGroup.PAST
         day == null -> AttentionGroup.UNSCHEDULED
         day in today..(today + 14) -> AttentionGroup.UPCOMING
         day in (today - 14) until today -> AttentionGroup.RECENTLY_DUE
@@ -146,9 +149,13 @@ internal fun directoryContent(state: LedgerState, today: Long): DirectoryContent
         val records = payments[subscription.id].orEmpty()
         val daily = Billing.costSegments(subscription, records, today, today + 1).takeIf { it.isNotEmpty() }
             ?.let { segments -> state.fx.display(segments.sumOf { it.amountBetween(today, today + 1) }) }
-        SubscriptionRow(subscription, Billing.expiry(subscription, records), daily,
+        val expiry = Billing.expiry(subscription, records, today)
+        val renewal = renewalSchedule(subscription, records, today)
+        val periods = PlanPeriods(subscription, records)
+        val lifetime = periods.latestLifetime(today) ?: periods.nextLifetime(today).takeIf { expiry == null && renewal == null }
+        SubscriptionRow(subscription, expiry, daily,
             monthly[subscription.id], subscription.id in overview.activeIds,
-            if (isEstimatedRenewal(subscription, records)) reminderDate(subscription, records) else null)
+            renewal?.day?.takeIf { renewal.estimated }, lifetime)
     }
     return DirectoryContent(overview, rows)
 }
@@ -394,6 +401,9 @@ private fun subscriptionRowSummary(row: SubscriptionRow, today: Long, selected: 
     val status = when {
         row.subscription.status == SubscriptionStatus.CANCELLED -> "已取消"
         row.subscription.status == SubscriptionStatus.ARCHIVED -> "已归档"
+        row.lifetime?.endDay?.let { it <= today } == true -> "终身权益已结束 · ${dateText(requireNotNull(row.lifetime.endDay))}"
+        row.lifetime?.startDay?.let { it > today } == true -> "终身权益 · ${dateText(row.lifetime.startDay)} 生效"
+        row.lifetime != null -> "终身权益"
         row.estimatedDay != null -> "预计续费 · ${dateText(row.estimatedDay)}"
         expiry == null -> "待登记到期日"
         expiry < today -> "已到期 · ${dateText(expiry)}"

@@ -67,6 +67,59 @@ import org.junit.Test
 class ReportFlowTest {
     @get:Rule val compose = createEmptyComposeRule()
 
+    @Test
+    fun opensDatedRefundsFromAReportContainingTheirOriginalPurchases() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val today = BeijingCalendar.today()
+        val token = newId().take(8)
+        val license = Subscription(newId(), "终身权益 $token", startDay = today)
+        val first = Subscription(newId(), "终身分摊甲 $token", startDay = today)
+        val second = Subscription(newId(), "终身分摊乙 $token", startDay = today)
+        val bundle = Bundle(newId(), "终身联合会员 $token", Money("60", "CNY"), today, today, null)
+        val charge = Payment(newId(), license.id, today, today, null, Money("19", "CNY"), Money("4", "CNY"),
+            lifetime = true, refundDay = today)
+        LedgerStore.open(context).use { store ->
+            runBlocking {
+                store.update("登记当天购买与退款") { state ->
+                    val withCharge = state.copy(subscriptions = state.subscriptions + (license.id to license),
+                        payments = state.payments + (charge.id to charge))
+                    val split = Billing.saveBundle(withCharge, bundle, listOf(first, second).map {
+                        BundlePart(it, today, null, fixed = Money("30", "CNY"), lifetime = true)
+                    })
+                    val members = split.payments.values.filter { it.bundleId == bundle.id }
+                    val refunds = members.zip(listOf("5", "7")).associate { (member, amount) ->
+                        member.id to member.copy(refund = Money(amount, "CNY"), refundDay = today)
+                    }
+                    split.copy(payments = split.payments + refunds)
+                }
+            }
+            try {
+                val fx = runBlocking { store.state.first().fx }
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("报表").performClick()
+                    compose.waitUntil(20_000) { compose.onAllNodesWithText("已记录实付").fetchSemanticsNodes().isNotEmpty() }
+                    fun cashRow(name: String, amount: Int) = hasText(name) and
+                        hasText(displayAmount(fx.display(amount.toBigDecimal()), fx.baseCurrency)) and hasClickAction()
+                    val rows = listOf(cashRow(license.name, 19), cashRow(license.name, -4), cashRow(bundle.name, 60),
+                        cashRow(bundle.name, -5), cashRow(bundle.name, -7))
+                    for (row in rows) {
+                        compose.onNode(hasScrollAction()).performScrollToNode(row)
+                        compose.onNode(row).assertIsDisplayed()
+                    }
+                    compose.onNode(rows.last()).performClick()
+                    compose.onNodeWithText("联合会员详情").assertIsDisplayed()
+                }
+            } finally {
+                runBlocking { store.update("移除当天购买与退款验收记录") { state ->
+                    val ids = setOf(license.id, first.id, second.id)
+                    state.copy(subscriptions = state.subscriptions - ids,
+                        payments = state.payments.filterValues { it.subscriptionId !in ids }, bundles = state.bundles - bundle.id)
+                } }
+            }
+        }
+    }
+
     @OptIn(ExperimentalTestApi::class)
     @Test
     fun switchesCalendarRangesAndRestoresTrendSelection() = withReportData { activity, today, subscription ->

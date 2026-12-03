@@ -105,7 +105,7 @@ class ReportsTest {
         assertAmount("25", report.totalAmortized)
         assertEquals(subscription.id, report.items.single().id)
         for (entry in report.days) {
-            assertAmount(if (entry.day in recorded.startDay until recorded.endDay) "5" else "0", entry.amortized)
+            assertAmount(if (entry.day in recorded.startDay until requireNotNull(recorded.endDay)) "5" else "0", entry.amortized)
         }
         val later = Reports.calculate(state, start + 40, start + 100)
         assertAmount("0", later.totalAmortized)

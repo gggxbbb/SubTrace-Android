@@ -82,6 +82,8 @@ import icu.gxb.subtrace.data.Revision
 import icu.gxb.subtrace.data.RevisionAction
 import icu.gxb.subtrace.data.relatedPlanPayments
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.FieldTemplate
+import icu.gxb.subtrace.domain.domainFieldTemplate
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundleReceipt
@@ -212,7 +214,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
             contentPadding = PaddingValues(start = side, end = side, top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
             item(key = "search") {
-                TextField("搜索修改历史", query, { query = it }, imeAction = ImeAction.Done)
+                TextField("搜索修改历史", query, { query = it }, imeAction = ImeAction.Done, checkCredentials = false)
             }
             if (selected != null) item {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -301,7 +303,8 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
             },
             confirmButton = { TextButton(enabled = !actions.busy, onClick = {
                 actions.run {
-                    actions.store.restore(preview)
+                    if (!actions.confirmCredentials(preview.credentialLocations, LedgerActions.CredentialAction.HISTORY)) return@run
+                    actions.store.restore(preview, credentialsConfirmed = true)
                     dismissRestore()
                     expandedId = null
                     actions.changed()
@@ -318,7 +321,7 @@ internal fun PlanCostDifference(change: PlanCostChange) {
     val previous = change.before
     val next = change.after
     fun summary(snapshot: PlanCostSnapshot): String = buildList {
-        add("到期 ${dateText(snapshot.endDay)}")
+        add(snapshot.endDay?.let { "${if (snapshot.lifetime) "权益结束" else "到期"} ${dateText(it)}" } ?: "终身权益")
         snapshot.serviceCost?.let { add("期间摊销 ${displayAmount(it, snapshot.currency)}") }
         snapshot.transfer?.let { add("转入 ${displayAmount(it, snapshot.currency)}") }
         snapshot.loss?.let { add("未抵扣成本 ${displayAmount(it, snapshot.currency)}") }
@@ -368,7 +371,7 @@ internal class PendingImport {
 @Composable
 internal fun SettingsScreen(
     state: LedgerState, actions: LedgerActions, pendingImport: PendingImport,
-    showHistory: () -> Unit, showCategories: () -> Unit,
+    showHistory: () -> Unit, showCategories: () -> Unit, showFieldTemplates: () -> Unit,
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
@@ -417,12 +420,13 @@ internal fun SettingsScreen(
         ReminderSettings()
         ExchangeSettings(state, actions)
         PreferenceSection("账本与备份") {
-            SettingsAction("分类管理", 0, 4, icon = R.drawable.ic_filter_list, enabled = !actions.busy, onClick = showCategories)
-            SettingsAction("修改历史", 1, 4, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
-            SettingsAction("导出备份", 2, 4, icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
+            SettingsAction("分类管理", 0, 5, icon = R.drawable.ic_filter_list, enabled = !actions.busy, onClick = showCategories)
+            SettingsAction("字段模板", 1, 5, icon = R.drawable.ic_layers, enabled = !actions.busy, onClick = showFieldTemplates)
+            SettingsAction("修改历史", 2, 5, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
+            SettingsAction("导出备份", 3, 5, icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
                 exportDocument.launch("SubTrace-备份-${dateText(BeijingCalendar.today())}.json")
             }
-            SettingsAction("导入备份", 3, 4, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
+            SettingsAction("导入备份", 4, 5, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
                 importDocument.launch(arrayOf(JSON_MEDIA_TYPE, "text/plain"))
             }
         }
@@ -476,7 +480,8 @@ internal fun SettingsScreen(
             exportSafety = { safetyDocument.launch("SubTrace-安全备份-${dateText(BeijingCalendar.today())}.json") },
             apply = {
                 actions.run {
-                    actions.store.applyImport(preview, safetySaved)
+                    if (!actions.confirmCredentials(preview.credentialLocations, LedgerActions.CredentialAction.IMPORT)) return@run
+                    actions.store.applyImport(preview, safetySaved, credentialsConfirmed = true)
                     pendingImport.show(null)
                     actions.changed()
                     actions.tell(if (preview.kind == ImportKind.OLDER) "已保存恢复版本" else "已导入备份")
@@ -595,6 +600,9 @@ private fun ImportDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message)
                 Text("${preview.revisionCount} 个历史版本 · ${summarize(preview.changes)}")
+                if (preview.credentialLocations.isNotEmpty()) {
+                    Text("备份含有疑似敏感信息", color = MaterialTheme.colorScheme.error)
+                }
             }
         },
         confirmButton = {
@@ -627,6 +635,7 @@ private fun readDocument(resolver: ContentResolver, uri: Uri): String {
 
 internal fun RecordKind.title(): String = when (this) {
     RecordKind.CATEGORY -> "分类"
+    RecordKind.FIELD_TEMPLATE -> "字段模板"
     RecordKind.SUBSCRIPTION -> "订阅"
     RecordKind.PAYMENT -> "付费记录"
     RecordKind.BUNDLE -> "联合会员"
@@ -645,6 +654,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
     for (revision in revisions.asReversed()) for (difference in revision.changes) {
         val payload = difference.after ?: difference.before ?: continue
         when (difference.record.kind) {
+            RecordKind.FIELD_TEMPLATE -> put(difference.record, Json.decodeFromString<FieldTemplate>(payload).name)
             RecordKind.CATEGORY -> put(difference.record, Json.decodeFromString<SubscriptionCategory>(payload).name)
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
@@ -657,13 +667,15 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
 internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): String {
     val payload = requireNotNull(difference.after ?: difference.before)
     return when (difference.record.kind) {
+        RecordKind.FIELD_TEMPLATE -> Json.decodeFromString<FieldTemplate>(payload).name
         RecordKind.CATEGORY -> Json.decodeFromString<SubscriptionCategory>(payload).name
         RecordKind.SUBSCRIPTION -> subscriptionRecord(payload).name
         RecordKind.BUNDLE -> historyBundle(payload).name
         RecordKind.PAYMENT -> {
             val payment = Json.decodeFromString<Payment>(payload)
             val subscription = names[RecordRef(RecordKind.SUBSCRIPTION, payment.subscriptionId)]
-            listOfNotNull(subscription, payment.planName, dateText(if (payment.onlyExpiry) payment.endDay else payment.paidDay))
+            val date = if (payment.onlyExpiry) payment.endDay else payment.paidDay ?: payment.startDay
+            listOfNotNull(subscription, payment.planName, date?.let(::dateText))
                 .distinct().joinToString(" · ")
         }
         RecordKind.RATE -> Json.decodeFromString<Rate>(payload).currency
@@ -673,19 +685,22 @@ internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): 
 }
 
 private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>): List<Pair<String, String>> {
-    val before = difference.before?.let { fields(difference.record.kind, it, names) }.orEmpty()
-    val after = difference.after?.let { fields(difference.record.kind, it, names) }.orEmpty()
+    val before = difference.before?.let { fields(difference.record.kind, it, names) }.orEmpty().associateBy(HistoryField::key)
+    val after = difference.after?.let { fields(difference.record.kind, it, names) }.orEmpty().associateBy(HistoryField::key)
     val titleFields = when (difference.record.kind) {
-        RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY -> setOf("名称")
+        RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE -> setOf("名称")
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
         RecordKind.RATE -> setOf("币种")
         RecordKind.FX_SETTINGS -> emptySet()
         RecordKind.BUNDLE_RECEIPT -> setOf("名称")
     }
-    val labels = before.keys + after.keys
-    return (if (difference.kind == ChangeKind.UPDATED) labels else labels - titleFields).mapNotNull { label ->
-        val past = before[label]?.takeIf(String::isNotBlank)
-        val next = after[label]?.takeIf(String::isNotBlank)
+    val keys = before.keys + after.keys
+    return (if (difference.kind == ChangeKind.UPDATED) keys else keys - titleFields).mapNotNull { key ->
+        val oldField = before[key]
+        val newField = after[key]
+        val label = (newField ?: requireNotNull(oldField)).label
+        val past = oldField?.value?.takeIf(String::isNotBlank)
+        val next = newField?.value?.takeIf(String::isNotBlank)
         when {
             past == next -> null
             difference.kind == ChangeKind.UPDATED -> label to "${past ?: "未设置"} → ${next ?: "未设置"}"
@@ -694,12 +709,39 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>)
     }
 }
 
-internal fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, String>): Map<String, String> = when (kind) {
+internal data class HistoryField(val label: String, val value: String, val key: String = label)
+
+internal fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, String>): List<HistoryField> = buildList {
+    recordFields(kind, payload, names).forEach { (label, value) -> add(HistoryField(label, value)) }
+    when (kind) {
+        RecordKind.FIELD_TEMPLATE -> Json.decodeFromString<FieldTemplate>(payload).fields.forEach { field ->
+            val options = field.options.joinToString("、") { "「$it」" }.takeIf(String::isNotEmpty)
+            val details = listOfNotNull(field.name, fieldTypeText(field.type), "必填".takeIf { field.required },
+                "已停用".takeIf { field.retired }, options)
+            add(HistoryField("字段 · ${field.name}", details.joinToString(" · "), "definition:${field.id}"))
+        }
+        RecordKind.SUBSCRIPTION -> for ((template, values) in subscriptionRecord(payload).fieldValues) {
+            val templateName = names[RecordRef(RecordKind.FIELD_TEMPLATE, template)] ?: domainFieldTemplate.name.takeIf { template == domainFieldTemplate.id }
+            for ((id, value) in values) {
+                val presetField = domainFieldTemplate.takeIf { it.id == template }?.fields?.firstOrNull { it.id == id }
+                val label = presetField?.name ?: "字段值"
+                add(HistoryField(listOfNotNull(templateName, label).joinToString(" · "), value, "value:${template.length}:$template:$id"))
+            }
+        }
+        else -> Unit
+    }
+}
+
+private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef, String>): Map<String, String> = when (kind) {
+    RecordKind.FIELD_TEMPLATE -> mapOf("名称" to Json.decodeFromString<FieldTemplate>(payload).name)
     RecordKind.CATEGORY -> mapOf("名称" to Json.decodeFromString<SubscriptionCategory>(payload).name)
     RecordKind.SUBSCRIPTION -> subscriptionRecord(payload).let {
         mapOf(
             "名称" to it.name,
             "分类" to it.category,
+            "字段模板" to it.templateId?.let { id ->
+                names[RecordRef(RecordKind.FIELD_TEMPLATE, id)] ?: domainFieldTemplate.name.takeIf { id == domainFieldTemplate.id }
+            }.orEmpty(),
             "起始日" to dateText(it.startDay),
             "到期日来源" to when (it.mode) {
                 TrackingMode.CYCLE -> "服务记录与已设周期"
@@ -726,9 +768,10 @@ internal fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Str
     RecordKind.PAYMENT -> Json.decodeFromString<Payment>(payload).let {
         mapOf(
             "所属订阅" to (names[RecordRef(RecordKind.SUBSCRIPTION, it.subscriptionId)] ?: "关联订阅"),
-            "付款日" to if (it.onlyExpiry) "" else dateText(it.paidDay),
+            "付款日" to if (it.onlyExpiry) "" else it.paidDay?.let(::dateText).orEmpty(),
             "服务起始日" to if (it.onlyExpiry) "" else dateText(it.startDay),
-            "服务到期日" to dateText(it.endDay),
+            "权益类型" to if (it.lifetime) "终身" else "",
+            (if (it.lifetime) "权益结束日" else "服务到期日") to it.endDay?.let(::dateText).orEmpty(),
             "套餐" to it.planName.orEmpty(),
             "原套餐" to it.upgrade?.previousPlan.orEmpty(),
             "升级生效日" to it.upgrade?.let { _ -> dateText(it.startDay) }.orEmpty(),
@@ -736,6 +779,7 @@ internal fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Str
             "所选期限" to it.term?.let { term -> "${term.count} ${cycleText(term.unit)}" }.orEmpty(),
             "金额" to (it.amount?.let(::historyMoney) ?: if (it.source == PaymentSource.BUNDLE) "按联合会员分摊条件计算" else ""),
             "退款金额" to it.refund?.let(::historyMoney).orEmpty(),
+            "退款日期" to it.refundDay?.let(::dateText).orEmpty(),
             "来源" to if (it.onlyExpiry) "" else paymentSourceText(it.source),
             "联合会员" to it.bundleId?.let { id -> names[RecordRef(RecordKind.BUNDLE, id)] ?: "关联联合会员" }.orEmpty(),
             "分摊权重" to it.bundleWeight?.let(::historyMoney).orEmpty(),
@@ -750,7 +794,7 @@ internal fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Str
             "剩余金额分摊方式" to allocationRuleText(it.allocationRule),
             "付款日" to dateText(it.paidDay),
             "服务起始日" to dateText(it.startDay),
-            "服务到期日" to dateText(it.endDay),
+            "服务到期日" to it.endDay?.let(::dateText).orEmpty(),
             "状态" to if (it.archived) "已归档" else "进行中",
         )
     }

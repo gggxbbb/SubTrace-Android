@@ -28,7 +28,7 @@ SubTrace 是一款仅在本地设备运行的个人订阅账本应用。我们�
 
 您在 SubTrace 中创建和管理的所有内容均**仅在您的设备本地处理并存储**，包括：
 
-- 订阅条目、付款与退款记录、服务周期及账本版本历史（存储在应用私有 Room 数据库中）；
+- 订阅条目、字段模板及其填写内容、付款与退款记录、服务周期及账本版本历史（存储在应用私有 Room 数据库中）；
 - 自定义订阅图标、汇率配置与基准币种设置；
 - 本地外观偏好、通知投递状态、已关联应用的本地名称/图标缓存及汇率刷新状态（存储在应用私有本地存储中）。
 
@@ -52,6 +52,7 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
 ### 5. 数据安全措施
 
 - **系统沙盒隔离**：所有由应用管理的本地数据均存放在 Android 应用私有存储目录中，受操作系统沙盒机制及您的设备级安全机制（如锁屏密码与系统文件级加密）保护。
+- **疑似凭据检查**　应用未对账本额外加密。请勿保存密码、私钥、API 密钥或恢复码。应用在本机检查手工输入、导入的备份和将要写回的历史记录，发现疑似凭据时要求再次确认。已经保存的内容可能保留在账本历史和导出的备份中。
 - **禁用自动云备份与自动迁移**：本应用显式禁用了 Android 系统自动云备份（`allowBackup="false"`）及设备间自动数据提取规则（`data_extraction_rules.xml`），防止您的账本数据在未经您主动操作的情况下被自动同步至云端。
 - **传输加密**：可选的汇率获取功能强制要求使用 HTTPS（TLS）加密传输，应用会拒绝非 HTTPS 的接口地址。
 - **手动导出文件的安全提示**：您通过系统文件选择器导出的 JSON 备份文件与 CSV 报表文件为未加密的明文文件，其存储位置与分享行为完全由您控制，请妥善保管您导出的文件。
@@ -111,7 +112,7 @@ SubTrace is a local-first personal subscription ledger app that operates directl
 
 All information you create and manage in SubTrace is **processed and stored exclusively on your device**, including:
 
-- Subscription entries, payment/refund records, billing periods, and ledger version history (stored in the app's private local Room database);
+- Subscription entries, field templates and their values, payment and refund records, billing periods, and ledger version history (stored in the app's private local Room database);
 - Custom subscription icons, exchange rate settings, and base currency configuration;
 - Appearance preferences, local reminder delivery states, locally cached names/icons of linked apps, and exchange rate refresh status (stored in app-private local storage).
 
@@ -135,6 +136,7 @@ SubTrace follows the principle of least privilege and uses the following Android
 ### 5. Data Security
 
 - **OS Sandboxing:** All app-managed local data is stored within Android's app-private sandbox and protected by the operating system's sandboxing and your device-level security (such as screen lock and Android file-based encryption).
+- **Suspected credentials.** SubTrace adds no encryption to the local ledger. Please avoid saving passwords, private keys, API keys, or recovery codes. The app checks manual input, imported backups, and data being written back from history on your device. It asks you to confirm any suspected credentials. Saved content may remain in ledger history and exported backups.
 - **Cloud Backup & Auto-Transfer Disabled:** Android Auto Backup (`allowBackup="false"`) and automatic device-to-device data extraction (`data_extraction_rules.xml`) are explicitly disabled so your ledger data is not automatically synced to cloud storage without your action.
 - **Encryption in Transit:** Optional exchange rate requests strictly enforce HTTPS (TLS); non-HTTPS URLs are rejected by the app.
 - **User-Exported Files:** JSON backups and CSV reports you manually export via the system document picker are unencrypted plain-text files saved to locations you choose. Please store and share exported files securely.

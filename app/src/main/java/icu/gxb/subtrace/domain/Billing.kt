@@ -10,9 +10,10 @@ import java.util.UUID
 data class BundlePart(
     val subscription: Subscription,
     val startDay: Long,
-    val endDay: Long,
+    val endDay: Long?,
     val weight: Money? = null,
     val fixed: Money? = null,
+    val lifetime: Boolean = false,
 )
 
 data class BundleAllocation(val amounts: List<Money?>, val unallocated: BigDecimal)
@@ -73,12 +74,13 @@ object Billing {
         }
     }
 
-    fun expiry(subscription: Subscription, payments: Collection<Payment>): Long? {
+    fun expiry(subscription: Subscription, payments: Collection<Payment>, today: Long = Long.MAX_VALUE): Long? {
         val periods = PlanPeriods(subscription, payments)
-        return listOfNotNull(periods.enteredEnd(), periods.rows.maxOfOrNull(periods::end)).maxOrNull()
+        if (periods.latestLifetime(today) != null) return null
+        return periods.finiteExpiry(periods.nextLifetime(today)?.startDay)
     }
 
-    fun effectiveEnd(subscription: Subscription, payment: Payment, payments: Collection<Payment>): Long =
+    fun effectiveEnd(subscription: Subscription, payment: Payment, payments: Collection<Payment>): Long? =
         PlanPeriods(subscription, payments).end(payment)
 
     fun planName(subscription: Subscription, payment: Payment, payments: Collection<Payment>): String =
@@ -131,10 +133,12 @@ object Billing {
         val ordered = state.payments.values.filter { it.subscriptionId == subscriptionId }.sortedWith(paymentOrder)
         val startingIndex = ordered.indexOfFirst { it.id == paymentId }
         require(startingIndex >= 0) { "付费记录不存在" }
-        var endDay = ordered[startingIndex].endDay
+        val chain = ordered.drop(startingIndex)
+        require(chain.none(Payment::lifetime)) { "终身权益的开始和结束日期需要单独核对" }
+        var endDay = requireNotNull(chain.first().endDay)
         val updated = state.payments.toMutableMap()
-        for (payment in ordered.drop(startingIndex + 1)) {
-            val shiftedEnd = endDay + (payment.endDay - payment.startDay)
+        for (payment in chain.drop(1)) {
+            val shiftedEnd = endDay + (requireNotNull(payment.endDay) - payment.startDay)
             require(!payment.onlyExpiry || payment.startDay == endDay) { "仅记录到期日的权益没有可顺延的购买期限" }
             require(payment.startDay == endDay || (payment.upgrade == null &&
                 ordered.none { it.upgrade?.sourcePaymentId == payment.id })) { "请在套餐变更中调整关联的服务日期" }
@@ -222,6 +226,8 @@ object Billing {
                 endDay = item.endDay,
                 amount = amount,
                 refund = previous?.refund,
+                refundDay = previous?.refundDay,
+                lifetime = item.lifetime,
                 confirmedRefundExcess = confirmed,
                 source = PaymentSource.BUNDLE,
                 bundleId = bundle.id,
@@ -265,7 +271,7 @@ object Billing {
             .sumOf { it.amount?.base?.toBigDecimal() ?: BigDecimal.ZERO }
 
     private fun factOf(p: Payment) = BundleMemberFact(p.subscriptionId, p.startDay, p.endDay,
-        p.bundleWeight, p.bundleFixed, p.refund, p.note, p.confirmedRefundExcess)
+        p.bundleWeight, p.bundleFixed, p.refund, p.note, p.confirmedRefundExcess, p.lifetime, p.refundDay)
 
     private fun receiptAllocation(receipt: BundleReceipt): BundleAllocation = allocateFromRules(receipt.bundle.total, receipt.bundle.allocationRule,
         receipt.members.values.map { member ->
@@ -297,6 +303,7 @@ object Billing {
     }
 
     fun validate(state: LedgerState) {
+        state.validateFieldTemplates()
         for ((id, subscription) in state.subscriptions) {
             require(id == subscription.id && id.isNotBlank()) { "订阅标识无效" }
             require(subscription.name.isNotBlank()) { "请填写订阅名称" }
@@ -322,17 +329,20 @@ object Billing {
         for ((id, payment) in state.payments) {
             require(id == payment.id && id.isNotBlank()) { "付费记录标识无效" }
             require(payment.subscriptionId in state.subscriptions) { "付费记录所属的订阅不存在" }
-            validDay(payment.paidDay)
+            payment.paidDay?.let(::validDay)
+            require(payment.paidDay != null || (payment.lifetime && payment.amount == null)) { "请填写付款日期" }
+            require(!payment.lifetime || (!payment.onlyExpiry && payment.term == null)) { "终身权益采用独立服务期限" }
             if (payment.onlyExpiry) {
                 validDay(payment.startDay)
-                validDay(payment.endDay)
+                validDay(requireNotNull(payment.endDay) { "请填写到期日" })
                 require(payment.amount == null && payment.upgrade == null && payment.term == null) { "记录实付或升级时请确认服务区间" }
-            } else validPeriod(payment.startDay, payment.endDay)
+            } else validServicePeriod(payment.startDay, payment.endDay, payment.lifetime)
             require(payment.planName == null || payment.planName.isNotBlank()) { "请填写套餐名称" }
             require(payment.term == null || payment.term.count > 0) { "购买期限必须大于零" }
             payment.upgrade?.merchantCredit?.let(::validateMoney)
             payment.amount?.let(::validateMoney)
             validateRefund(payment.refund, payment.amount != null)
+            validateRefundDay(payment.lifetime, payment.paidDay, payment.refundDay, payment.refund)
             if (payment.bundleId != null) {
                 val bundle = state.bundles[payment.bundleId]
                 require(bundle != null && payment.source == PaymentSource.BUNDLE) {
@@ -352,6 +362,7 @@ object Billing {
             require(payments.isNotEmpty() && payments.map(Payment::subscriptionId).toSet().size == payments.size) {
                 "联合会员必须包含各不相同的子订阅"
             }
+            require(bundle.endDay != null || payments.all(Payment::lifetime)) { "含定期权益的联合会员需要到期日" }
             val sumOriginal = payments.sumOf { it.amount?.amount?.toBigDecimal() ?: BigDecimal.ZERO }
             require(unallocated(bundle, payments).signum() >= 0 && sumOriginal <= bundle.total.amount.toBigDecimal()) {
                 "子订阅分摊之和不能超过联合会员总金额"
@@ -367,7 +378,8 @@ object Billing {
                 member.weight?.let(::validateMoney)
                 member.fixed?.let(::validateMoney)
                 validateRefund(member.refund, allocation.amounts[index] != null)
-                validPeriod(member.startDay, member.endDay)
+                validServicePeriod(member.startDay, member.endDay, member.lifetime)
+                validateRefundDay(member.lifetime, receipt.bundle.paidDay, member.refundDay, member.refund)
                 require(member.subscriptionId.isNotBlank()) { "子订阅标识无效" }
                 val row = state.payments[paymentId]
                 require(paymentId.isNotBlank() && detachedIds.add(paymentId)) { "联合会员付款凭证关联冲突" }
@@ -377,6 +389,7 @@ object Billing {
                     }
                     require(row.paidDay == receipt.bundle.paidDay && row.startDay == member.startDay && row.endDay == member.endDay &&
                         row.refund == member.refund && row.note == member.note &&
+                        row.lifetime == member.lifetime && row.refundDay == member.refundDay &&
                         row.confirmedRefundExcess == member.confirmedRefundExcess) { "子订阅记录与购买凭证不一致" }
                 }
             }
@@ -400,7 +413,7 @@ object Billing {
 
     fun costUnknownOn(subscription: Subscription, payments: Collection<Payment>, day: Long): Boolean {
         val periods = PlanPeriods(subscription, payments)
-        return periods.rows.any { it.source == PaymentSource.BUNDLE && it.amount == null && day in it.startDay until periods.end(it) }
+        return periods.rows.any { it.source == PaymentSource.BUNDLE && !it.lifetime && it.amount == null && periods.covers(it, day) }
     }
 
     internal fun costSegments(
@@ -454,7 +467,7 @@ object Billing {
                 val weight = saved.weight ?: state.subscriptions[saved.subscriptionId]?.standardPrice
                 if (row == null) saved.copy(weight = weight) else saved.copy(
                     weight = weight, refund = row.refund, startDay = row.startDay, endDay = row.endDay, note = row.note,
-                    confirmedRefundExcess = row.confirmedRefundExcess)
+                    confirmedRefundExcess = row.confirmedRefundExcess, lifetime = row.lifetime, refundDay = row.refundDay)
             })
         }
         return deriveBundleShares(state.copy(bundleReceipts = receipts))
@@ -554,8 +567,29 @@ object Billing {
     private fun validateBundle(bundle: Bundle) {
         require(bundle.id.isNotBlank() && bundle.name.isNotBlank()) { "请填写联合会员名称" }
         validDay(bundle.paidDay)
-        validPeriod(bundle.startDay, bundle.endDay)
+        val end = bundle.endDay
+        if (end == null) validDay(bundle.startDay) else validPeriod(bundle.startDay, end)
         validateMoney(bundle.total)
+    }
+
+    private fun validServicePeriod(start: Long, end: Long?, lifetime: Boolean) {
+        if (!lifetime) {
+            validPeriod(start, requireNotNull(end) { "请填写到期日" })
+            return
+        }
+        validDay(start)
+        if (end != null) {
+            validDay(end)
+            require(end >= start) { "权益结束日须在开始日当天或之后" }
+        }
+    }
+
+    private fun validateRefundDay(lifetime: Boolean, paid: Long?, day: Long?, refund: Money?) {
+        require((day != null) == (lifetime && refund != null)) { "请填写终身购买的退款日期" }
+        if (day != null) {
+            validDay(day)
+            require(paid != null && day >= paid) { "退款日期须在付款日期当天或之后" }
+        }
     }
 
     private fun validPeriod(start: Long, end: Long) {

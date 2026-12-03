@@ -29,7 +29,7 @@ data class Report(
     val services: List<ReportService>,
 )
 
-data class ReportService(val subscriptionId: String, val name: String, val start: Long?, val end: Long)
+data class ReportService(val subscriptionId: String, val name: String, val start: Long?, val end: Long?, val lifetime: Boolean = false)
 
 data class ReportDay(val day: Long, val amortized: BigDecimal, val paid: BigDecimal, val hasCost: Boolean = false)
 
@@ -65,6 +65,7 @@ data class ReportPayment(
     val amountBase: BigDecimal,
     val paymentId: String? = null,
     val bundleId: String? = null,
+    val refundOfPaymentId: String? = null,
 )
 
 object Reports {
@@ -80,17 +81,25 @@ object Reports {
         val groupedMembers = state.payments.values.filter { it.bundleId != null }.groupBy(Payment::bundleId)
         var unallocated = BigDecimal.ZERO
         val payments = buildList {
+            fun addRefund(id: String, day: Long?, money: Money?, name: String, bundleId: String? = null) {
+                if (day == null || money == null || day !in startDay until endExclusive) return
+                add(ReportPayment(day, name, -money.amount.toBigDecimal(), money.currency,
+                    -state.fx.display(money.base.toBigDecimal()), paymentId = id.takeIf { bundleId == null },
+                    bundleId = bundleId, refundOfPaymentId = id))
+            }
             for (payment in state.payments.values) {
                 if (payment.source == PaymentSource.BUNDLE) continue
                 val subscription = activeSubscriptions[payment.subscriptionId] ?: continue
-                if (payment.paidDay !in startDay until endExclusive) continue
-                if (payment.amount == null && payment.refund == null) continue
-                val net = Billing.paidNet(payment)
-                val original = payment.amount ?: requireNotNull(payment.refund)
                 val plan = periodsBySubscription.getValue(subscription.id).name(payment)
+                val name = planLabel(subscription.name, plan)
+                addRefund(payment.id, payment.refundDay, payment.refund, name)
+                val paidDay = payment.paidDay ?: continue
+                if (paidDay !in startDay until endExclusive) continue
+                val original = payment.amount ?: payment.refund?.takeIf { payment.refundDay == null } ?: continue
+                val net = if (payment.refundDay != null) original.base.toBigDecimal() else Billing.paidNet(payment)
                 add(ReportPayment(
-                    day = payment.paidDay,
-                    name = planLabel(subscription.name, plan),
+                    day = paidDay,
+                    name = name,
                     amount = original.amount.toBigDecimal().let { if (payment.amount == null) -it else it },
                     currency = original.currency,
                     amountBase = state.fx.display(net),
@@ -98,19 +107,21 @@ object Reports {
                 ))
             }
             fun addPurchase(bundle: Bundle, refund: BigDecimal, pending: BigDecimal) {
+                if (bundle.paidDay !in startDay until endExclusive) return
                 unallocated += pending
                 add(ReportPayment(bundle.paidDay, bundle.name, bundle.total.amount.toBigDecimal(),
                     bundle.total.currency, state.fx.display(bundle.total.base.toBigDecimal() - refund), bundleId = bundle.id))
             }
             for (bundle in state.bundles.values) {
-                if (bundle.paidDay !in startDay until endExclusive) continue
                 val members = groupedMembers[bundle.id].orEmpty()
-                addPurchase(bundle, members.sumOf { it.refundedBase.toBigDecimal() }, Billing.unallocated(bundle, members))
+                addPurchase(bundle, members.filter { it.refundDay == null }.sumOf { it.refundedBase.toBigDecimal() }, Billing.unallocated(bundle, members))
+                for (member in members) addRefund(member.id, member.refundDay, member.refund, bundle.name, bundleId = bundle.id)
             }
             for (receipt in state.bundleReceipts.values) {
-                if (receipt.bundle.paidDay !in startDay until endExclusive) continue
-                val refund = receipt.members.values.sumOf { it.refundedBase.toBigDecimal() }
+                val members = receipt.members.values
+                val refund = members.filter { it.refundDay == null }.sumOf { it.refundedBase.toBigDecimal() }
                 addPurchase(receipt.bundle, refund, Billing.receiptUnallocated(receipt))
+                for ((id, member) in receipt.members) addRefund(id, member.refundDay, member.refund, receipt.bundle.name, bundleId = receipt.bundle.id)
             }
         }.sortedWith(compareBy(ReportPayment::day, ReportPayment::name))
         val groupedPaid = payments.groupBy(ReportPayment::day).mapValues { (_, rows) -> rows.sumOf(ReportPayment::amountBase) }
@@ -168,15 +179,16 @@ object Reports {
             ReportDay(day, amortizedByDay[index], groupedPaid[day] ?: BigDecimal.ZERO, recordedDays[index])
         }
         val services = if (items.isEmpty() && payments.isEmpty()) buildList {
-            fun inPeriod(begin: Long, end: Long, onlyExpiry: Boolean) =
-                (begin < endExclusive && end > maxOf(startDay, begin)) || (onlyExpiry && end in startDay until endExclusive)
+            fun inPeriod(begin: Long, end: Long?, onlyExpiry: Boolean) =
+                (begin < endExclusive && (end == null || end > maxOf(startDay, begin))) ||
+                    (onlyExpiry && end != null && end in startDay until endExclusive)
             for (subscription in activeSubscriptions.values) {
                 val periods = periodsBySubscription.getValue(subscription.id)
                 for (entry in periods.rows) {
                     val end = periods.end(entry)
                     if (inPeriod(entry.startDay, end, entry.onlyExpiry)) {
                         add(ReportService(subscription.id, planLabel(subscription.name, periods.name(entry)),
-                            entry.startDay.takeUnless { entry.onlyExpiry }, end))
+                            entry.startDay.takeUnless { entry.onlyExpiry }, end, entry.lifetime))
                     }
                 }
                 periods.enteredEnd()?.let { end ->

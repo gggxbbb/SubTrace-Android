@@ -40,7 +40,7 @@ internal fun historySearchIndex(revisions: List<Revision>, latestNames: Map<Reco
     return buildMap {
         for (revision in revisions.asReversed()) {
             for (change in revision.changes) {
-                if (change.record.kind in setOf(RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY)) {
+                if (change.record.kind in setOf(RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE)) {
                     names[change.record] = recordName(change, names)
                 }
             }
@@ -62,7 +62,7 @@ internal fun historySearchIndex(revisions: List<Revision>, latestNames: Map<Reco
 }
 
 private fun fieldsForSearch(change: RecordDiff, names: Map<RecordRef, String>) =
-    listOfNotNull(change.before, change.after).flatMap { fields(change.record.kind, it, names).entries }
+    listOfNotNull(change.before, change.after).flatMap { fields(change.record.kind, it, names) }
 
 @Composable
 internal fun HistoricalLedgerScreen(actions: LedgerActions, revisionId: String, occurredAt: Long) {

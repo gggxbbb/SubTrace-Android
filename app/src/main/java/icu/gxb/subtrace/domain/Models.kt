@@ -57,6 +57,8 @@ data class Subscription(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val estimateFirstRenewal: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val reportIncluded: Boolean? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val categoryId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val templateId: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val fieldValues: Map<String, Map<String, String>> = emptyMap(),
 )
 
 @Serializable
@@ -78,9 +80,9 @@ data class PlanUpgrade(
 data class Payment(
     val id: String,
     val subscriptionId: String,
-    val paidDay: Long,
+    val paidDay: Long?,
     val startDay: Long,
-    val endDay: Long,
+    val endDay: Long?,
     val amount: Money? = null,
     val refund: Money? = null,
     val source: PaymentSource = PaymentSource.MANUAL,
@@ -93,6 +95,8 @@ data class Payment(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val upgrade: PlanUpgrade? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val onlyExpiry: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val term: ServiceTerm? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val lifetime: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val refundDay: Long? = null,
 ) {
     val refundedBase: String get() = refund?.base ?: "0"
 }
@@ -104,7 +108,7 @@ data class Bundle(
     val total: Money,
     val paidDay: Long,
     val startDay: Long,
-    val endDay: Long,
+    val endDay: Long?,
     val archived: Boolean = false,
     val allocationRule: AllocationRule = AllocationRule.COMPLETE_PRICES,
 )
@@ -121,12 +125,14 @@ data class BundleReceipt(
 data class BundleMemberFact(
     val subscriptionId: String,
     val startDay: Long,
-    val endDay: Long,
+    val endDay: Long?,
     val weight: Money?,
     val fixed: Money?,
     val refund: Money?,
     val note: String = "",
     @EncodeDefault(EncodeDefault.Mode.NEVER) val confirmedRefundExcess: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val lifetime: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val refundDay: Long? = null,
 ) {
     val refundedBase: String get() = refund?.base ?: "0"
 }
@@ -140,4 +146,5 @@ data class LedgerState(
     val fx: FxSettings = FxSettings(),
     val bundleReceipts: Map<String, BundleReceipt> = emptyMap(),
     val categories: Map<String, SubscriptionCategory> = emptyMap(),
+    val fieldTemplates: Map<String, FieldTemplate> = emptyMap(),
 )

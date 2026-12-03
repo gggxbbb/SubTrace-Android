@@ -25,7 +25,22 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
     private val upgrades = rows.filter { it.upgrade != null }
     private val successor = upgrades.associateBy { requireNotNull(it.upgrade).sourcePaymentId }
 
-    fun end(payment: Payment): Long = minOf(payment.endDay, successor[payment.id]?.startDay ?: payment.endDay)
+    fun end(payment: Payment): Long? {
+        val cutoff = successor[payment.id]?.startDay ?: return payment.endDay
+        return payment.endDay?.coerceAtMost(cutoff) ?: cutoff
+    }
+
+    fun covers(payment: Payment, day: Long): Boolean = day >= payment.startDay && end(payment)?.let { day < it } != false
+
+    fun latestLifetime(today: Long = Long.MAX_VALUE): Payment? = rows.asSequence().filter { it.startDay <= today }
+        .maxWithOrNull(compareBy(Payment::startDay, Payment::lifetime, Payment::id))
+        ?.takeIf(Payment::lifetime)
+
+    fun nextLifetime(today: Long): Payment? = rows.asSequence().filter { it.lifetime && it.startDay > today }
+        .minWithOrNull(compareBy(Payment::startDay, Payment::id))
+
+    fun finiteExpiry(before: Long?): Long? = rows.asSequence().filter { !it.lifetime && (before == null || it.startDay < before) }
+        .mapNotNull(::end).plus(listOfNotNull(enteredEnd())).maxOrNull()
 
     fun enteredEnd(): Long? = subscription.expiryDay?.let { minOf(it, successor[null]?.startDay ?: it) }
 
@@ -35,15 +50,15 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
     fun name(payment: Payment): String = explicitName(payment) ?: subscription.name
 
     fun currentPayment(day: Long): Payment? =
-        rows.filter { it.startDay <= day && (end(it) > it.startDay || it.onlyExpiry) }
-            .maxWithOrNull(compareBy({ day < end(it) }, Payment::startDay, { it.upgrade != null }, Payment::id))
+        rows.filter { it.startDay <= day && (covers(it, it.startDay) || it.onlyExpiry || it.lifetime) }
+            .maxWithOrNull(compareBy({ covers(it, day) }, Payment::startDay, { it.upgrade != null }, Payment::lifetime, Payment::id))
 
     fun currentPlan(day: Long): CurrentPlan {
         val current = currentPayment(day)
-        val active = current?.takeIf { day < end(it) }
+        val active = current?.takeIf { covers(it, day) }
         val label = current?.let(::name) ?: successor[null]?.upgrade?.previousPlan ?: subscription.name
         val firstChange = upgrades.filter { it.startDay <= day }.minOfOrNull(Payment::startDay)
-        val original = firstChange == null || (active != null && active.startDay < firstChange)
+        val original = current?.lifetime != true && (firstChange == null || (active != null && active.startDay < firstChange))
         val term = active?.term ?: if (original && subscription.mode == TrackingMode.CYCLE)
             ServiceTerm(subscription.cycleUnit, subscription.cycleCount) else null
         return CurrentPlan(label, term, subscription.standardPrice.takeIf { original })
@@ -54,7 +69,7 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
         val target = requestedPlan ?: current.name
         val firstPlanChange = upgrades.filter { it.planName == target && it.startDay <= day }.minOfOrNull(Payment::startDay)
         val last = rows.filter { row ->
-            row.amount != null && row.upgrade == null && row.source != PaymentSource.BUNDLE &&
+            !row.lifetime && row.amount != null && row.upgrade == null && row.source != PaymentSource.BUNDLE &&
                 row.startDay <= day && name(row) == target && (firstPlanChange == null || row.startDay >= firstPlanChange ||
                     row.planName != null || successor[row.id]?.upgrade?.previousPlan == target)
         }.maxWithOrNull(compareBy(Payment::paidDay, Payment::startDay, Payment::id))
@@ -68,7 +83,7 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
         val available = rows.filter { payment ->
             val usedBy = successor[payment.id]
             payment.id !in descendants && (usedBy == null || usedBy.id == editingId) && canSurrender(payment, day)
-        }.map { UpgradeSource(it.id, name(it), it.startDay, it.endDay) }
+        }.map { UpgradeSource(it.id, name(it), it.startDay, requireNotNull(it.endDay)) }
         val entered = subscription.expiryDay
         val original = successor[null]
         val dateOnly = if (entered != null && day < entered && (original == null || original.id == editingId))
@@ -77,8 +92,8 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
     }
 
     private fun canSurrender(payment: Payment, day: Long): Boolean =
-        day < payment.endDay && (payment.startDay <= day ||
-            (!payment.onlyExpiry && payment.upgrade == null && payment.paidDay <= day))
+        !payment.lifetime && payment.endDay?.let { day < it } == true && (payment.startDay <= day ||
+            (!payment.onlyExpiry && payment.upgrade == null && payment.paidDay?.let { it <= day } == true))
 
     fun validateUpgrades() {
         require(successor.size == upgrades.size) { "同一项旧权益只能用于一次折算升级" }
@@ -115,7 +130,7 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
         val changes = mutableMapOf<String, UpgradeBreakdown>()
         val remainder = mutableMapOf<String, BigDecimal>()
         for (payment in orderedRows()) {
-            val cash = payment.amount?.let { Billing.paidNet(payment) }
+            val cash = payment.amount?.let { if (payment.lifetime) it.base.toBigDecimal() else Billing.paidNet(payment) }
             var cost = cash
             payment.upgrade?.let { change ->
                 val remaining = change.sourcePaymentId?.let(remainder::get)
@@ -130,11 +145,12 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
                         requireNotNull(change.sourcePaymentId), change.previousPlan, upgradeLoss = true)
                 }
             }
+            if (payment.lifetime) continue
             val knownCost = cost ?: continue
-            val effectiveEnd = end(payment)
+            val effectiveEnd = requireNotNull(end(payment))
             val used = if (effectiveEnd > payment.startDay) {
                 val segment = CostSegment(payment.startDay, effectiveEnd, knownCost, payment.id, name(payment),
-                    originalEndDay = payment.endDay)
+                    originalEndDay = requireNotNull(payment.endDay))
                 segments += segment
                 segment.net
             } else BigDecimal.ZERO
@@ -145,7 +161,7 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
 
     fun renewalEnd(start: Long, requestedPlan: String?, selectedTerm: ServiceTerm?, upgrade: Boolean, sourceId: String?): Long? {
         val target = requestedPlan ?: currentPlan(start).name
-        val candidates = rows.filter { !it.onlyExpiry && name(it) == target && it.startDay < start && end(it) > it.startDay }
+        val candidates = rows.filter { !it.onlyExpiry && !it.lifetime && name(it) == target && it.startDay < start && covers(it, it.startDay) }
             .sortedWith(compareByDescending<Payment> { it.startDay }.thenByDescending { it.id })
         val legacyTerm = if (subscription.mode == TrackingMode.CYCLE) ServiceTerm(subscription.cycleUnit, subscription.cycleCount) else null
         val last = if (upgrade && sourceId != null) byId[sourceId] else candidates.firstOrNull()
@@ -157,8 +173,8 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
         val recordedTerm = when {
             last.term != null -> last.term
             last.planName == null && legacyTerm != null && upgrades.isEmpty() -> legacyTerm
-            last.onlyExpiry -> null
-            else -> inferredTerm(LocalDate.ofEpochDay(last.startDay), LocalDate.ofEpochDay(last.endDay))
+            last.onlyExpiry || last.lifetime -> null
+            else -> inferredTerm(LocalDate.ofEpochDay(last.startDay), LocalDate.ofEpochDay(requireNotNull(last.endDay)))
         }
         val term = selectedTerm ?: recordedTerm ?: return null
         if (upgrade || end(last) != start || term != recordedTerm) return Billing.advance(start, term.unit, term.count)
@@ -166,7 +182,7 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
         if (last.upgrade == null) {
             for (earlier in candidates.drop(1)) {
                 if (earlier.endDay != anchor || end(earlier) != anchor) break
-                val earlierTerm = earlier.term ?: inferredTerm(LocalDate.ofEpochDay(earlier.startDay), LocalDate.ofEpochDay(earlier.endDay))
+                val earlierTerm = earlier.term ?: inferredTerm(LocalDate.ofEpochDay(earlier.startDay), LocalDate.ofEpochDay(requireNotNull(earlier.endDay)))
                 if (earlierTerm != term) break
                 anchor = earlier.startDay
                 if (earlier.upgrade != null) break

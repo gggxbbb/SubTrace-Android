@@ -161,7 +161,7 @@ private fun BaseCurrencyDialog(state: LedgerState, actions: LedgerActions, dismi
 
 @Composable
 private fun SourceDialog(state: LedgerState, actions: LedgerActions, dismiss: () -> Unit) {
-    var url by rememberSaveable { mutableStateOf(state.fx.apiTemplate) }
+    var url by rememberLedgerText { state.fx.apiTemplate }
     val next = state.fx.copy(apiTemplate = url.trim())
     val error = runCatching { next.validate() }.exceptionOrNull()?.let { "请输入含有 {base} 的 HTTPS 地址" }
     AlertDialog(onDismissRequest = dismiss, title = { Text("汇率接口") }, text = {
@@ -215,7 +215,7 @@ private fun QuoteDialog(state: LedgerState, existing: Rate?, actions: LedgerActi
                     return@run
                 }
             }
-            actions.store.update("保存 $code 汇率") { current ->
+            actions.commit("保存 $code 汇率") { current ->
                 require(current.fx == openedFx && current.rates[code] == openedRate) { "汇率设置已变更，请重新打开编辑" }
                 val quote = current.fx.rate(code, entered, automatic, inverse = fromMarket)
                 current.copy(rates = current.rates + (code to quote))

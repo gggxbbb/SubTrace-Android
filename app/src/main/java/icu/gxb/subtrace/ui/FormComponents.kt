@@ -183,14 +183,23 @@ internal fun TextField(
     modifier: Modifier = Modifier,
     imeAction: ImeAction = ImeAction.Next,
     onImeAction: (() -> Unit)? = null,
+    checkCredentials: Boolean = keyboard == KeyboardType.Text || keyboard == KeyboardType.Uri,
+    singleLine: Boolean = true,
 ) {
     val focus = LocalFocusManager.current
     val softwareKeyboard = LocalSoftwareKeyboardController.current
+    val notice = LocalCredentialNotice.current
+    val fieldError = error ?: if (checkCredentials) credentialFieldWarning(value, label) else null
     OutlinedTextField(
-        value = value, onValueChange = onChange, label = { Text(label) },
-        enabled = enabled, modifier = modifier.fillMaxWidth().semantics { if (error != null) describeError(error) }, singleLine = true,
-        isError = error != null,
-        supportingText = error?.let { message -> { Text(message) } },
+        value = value,
+        onValueChange = {
+            if (checkCredentials) notice()
+            onChange(it)
+        },
+        label = { Text(label) },
+        enabled = enabled, modifier = modifier.fillMaxWidth().semantics { if (fieldError != null) describeError(fieldError) }, singleLine = singleLine,
+        isError = fieldError != null,
+        supportingText = fieldError?.let { message -> { Text(message) } },
         keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = imeAction),
         keyboardActions = KeyboardActions(
             onNext = { if (onImeAction != null) onImeAction() else focus.moveFocus(FocusDirection.Next) },
@@ -413,6 +422,9 @@ internal fun SaveButton(busy: Boolean, onClick: () -> Unit) {
 }
 
 internal fun dateText(day: Long): String = LocalDate.ofEpochDay(day).toString()
+
+internal fun servicePeriodText(start: Long, end: Long?): String =
+    if (end == null) "${dateText(start)} 起长期有效" else "${dateText(start)} 至 ${dateText(end)}"
 
 internal fun decimalText(value: BigDecimal): String = value.setScale(2, RoundingMode.HALF_UP).toPlainString()
 

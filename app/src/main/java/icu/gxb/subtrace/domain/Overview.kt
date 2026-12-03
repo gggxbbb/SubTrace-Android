@@ -33,7 +33,7 @@ internal fun ledgerOverview(ledger: LedgerState, today: Long): Overview {
     }.mapTo(mutableSetOf(), Subscription::id)
     val renewals = active.mapNotNull { subscription ->
         val payments = bySubscription[subscription.id].orEmpty()
-        reminderDate(subscription, payments)?.let { Renewal(subscription, it, isEstimatedRenewal(subscription, payments)) }
+        renewalSchedule(subscription, payments, today)?.let { Renewal(subscription, it.day, it.estimated) }
     }.sortedWith(compareBy(Renewal::day, { it.subscription.name }, { it.subscription.id }))
     return Overview(
         ledger.fx.baseCurrency, recent.days.last().amortized, monthly.totalPaid, monthly.totalPaid - previousPaid, recent,

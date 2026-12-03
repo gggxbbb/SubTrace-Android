@@ -176,7 +176,7 @@ private fun CategoryDialog(
     dismiss: () -> Unit,
     save: (String, String?) -> Unit,
 ) {
-    var name by rememberSaveable(edit) { mutableStateOf(if (edit == CategoryEdit.RENAME) source!!.name else "") }
+    var name by rememberLedgerText(edit) { if (edit == CategoryEdit.RENAME) source!!.name else "" }
     var target by rememberSaveable(edit) { mutableStateOf("") }
     val destinations = buildList {
         categories.filter { it.id != source?.id }.forEach { add(it.id) }
@@ -235,6 +235,8 @@ internal fun SubscriptionCategoryField(value: String, categories: List<String>, 
         return
     }
     val focus = LocalFocusManager.current
+    val credentialNotice = LocalCredentialNotice.current
+    val credentialWarning = credentialFieldWarning(value, "分类")
     var expanded by remember { mutableStateOf(false) }
     var showAll by remember { mutableStateOf(true) }
     val choices = if (showAll) categories else categories.filter { it != value && it.contains(value.trim(), ignoreCase = true) }
@@ -243,11 +245,14 @@ internal fun SubscriptionCategoryField(value: String, categories: List<String>, 
         OutlinedTextField(
             value = value,
             onValueChange = {
+                credentialNotice()
                 change(it)
                 showAll = false
                 expanded = true
             },
             label = { Text("分类") },
+            isError = credentialWarning != null,
+            supportingText = credentialWarning?.let { warning -> { Text(warning) } },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(onNext = {

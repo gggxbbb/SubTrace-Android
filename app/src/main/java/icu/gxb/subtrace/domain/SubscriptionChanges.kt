@@ -91,10 +91,16 @@ internal fun LedgerState.saveSubscription(
     val current = subscriptions[subscription.id]
     if (current == subscription && (firstPayment == null || payments[firstPayment.id] == firstPayment)) return this
     require(current == previous) { "订阅已更新，请重新打开" }
+    val fieldError = templateValueErrors(subscription, previous).values.firstOrNull()
+    require(fieldError == null) { requireNotNull(fieldError) }
     require(firstPayment == null || firstPayment.id !in payments) { "首笔付款标识已使用" }
     val changes = Billing.priceAllocationChanges(this, subscription)
     require(changes == confirmedAllocations) { "联合会员分摊已变化，请重新保存并确认" }
-    val next = copy(subscriptions = subscriptions + (subscription.id to subscription), payments = nextPayments)
+    val templates = if (subscription.templateId == domainFieldTemplate.id && domainFieldTemplate.id !in fieldTemplates) {
+        fieldTemplates + (domainFieldTemplate.id to domainFieldTemplate)
+    } else fieldTemplates
+    val next = copy(subscriptions = subscriptions + (subscription.id to subscription), payments = nextPayments, fieldTemplates = templates)
+    next.validateFieldTemplates()
     if (changes.isEmpty()) return next
     val updatedPayments = nextPayments.toMutableMap()
     val receipts = bundleReceipts.toMutableMap()
@@ -126,6 +132,7 @@ internal fun LedgerState.savePayment(
     require(current == previous) { "付费记录已更新，请重新打开" }
     if (previous != null && isBundleAllocation(previous)) {
         require(payment == previous.copy(refund = payment.refund, note = payment.note, planName = payment.planName,
+            refundDay = payment.refundDay, endDay = if (previous.lifetime) payment.endDay else previous.endDay,
             confirmedRefundExcess = payment.confirmedRefundExcess)) {
             "请在联合会员中修改该分摊记录"
         }

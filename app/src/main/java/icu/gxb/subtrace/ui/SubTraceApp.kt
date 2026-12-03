@@ -127,12 +127,15 @@ import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.isInProgress
 import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.ReminderDestination
 import icu.gxb.subtrace.platform.rememberReminderPermission
 import icu.gxb.subtrace.platform.matchesReminder
 import icu.gxb.subtrace.platform.ExchangeUpdates
 import icu.gxb.subtrace.platform.rememberBusinessDay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
@@ -147,6 +150,7 @@ internal enum class Page(val title: String) {
     PAYMENT("付费详情"), EDIT_PAYMENT("编辑付费"), BUNDLES("联合会员"),
     BUNDLE("联合会员详情"), EDIT_BUNDLE("编辑联合会员"), REPORTS("报表"),
     SETTINGS("设置"), HISTORY("修改历史"), HISTORICAL_LEDGER("历史账本"), CATEGORIES("分类管理"),
+    FIELD_TEMPLATES("字段模板"), EDIT_FIELD_TEMPLATE("编辑字段模板"),
 }
 
 @Serializable
@@ -163,7 +167,32 @@ internal class LedgerActions(
 ) {
     var busy by mutableStateOf(false)
         private set
+    var credentialReview by mutableStateOf<CredentialReview?>(null)
+        private set
     private var feedback: Job? = null
+
+    enum class CredentialAction(val confirm: String, val cancel: String) {
+        SAVE("仍然保存", "返回修改"), IMPORT("仍然导入", "取消导入"), HISTORY("继续写入", "取消"),
+    }
+
+    class CredentialReview(val fields: Set<String>, val action: CredentialAction) {
+        val decision = CompletableDeferred<Boolean>()
+    }
+
+    suspend fun confirmCredentials(fields: Set<String>, action: CredentialAction = CredentialAction.SAVE): Boolean {
+        if (fields.isEmpty()) return true
+        val pending = CredentialReview(fields, action)
+        credentialReview = pending
+        return try {
+            pending.decision.await()
+        } finally {
+            credentialReview = null
+        }
+    }
+
+    suspend fun commit(description: String, transform: (LedgerState) -> LedgerState) {
+        store.updateWithReceipt(description, { confirmCredentials(it) }, transform)
+    }
 
     fun run(task: suspend () -> Unit) {
         if (busy) return
@@ -171,6 +200,8 @@ internal class LedgerActions(
         scope.launch {
             try {
                 task()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: IllegalArgumentException) {
                 tell(error.message ?: "请检查输入")
             } catch (error: IllegalStateException) {
@@ -184,7 +215,7 @@ internal class LedgerActions(
     }
 
     fun update(description: String, done: () -> Unit = {}, transform: (LedgerState) -> LedgerState) = run {
-        store.update(description, transform)
+        commit(description, transform)
         changed()
         done()
     }
@@ -197,7 +228,7 @@ internal class LedgerActions(
         done: () -> Unit = {},
         transform: (LedgerState) -> LedgerState,
     ) = run {
-        val receipt = store.updateWithReceipt(description, transform) ?: return@run
+        val receipt = store.updateWithReceipt(description, { confirmCredentials(it) }, transform) ?: return@run
         changed()
         done()
         showFeedback {
@@ -208,7 +239,7 @@ internal class LedgerActions(
                 scope.launch {
                     snapshotFlow { busy }.first { !it }
                     run {
-                        if (store.undoRevision(receipt)) {
+                        if (store.undoRevision(receipt) { confirmCredentials(it, CredentialAction.HISTORY) }) {
                             changed()
                             tell("已撤销")
                         } else tell("账本已有新变更，请在修改历史中撤销此次操作")
@@ -268,6 +299,24 @@ internal fun SubTraceApp(
     val scope = rememberCoroutineScope()
     val actions = remember(store, scope, snackbar, context) {
         LedgerActions(store, scope, snackbar) { RenewalReminders.scanSoon(context) }
+    }
+    val privacyPreferences = remember(context) { context.getSharedPreferences("privacy_notices", 0) }
+    val credentialNotice = remember(actions, privacyPreferences) {
+        {
+            if (!privacyPreferences.getBoolean("credential_notice_seen", false)) {
+                privacyPreferences.edit().putBoolean("credential_notice_seen", true).apply()
+                actions.tell(CREDENTIAL_NOTICE)
+            }
+        }
+    }
+    actions.credentialReview?.let { review ->
+        val location = review.fields.sorted().joinToString("、")
+        val history = if (review.action == LedgerActions.CredentialAction.SAVE) "" else "\n历史版本也可能保留这些内容。"
+        ConfirmDialog("发现疑似敏感信息", "$location\n$CREDENTIAL_NOTICE$history", review.action.confirm,
+            dismiss = { review.decision.complete(false) }, destructive = true,
+            dismissLabel = review.action.cancel) {
+            review.decision.complete(true)
+        }
     }
     val navigate: (Screen) -> Unit = { destination ->
         if (stack.last() != destination) stack.add(destination)
@@ -373,7 +422,8 @@ internal fun SubTraceApp(
     var reportPeriod by rememberSaveable { mutableStateOf("") }
     val subtitle = when (home) {
         Page.SUBSCRIPTIONS -> pages.directory.current?.overview?.activeCount?.let { "今日有效 $it 项" }
-        Page.BUNDLES -> state?.bundles?.values?.count { !it.archived && today in it.startDay until it.endDay }?.let { "进行中 $it 组" }
+        Page.BUNDLES -> state?.let { ledger -> ledger.bundles.values.count { it.isInProgress(today, ledger.payments.values) } }
+            ?.let { "进行中 $it 组" }
         else -> reportPeriod.takeIf(String::isNotBlank)?.let { "统计周期 · $it" }
     }
     val motion = MaterialTheme.motionScheme
@@ -532,6 +582,7 @@ internal fun SubTraceApp(
                                         LocalLedger provides ledger,
                                         LocalLedgerBottomInset provides listInset,
                                         LocalFormActions provides activeGuard.takeIf { isActiveRoute },
+                                        LocalCredentialNotice provides credentialNotice,
                                     ) {
                                         when (route.page) {
                                             Page.SUBSCRIPTIONS -> SubscriptionList(ledger, businessDay, selectedId, pages = pages, create = create, compactOverview = compactOverview) {
@@ -559,9 +610,12 @@ internal fun SubTraceApp(
                                             ) { navigate(Screen(Page.SUBSCRIPTION, it)) }
                                             Page.SETTINGS -> SettingsScreen(ledger, actions, pendingImport,
                                                 showHistory = { navigate(Screen(Page.HISTORY)) },
-                                                showCategories = { navigate(Screen(Page.CATEGORIES)) })
+                                                showCategories = { navigate(Screen(Page.CATEGORIES)) },
+                                                showFieldTemplates = { navigate(Screen(Page.FIELD_TEMPLATES)) })
                                             Page.CATEGORIES -> SubscriptionCategoriesScreen(ledger, actions, route.id,
                                                 open = { navigate(Screen(Page.CATEGORIES, it)) }, back = back)
+                                            Page.FIELD_TEMPLATES -> FieldTemplateList(ledger) { navigate(Screen(Page.EDIT_FIELD_TEMPLATE, it)) }
+                                            Page.EDIT_FIELD_TEMPLATE -> FieldTemplateForm(ledger, route.id, actions, back)
                                             Page.HISTORY -> HistoryScreen(actions,
                                                 record = route.related.takeIf { it.isNotEmpty() && it != "revision" }?.let {
                                                     RecordRef(RecordKind.valueOf(it), route.id)
@@ -654,6 +708,7 @@ private fun screenTitle(screen: Screen): String = when (screen.page) {
     Page.EDIT_SUBSCRIPTION -> if (screen.id.isEmpty()) "新建订阅" else screen.page.title
     Page.EDIT_PAYMENT -> if (screen.id.isEmpty()) "记一笔" else "编辑记录"
     Page.EDIT_BUNDLE -> if (screen.id.isEmpty()) "新建联合会员" else screen.page.title
+    Page.EDIT_FIELD_TEMPLATE -> if (screen.id.isEmpty()) "新建字段模板" else screen.page.title
     else -> screen.page.title
 }
 

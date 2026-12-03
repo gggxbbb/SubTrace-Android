@@ -30,6 +30,12 @@ internal fun FormDisclosure(label: String, expanded: Boolean, toggle: () -> Unit
     TextButton(onClick = toggle) { Text(label); DisclosureArrow(expanded) }
 }
 
+@Composable
+internal fun LifetimeEndField(day: Long?, error: String?, modifier: Modifier = Modifier, change: (Long?) -> Unit) {
+    DateField("权益结束日（可留空）", day, error, modifier) { change(it) }
+    if (day != null) TextButton(onClick = { change(null) }) { Text("清除结束日期") }
+}
+
 private fun LedgerState.entryStamp(subscriptionId: String) =
     fingerprint(Json.encodeToString(subscriptions[subscriptionId]) +
         Json.encodeToString(payments.values.filter { it.subscriptionId == subscriptionId }.sortedBy(Payment::id)) +
@@ -101,12 +107,12 @@ internal fun PlanChangePreview.describeEntries(ids: Set<String>): String {
         val effect = if (previous) changes[row.id]?.before else changes[row.id]?.after
         return listOfNotNull(
             Billing.planName(sub, row, related),
-            if (row.onlyExpiry) "到期 ${dateText(end)}" else "${dateText(row.startDay)} 至 ${dateText(end)}",
+            if (row.onlyExpiry) "到期 ${dateText(requireNotNull(end))}" else servicePeriodText(row.startDay, end),
             row.amount?.let {
                 val label = if (row.source == PaymentSource.BUNDLE || state.isBundleAllocation(row)) "分摊" else "实付"
                 "$label ${moneyText(it)}"
             },
-            row.refund?.let { "退款 ${moneyText(it)}" },
+            row.refund?.let { "退款 ${moneyText(it)}" + (row.refundDay?.let { day -> " · ${dateText(day)}" } ?: "") },
             row.upgrade?.merchantCredit?.let { "商户抵扣 ${moneyText(it)}" },
             effect?.serviceCost?.let { "服务成本 ${displayAmount(it, effect.currency)}" },
             effect?.transfer?.let { "转入 ${displayAmount(it, effect.currency)}" },

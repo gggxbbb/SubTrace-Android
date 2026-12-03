@@ -40,7 +40,7 @@ class PlanPeriodsTest {
             amount(loss, result.loss)
             amount(discount, result.discount)
             amount((cash.toBigDecimal() + transfer.toBigDecimal()).toPlainString(), result.cost)
-            val parts = Billing.costSegments(subscription, rows, start, target.endDay)
+            val parts = Billing.costSegments(subscription, rows, start, requireNotNull(target.endDay))
             val old = parts.single { it.paymentId == lite.id && !it.upgradeLoss }
             amount("50", old.net)
             assertEquals(change, old.endDay)
@@ -65,7 +65,7 @@ class PlanPeriodsTest {
         amount("50", noCredit.loss)
         val noCash = zero.copy(amount = null)
         assertNull(Billing.upgradeBreakdown(subscription, listOf(lite, noCash), noCash.id)?.cost)
-        assertTrue(Billing.costSegments(subscription, listOf(lite, noCash), change + 1, noCash.endDay).isEmpty())
+        assertTrue(Billing.costSegments(subscription, listOf(lite, noCash), change + 1, requireNotNull(noCash.endDay)).isEmpty())
         val dateOnly = subscription.copy(mode = TrackingMode.DATE_ONLY, expiryDay = lite.endDay)
         val paid = standard("150", "50").copy(upgrade = PlanUpgrade(null, "Lite", money("50")))
         val oldDate = requireNotNull(Billing.upgradeBreakdown(dateOnly, listOf(paid), paid.id))
@@ -74,7 +74,7 @@ class PlanPeriodsTest {
         amount("150", oldDate.cost)
         val noPrices = paid.copy(amount = null)
         assertNull(Billing.upgradeBreakdown(dateOnly, listOf(noPrices), paid.id)?.cost)
-        assertTrue(Billing.costSegments(dateOnly, listOf(noPrices), start, paid.endDay).isEmpty())
+        assertTrue(Billing.costSegments(dateOnly, listOf(noPrices), start, requireNotNull(paid.endDay)).isEmpty())
     }
 
     @Test
@@ -177,7 +177,7 @@ class PlanPeriodsTest {
         val detached = Billing.removeBundle(settled, bundle.id)
         Billing.validate(detached)
         amount("200", Billing.upgradeBreakdown(subscription, detached.payments.values, target.id)?.cost)
-        val report = Reports.calculate(detached, start, target.endDay)
+        val report = Reports.calculate(detached, start, requireNotNull(target.endDay))
         amount("350", report.totalPaid)
         amount("350", report.totalAmortized)
     }
@@ -197,7 +197,7 @@ class PlanPeriodsTest {
         amount("10", detail.loss)
         amount("193", detail.cost)
         val foreign = state.switchBase("USD", "10")
-        val report = Reports.calculate(foreign, start, target.endDay)
+        val report = Reports.calculate(foreign, start, requireNotNull(target.endDay))
         amount("25.3", report.totalPaid)
         amount("25.3", report.totalAmortized)
         assertEquals(state.payments, foreign.payments)
@@ -208,7 +208,7 @@ class PlanPeriodsTest {
         val anchor = day("2024-02-29")
         val yearly = subscription.copy(startDay = anchor, mode = TrackingMode.CYCLE, cycleUnit = CycleUnit.YEAR)
         val short = lite.copy(planName = null, startDay = day("2026-12-01"), endDay = day("2027-02-28"))
-        assertEquals(day("2028-02-29"), Billing.renewalEnd(yearly, listOf(short), short.endDay))
+        assertEquals(day("2028-02-29"), Billing.renewalEnd(yearly, listOf(short), requireNotNull(short.endDay)))
     }
 
     @Test
@@ -218,16 +218,17 @@ class PlanPeriodsTest {
         val yearly = ServiceTerm(CycleUnit.YEAR)
         val upgraded = standard("150", "50").copy(term = yearly)
         val rows = listOf(original, upgraded)
-        assertEquals(CurrentPlan("Lite", ServiceTerm(CycleUnit.MONTH), money("100")), Billing.currentPlanDetails(monthly, rows, upgraded.paidDay))
+        assertEquals(CurrentPlan("Lite", ServiceTerm(CycleUnit.MONTH), money("100")), Billing.currentPlanDetails(monthly, rows, requireNotNull(upgraded.paidDay)))
         assertEquals(CurrentPlan("Standard", yearly), Billing.currentPlanDetails(monthly, rows, upgraded.startDay))
         assertEquals(CurrentPlan("Standard", null), Billing.currentPlanDetails(monthly, listOf(original, upgraded.copy(term = null)), change))
-        assertEquals(CurrentPlan("Standard", null), Billing.currentPlanDetails(monthly, rows, upgraded.endDay))
+        val upgradedEnd = requireNotNull(upgraded.endDay)
+        assertEquals(CurrentPlan("Standard", null), Billing.currentPlanDetails(monthly, rows, upgradedEnd))
         assertEquals(CurrentPlan(monthly.name, ServiceTerm(CycleUnit.MONTH), money("100")), Billing.currentPlanDetails(monthly, emptyList(), change))
         assertEquals(money("100"), Billing.renewalAmount(monthly, rows, change - 1, "Lite"))
-        assertNull(Billing.renewalAmount(monthly, rows, upgraded.endDay, "Standard"))
-        val normal = upgraded.copy(id = "normal", paidDay = upgraded.endDay, startDay = upgraded.endDay,
+        assertNull(Billing.renewalAmount(monthly, rows, upgradedEnd, "Standard"))
+        val normal = upgraded.copy(id = "normal", paidDay = upgradedEnd, startDay = upgradedEnd,
             endDay = day("2030-07-02"), amount = money("190"), upgrade = null)
-        assertEquals(money("190"), Billing.renewalAmount(monthly, rows + normal, normal.endDay, "Standard"))
+        assertEquals(money("190"), Billing.renewalAmount(monthly, rows + normal, requireNotNull(normal.endDay), "Standard"))
         assertNull(Billing.currentPlanDetails(monthly, rows + normal, normal.startDay).standardPrice)
         assertEquals(money("100"), monthly.standardPrice)
     }

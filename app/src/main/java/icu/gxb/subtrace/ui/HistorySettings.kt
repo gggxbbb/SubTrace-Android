@@ -83,7 +83,7 @@ import icu.gxb.subtrace.data.RevisionAction
 import icu.gxb.subtrace.data.relatedPlanPayments
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.FieldTemplate
-import icu.gxb.subtrace.domain.domainFieldTemplate
+import icu.gxb.subtrace.domain.availableFieldTemplates
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundleReceipt
@@ -162,7 +162,10 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
         }
     }
     val names = remember(revisions) { historyNames(revisions) }
-    val searchIndex = remember(revisions, names) { lazy { historySearchIndex(revisions, names) } }
+    val templatesByRevision = remember(revisions) { historyFieldTemplates(revisions) }
+    val searchIndex = remember(revisions, names, templatesByRevision) {
+        lazy { historySearchIndex(revisions, names, templatesByRevision) }
+    }
     val terms = remember(query) { query.trim().split(Regex("\\s+")).filter(String::isNotEmpty) }
     var matches by remember(terms, searchIndex) { mutableStateOf<Set<String>?>(null) }
     LaunchedEffect(terms, searchIndex) {
@@ -274,7 +277,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
                             expansion.RevisionSection(revision.id) {
                                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    HistoryDifference(difference, names)
+                                    HistoryDifference(difference, names, templatesByRevision.getValue(revision.id))
                                     if (selected == null) TextButton(onClick = {
                                         selectedKind = difference.record.kind.name
                                         selectedId = difference.record.id
@@ -288,7 +291,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
         }
     }
 
-    revertingId?.let { id -> RevertDialog(id, actions, names) { revertingId = null } }
+    revertingId?.let { id -> RevertDialog(id, actions, names, LocalLedger.current.availableFieldTemplates()) { revertingId = null } }
     restoration?.let { preview ->
         AlertDialog(
             onDismissRequest = { if (!actions.busy) dismissRestore() },
@@ -297,7 +300,9 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     item { Text("恢复到 ${revisionTime(preview.revision.occurredAt)}，并保存为新的版本。") }
                     item { Text(summarize(preview.changes)) }
-                    items(preview.changes, key = { "${it.record.kind}/${it.record.id}" }) { HistoryDifference(it, names) }
+                    items(preview.changes, key = { "${it.record.kind}/${it.record.id}" }) {
+                        HistoryDifference(it, names, templatesByRevision[preview.revision.id].orEmpty())
+                    }
                     items(preview.planEffects, key = { "plan/${it.paymentId}" }) { PlanCostDifference(it) }
                 }
             },
@@ -344,8 +349,8 @@ private fun Transition<String?>.RevisionSection(id: String, content: @Composable
 }
 
 @Composable
-internal fun HistoryDifference(difference: RecordDiff, names: Map<RecordRef, String>) {
-    val fields = remember(difference, names) { fieldsChanged(difference, names) }
+internal fun HistoryDifference(difference: RecordDiff, names: Map<RecordRef, String>, templates: Map<String, FieldTemplate>) {
+    val fields = remember(difference, names, templates) { fieldsChanged(difference, names, templates) }
     val action = when (difference.kind) {
         ChangeKind.ADDED -> "新增"
         ChangeKind.UPDATED -> "修改"
@@ -654,12 +659,11 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
     for (revision in revisions.asReversed()) for (difference in revision.changes) {
         val payload = difference.after ?: difference.before ?: continue
         when (difference.record.kind) {
-            RecordKind.FIELD_TEMPLATE -> put(difference.record, Json.decodeFromString<FieldTemplate>(payload).name)
             RecordKind.CATEGORY -> put(difference.record, Json.decodeFromString<SubscriptionCategory>(payload).name)
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
-            RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS -> Unit
+            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS -> Unit
         }
     }
 }
@@ -684,9 +688,9 @@ internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): 
     }
 }
 
-private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>): List<Pair<String, String>> {
-    val before = difference.before?.let { fields(difference.record.kind, it, names) }.orEmpty().associateBy(HistoryField::key)
-    val after = difference.after?.let { fields(difference.record.kind, it, names) }.orEmpty().associateBy(HistoryField::key)
+private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>, templates: Map<String, FieldTemplate>): List<Pair<String, String>> {
+    val before = difference.before?.let { fields(difference.record.kind, it, names, templates) }.orEmpty().associateBy(HistoryField::key)
+    val after = difference.after?.let { fields(difference.record.kind, it, names, templates) }.orEmpty().associateBy(HistoryField::key)
     val titleFields = when (difference.record.kind) {
         RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE -> setOf("名称")
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
@@ -711,8 +715,8 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>)
 
 internal data class HistoryField(val label: String, val value: String, val key: String = label)
 
-internal fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, String>): List<HistoryField> = buildList {
-    recordFields(kind, payload, names).forEach { (label, value) -> add(HistoryField(label, value)) }
+internal fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, String>, templates: Map<String, FieldTemplate>): List<HistoryField> = buildList {
+    recordFields(kind, payload, names, templates).forEach { (label, value) -> add(HistoryField(label, value)) }
     when (kind) {
         RecordKind.FIELD_TEMPLATE -> Json.decodeFromString<FieldTemplate>(payload).fields.forEach { field ->
             val options = field.options.joinToString("、") { "「$it」" }.takeIf(String::isNotEmpty)
@@ -720,28 +724,26 @@ internal fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Str
                 "已停用".takeIf { field.retired }, options)
             add(HistoryField("字段 · ${field.name}", details.joinToString(" · "), "definition:${field.id}"))
         }
-        RecordKind.SUBSCRIPTION -> for ((template, values) in subscriptionRecord(payload).fieldValues) {
-            val templateName = names[RecordRef(RecordKind.FIELD_TEMPLATE, template)] ?: domainFieldTemplate.name.takeIf { template == domainFieldTemplate.id }
+        RecordKind.SUBSCRIPTION -> for ((templateId, values) in subscriptionRecord(payload).fieldValues) {
+            val template = templates[templateId]
+            val definitions = template?.fields.orEmpty().associateBy { it.id }
             for ((id, value) in values) {
-                val presetField = domainFieldTemplate.takeIf { it.id == template }?.fields?.firstOrNull { it.id == id }
-                val label = presetField?.name ?: "字段值"
-                add(HistoryField(listOfNotNull(templateName, label).joinToString(" · "), value, "value:${template.length}:$template:$id"))
+                val label = definitions[id]?.name ?: "字段值"
+                add(HistoryField(listOfNotNull(template?.name, label).joinToString(" · "), value, "value:${templateId.length}:$templateId:$id"))
             }
         }
         else -> Unit
     }
 }
 
-private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef, String>): Map<String, String> = when (kind) {
+private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef, String>, templates: Map<String, FieldTemplate>): Map<String, String> = when (kind) {
     RecordKind.FIELD_TEMPLATE -> mapOf("名称" to Json.decodeFromString<FieldTemplate>(payload).name)
     RecordKind.CATEGORY -> mapOf("名称" to Json.decodeFromString<SubscriptionCategory>(payload).name)
     RecordKind.SUBSCRIPTION -> subscriptionRecord(payload).let {
         mapOf(
             "名称" to it.name,
             "分类" to it.category,
-            "字段模板" to it.templateId?.let { id ->
-                names[RecordRef(RecordKind.FIELD_TEMPLATE, id)] ?: domainFieldTemplate.name.takeIf { id == domainFieldTemplate.id }
-            }.orEmpty(),
+            "字段模板" to it.templateId?.let { id -> templates[id]?.name }.orEmpty(),
             "起始日" to dateText(it.startDay),
             "到期日来源" to when (it.mode) {
                 TrackingMode.CYCLE -> "服务记录与已设周期"

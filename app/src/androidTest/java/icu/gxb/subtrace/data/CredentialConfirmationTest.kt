@@ -37,7 +37,7 @@ class CredentialConfirmationTest {
             }.exceptionOrNull()
             assertTrue(cancelled is CancellationException)
             assertEquals(subscription, store.state.first().subscriptions.getValue(subscription.id))
-            store.updateWithReceipt("确认保存字段 https://example.com/?key=exampleCredential42", reviewCredentials = { true }) {
+            store.updateWithReceipt("确认保存字段 Authorization: Bearer opaque-test-value", reviewCredentials = { true }) {
                 it.saveSubscription(withCredential, subscription, null)
             }
             val accepted = store.history.first().first()
@@ -62,6 +62,38 @@ class CredentialConfirmationTest {
             }
             store.restore(restore, credentialsConfirmed = true)
             assertEquals(withCredential, store.state.first().subscriptions.getValue(subscription.id))
+        }
+    }
+
+    @Test
+    fun restoringAFieldValueChecksItsHistoricalNameAfterTheFieldIsRenamed() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val field = FieldDefinition("api", "API 密钥", FieldType.TEXT)
+        val original = FieldTemplate("server", "服务器", listOf(field))
+        val renamed = original.copy(fields = listOf(field.copy(name = "备注")))
+        val subscription = Subscription("service", "服务", startDay = 20_000, templateId = original.id)
+        val withCredential = subscription.copy(fieldValues = mapOf(original.id to mapOf(field.id to "sample-local-value")))
+        val record = RecordRef(RecordKind.SUBSCRIPTION, subscription.id)
+        LedgerStore(Room.inMemoryDatabaseBuilder(context, LedgerDatabase::class.java).build(), newId()).use { store ->
+            store.updateWithReceipt("登记服务", reviewCredentials = { true }) {
+                it.saveFieldTemplate(original, null).saveSubscription(withCredential, null, null)
+            }
+            val saved = store.history.first().first()
+            store.update("清除字段值") { it.saveSubscription(subscription, withCredential, null) }
+            val cleared = store.history.first().first()
+            store.update("更改字段名称") { it.saveFieldTemplate(renamed, original) }
+
+            val restore = store.previewRestore(saved.id, record)
+            val revert = store.previewRevert(cleared.id)
+            assertEquals(setOf("自定义字段 · API 密钥"), restore.credentialLocations)
+            assertEquals(restore.credentialLocations, revert.credentialLocations)
+            assertTrue(runCatching { store.restore(restore) }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(runCatching { store.revert(revert) }.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(subscription, store.state.first().subscriptions.getValue(subscription.id))
+
+            store.revert(revert, credentialsConfirmed = true)
+            assertEquals(withCredential, store.state.first().subscriptions.getValue(subscription.id))
+            assertEquals(renamed, store.state.first().fieldTemplates.getValue(renamed.id))
         }
     }
 

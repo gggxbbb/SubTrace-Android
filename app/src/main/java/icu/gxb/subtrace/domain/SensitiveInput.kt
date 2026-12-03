@@ -11,8 +11,9 @@ private val markedCredential = Regex(
 private val sensitiveFieldName = Regex("(?i)(?<![\\p{L}\\p{N}_])$credentialLabel(?![\\p{L}\\p{N}_])")
 private val privateKey = Regex("-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 private val credentialUrl = Regex("""(?i)\b(?:https?://[^\s/?#@]+@|[a-z][a-z0-9+.-]*://[^\s/?#@:]+:[^\s/?#@]+@)""")
-private val urlSensitiveParameter = Regex("""(?i)\bhttps?://[^\s<>'"]*?[?&](?:key|signature|sig|x-amz-signature|credential)=([^&#\s<>'"]+)""")
-private val authorizationHeader = Regex("""(?im)^\h*authorization\h*:\h*(?:bearer|basic)\h+([A-Za-z0-9._~+/=-]+)""")
+private val webUrl = Regex("""(?i)\bhttps?://[^\s<>'"]+""")
+private val urlSensitiveParameter = Regex("""(?i)(?:^|&)(?:key|signature|sig|x-amz-signature|credential)=([^&]+)""")
+private val authorizationHeader = Regex("""(?i)\bauthorization\h*:\h*(?:bearer|basic)\h+([A-Za-z0-9._~+/=-]+)""")
 private val knownCredential = Regex(
     """(?<![\w-])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{50,}|xox[baprs]-[\w-]{15,}|""" +
         """sk_(?:test|live)_[A-Za-z0-9]{16,}|sk-(?:proj-)?[\w-]{24,}|eyJ[\w-]+\.eyJ[\w-]+\.[\w-]{8,})(?![\w-])""",
@@ -24,8 +25,11 @@ internal fun containsSuspectedCredential(text: String, fieldName: String = ""): 
     if (value.isEmpty()) return false
     if (privateKey.containsMatchIn(value) || credentialUrl.containsMatchIn(value) || knownCredential.containsMatchIn(value)) return true
     if (markedCredential.findAll(value).any { looksLikeCredentialValue(it.groupValues[1]) } ||
-        authorizationHeader.findAll(value).any { looksLikeCredentialValue(it.groupValues[1]) } ||
-        urlSensitiveParameter.findAll(value).any { looksLikeCredentialValue(it.groupValues[1]) }) return true
+        authorizationHeader.findAll(value).any { looksLikeCredentialValue(it.groupValues[1]) }) return true
+    if (webUrl.findAll(value).any { url ->
+            val query = url.value.substringBefore('#').substringAfter('?', "")
+            urlSensitiveParameter.findAll(query).any { looksLikeCredentialValue(it.groupValues[1]) }
+        }) return true
     return sensitiveFieldName.containsMatchIn(fieldName) && looksLikeCredentialValue(value)
 }
 

@@ -31,16 +31,42 @@ import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.Revision
 import icu.gxb.subtrace.data.toRecords
+import icu.gxb.subtrace.domain.FieldTemplate
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.availableFieldTemplates
+import icu.gxb.subtrace.domain.domainFieldTemplate
 import icu.gxb.subtrace.platform.BeijingCalendar
+import kotlinx.serialization.json.Json
 import java.time.Instant
 
-internal fun historySearchIndex(revisions: List<Revision>, latestNames: Map<RecordRef, String>): Map<String, String> {
+internal fun historyFieldTemplates(revisions: List<Revision>): Map<String, Map<String, FieldTemplate>> = buildMap {
+    var templates = mapOf(domainFieldTemplate.id to domainFieldTemplate)
+    for (revision in revisions.asReversed()) {
+        val deleted = mutableMapOf<String, FieldTemplate>()
+        for (change in revision.changes) {
+            if (change.record.kind != RecordKind.FIELD_TEMPLATE) continue
+            val id = change.record.id
+            val payload = change.after
+            if (payload != null) templates = templates + (id to Json.decodeFromString<FieldTemplate>(payload))
+            else {
+                templates[id]?.let { deleted[id] = it }
+                templates = if (id == domainFieldTemplate.id) templates + (id to domainFieldTemplate) else templates - id
+            }
+        }
+        put(revision.id, if (deleted.isEmpty()) templates else templates + deleted)
+    }
+}
+
+internal fun historySearchIndex(
+    revisions: List<Revision>,
+    latestNames: Map<RecordRef, String>,
+    templatesByRevision: Map<String, Map<String, FieldTemplate>>,
+): Map<String, String> {
     val names = mutableMapOf<RecordRef, String>()
     return buildMap {
         for (revision in revisions.asReversed()) {
             for (change in revision.changes) {
-                if (change.record.kind in setOf(RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE)) {
+                if (change.record.kind in setOf(RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY)) {
                     names[change.record] = recordName(change, names)
                 }
             }
@@ -51,7 +77,7 @@ internal fun historySearchIndex(revisions: List<Revision>, latestNames: Map<Reco
                     appendLine(change.record.kind.title())
                     appendLine(recordName(change, names))
                     appendLine(recordName(change, latestNames))
-                    for ((field, value) in fieldsForSearch(change, names)) {
+                    for ((field, value) in fieldsForSearch(change, names, templatesByRevision.getValue(revision.id))) {
                         appendLine(field)
                         appendLine(value)
                     }
@@ -61,8 +87,8 @@ internal fun historySearchIndex(revisions: List<Revision>, latestNames: Map<Reco
     }
 }
 
-private fun fieldsForSearch(change: RecordDiff, names: Map<RecordRef, String>) =
-    listOfNotNull(change.before, change.after).flatMap { fields(change.record.kind, it, names) }
+private fun fieldsForSearch(change: RecordDiff, names: Map<RecordRef, String>, templates: Map<String, FieldTemplate>) =
+    listOfNotNull(change.before, change.after).flatMap { fields(change.record.kind, it, names, templates) }
 
 @Composable
 internal fun HistoricalLedgerScreen(actions: LedgerActions, revisionId: String, occurredAt: Long) {
@@ -78,6 +104,7 @@ internal fun HistoricalLedgerScreen(actions: LedgerActions, revisionId: String, 
     val ledger = state ?: return unavailable?.let { EmptyPage(it) } ?: LoadingLedger()
     val day = remember(occurredAt) { Instant.ofEpochMilli(occurredAt).atZone(BeijingCalendar.zone).toLocalDate().toEpochDay() }
     val records = remember(ledger) { ledger.toRecords().mapValues { (ref, json) -> RecordDiff(ref, ChangeKind.ADDED, null, json.toString()) } }
+    val templates = remember(ledger) { ledger.availableFieldTemplates() }
     val names = remember(ledger) { buildMap {
         ledger.subscriptions.forEach { (id, value) -> put(RecordRef(RecordKind.SUBSCRIPTION, id), value.name) }
         ledger.bundles.forEach { (id, value) -> put(RecordRef(RecordKind.BUNDLE, id), value.name) }
@@ -122,7 +149,7 @@ internal fun HistoricalLedgerScreen(actions: LedgerActions, revisionId: String, 
     val selected = detailKind?.let { records[RecordRef(it, detailId)] }
     if (selected != null) AlertDialog(onDismissRequest = { detailKind = null }, title = { Text(recordName(selected, names)) },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((label, value) in fields(selected.record.kind, requireNotNull(selected.after), names)) {
+            for ((label, value) in fields(selected.record.kind, requireNotNull(selected.after), names, templates)) {
                 if (value.isNotBlank()) DetailLine(label, value)
             }
         } }, confirmButton = { TextButton(onClick = { detailKind = null }) { Text("关闭") } })

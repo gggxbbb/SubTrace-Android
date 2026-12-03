@@ -20,4 +20,12 @@ class SensitiveInputTest {
         assertFalse(containsSuspectedCredential("ssh://git@example.com"))
         assertFalse(containsSuspectedCredential("配置项 key=region"))
     }
+
+    @Test
+    fun scansAuthorizationWithinDescriptionsAndEveryQueryParameter() {
+        assertTrue(containsSuspectedCredential("新建订阅 Authorization: Bearer opaque-test-value"))
+        assertTrue(containsSuspectedCredential("https://rates.example/rates/{base}?key=placeholder&sig=exampleCredential42"))
+        assertFalse(containsSuspectedCredential("https://rates.example/rates/{base}?key=placeholder&sig={signature}"))
+        assertFalse(containsSuspectedCredential("https://rates.example/#?sig=help-section"))
+    }
 }

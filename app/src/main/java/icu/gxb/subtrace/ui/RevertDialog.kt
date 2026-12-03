@@ -18,9 +18,10 @@ import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.RevertPreview
 import icu.gxb.subtrace.data.UpgradeRevertChoice
+import icu.gxb.subtrace.domain.FieldTemplate
 
 @Composable
-internal fun RevertDialog(id: String, actions: LedgerActions, names: Map<RecordRef, String>, dismiss: () -> Unit) {
+internal fun RevertDialog(id: String, actions: LedgerActions, names: Map<RecordRef, String>, templates: Map<String, FieldTemplate>, dismiss: () -> Unit) {
     var choices by rememberSaveable(id) { mutableStateOf(mapOf<String, String>()) }
     var expectedHead by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var preview by remember(id, choices) { mutableStateOf<RevertPreview?>(null) }
@@ -67,7 +68,7 @@ internal fun RevertDialog(id: String, actions: LedgerActions, names: Map<RecordR
                 }
             }
             items(result.preserved) { Text(it) }
-            items(result.changes, key = { "change/${it.record.kind}/${it.record.id}" }) { HistoryDifference(it, names) }
+            items(result.changes, key = { "change/${it.record.kind}/${it.record.id}" }) { HistoryDifference(it, names, templates) }
             items(result.planEffects, key = { "plan/${it.paymentId}" }) { PlanCostDifference(it) }
             result.blockedReason?.let { item { Text(it) } }
             if (result.changes.isEmpty() && result.categorySummary == null && result.blockedReason == null && result.preserved.isEmpty()) {

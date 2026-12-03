@@ -21,12 +21,17 @@ import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.data.RevisionAction
+import icu.gxb.subtrace.domain.FieldDefinition
+import icu.gxb.subtrace.domain.FieldTemplate
+import icu.gxb.subtrace.domain.FieldType
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionCategory
 import icu.gxb.subtrace.domain.moveCategoryMembers
+import icu.gxb.subtrace.domain.saveFieldTemplate
+import icu.gxb.subtrace.domain.saveSubscription
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.platform.newId
 import kotlinx.coroutines.flow.first
@@ -80,6 +85,40 @@ class HistoryBrowserFlowTest {
             } finally {
                 runBlocking { store.update("清理历史查询测试 $suffix") { it.copy(subscriptions = it.subscriptions - sub.id,
                     payments = it.payments - payment.id, categories = it.categories - old.id - work.id) } }
+            }
+        }
+    }
+
+    @Test
+    fun searchesAndShowsEachCustomFieldByItsNameAtTheHistoricalVersion() {
+        val suffix = newId().take(8)
+        val region = FieldDefinition(newId(), "注册区域", FieldType.TEXT)
+        val contact = FieldDefinition(newId(), "管辖机构", FieldType.TEXT)
+        val template = FieldTemplate(newId(), "服务资料", listOf(region, contact))
+        val renamed = template.copy(fields = listOf(region.copy(name = "所属区域"), contact))
+        val sub = Subscription(newId(), "服务 $suffix", startDay = BeijingCalendar.today(), templateId = template.id,
+            fieldValues = mapOf(template.id to mapOf(region.id to "华南", contact.id to "登记中心")))
+        val created = "创建服务 $suffix"
+        LedgerStore.open(InstrumentationRegistry.getInstrumentation().targetContext).use { store ->
+            runBlocking {
+                store.update(created) { it.saveFieldTemplate(template, null).saveSubscription(sub, null, null) }
+                store.update("重命名登记区域") { it.saveFieldTemplate(renamed, template) }
+            }
+            try {
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    searchHistory("注册区域 $suffix")
+                    awaitText(created)
+                    compose.onNode(hasText(created) and hasClickAction()).performClick()
+                    val regionLine = hasText("服务资料 · 注册区域") and hasText("华南")
+                    val contactLine = hasText("服务资料 · 管辖机构") and hasText("登记中心")
+                    compose.onNode(hasScrollAction()).performScrollToNode(regionLine)
+                    compose.onNode(regionLine).assertIsDisplayed()
+                    compose.onNode(hasScrollAction()).performScrollToNode(contactLine)
+                    compose.onNode(contactLine).assertIsDisplayed()
+                }
+            } finally {
+                runBlocking { store.update("清理自定义字段历史测试 $suffix") { it.copy(subscriptions = it.subscriptions - sub.id,
+                    fieldTemplates = it.fieldTemplates - template.id) } }
             }
         }
     }

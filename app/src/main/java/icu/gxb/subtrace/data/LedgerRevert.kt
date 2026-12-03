@@ -248,10 +248,11 @@ internal fun previewLedgerRevert(
             emptyList(), emptyList(), null, emptyList(), summary)
     }
     val currentState = current.toState()
+    val originalState = before.toState()
     val target = try {
         val next = resolveUpgradeDependencies(reversed.toState(), resolutions, dependencies)
         Billing.validate(next)
-        Billing.validateEdits(currentState, next, before.toState())
+        Billing.validateEdits(currentState, next, originalState)
         next
     } catch (conflict: IllegalArgumentException) {
         return RevertPreview(revision.id, revision.description, expectedHead, expectedDataset, emptyList(), preserved,
@@ -273,5 +274,6 @@ internal fun previewLedgerRevert(
     val writes = recordChanges(current, reversed)
     return RevertPreview(revision.id, revision.description, expectedHead, expectedDataset, writes.diffs(current), preserved,
         dependencies, planCostChanges(currentState, target), null, writes, summary,
-        credentialLocations(writes, current, target.availableFieldTemplates()))
+        credentialLocations(writes, current, target.availableFieldTemplates()) +
+            credentialLocations(writes, current, originalState.availableFieldTemplates()))
 }

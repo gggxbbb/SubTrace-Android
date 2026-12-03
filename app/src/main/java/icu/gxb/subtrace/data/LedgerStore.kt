@@ -188,11 +188,14 @@ class LedgerStore private constructor(
                 objects.history(listOf(commitAt(beforeDeletion))).single()
             } else selected
             val current = currentRecords()
-            val target = restoreTarget(revision.id, record, current, ::recordsAt, ::recordedRevisions)
+            val historical = recordsAt(revision.id)
+            val target = restoreTarget(revision.id, record, current, historical, ::recordsAt, ::recordedRevisions)
             val writes = recordChanges(current, target)
             val targetState = target.toState()
+            val locations = credentialLocations(writes, current, targetState.availableFieldTemplates()) +
+                if (record != null) credentialLocations(writes, current, historical.toState().availableFieldTemplates()) else emptySet()
             RestorePreview(revision, record, writes.diffs(current), dao.latestRevision()?.id, dao.metadata()?.datasetId,
-                planCostChanges(current.toState(), targetState), credentialLocations(writes, current, targetState.availableFieldTemplates()))
+                planCostChanges(current.toState(), targetState), locations)
         }
 
     suspend fun restore(preview: RestorePreview, credentialsConfirmed: Boolean = false) {
@@ -201,7 +204,7 @@ class LedgerStore private constructor(
             checkPreview(preview.expectedHead, preview.expectedDataset)
             val current = currentRecords()
             val revisionId = preview.revision.id
-            val target = restoreTarget(revisionId, preview.record, current, ::recordsAt, ::recordedRevisions)
+            val target = restoreTarget(revisionId, preview.record, current, recordsAt(revisionId), ::recordsAt, ::recordedRevisions)
             appendRevision("恢复历史版本", recordChanges(current, target), revisionId, RevisionAction.RESTORE)
         }
     }
@@ -455,10 +458,10 @@ private suspend fun restoreTarget(
     revisionId: String,
     ref: RecordRef?,
     current: Map<RecordRef, JsonObject>,
+    historical: Map<RecordRef, JsonObject>,
     recordsAt: suspend (String) -> Map<RecordRef, JsonObject>,
     journal: suspend () -> List<RecordedRevision>,
 ): Map<RecordRef, JsonObject> {
-    val historical = recordsAt(revisionId)
     val result = if (ref == null) historical else {
         val baseline = current.withCategoryIdentities()
         val restored = restoreRecord(journal, recordsAt, revisionId, ref, baseline, historical)

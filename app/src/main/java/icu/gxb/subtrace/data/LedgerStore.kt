@@ -47,9 +47,10 @@ private data class PreparedUpdate(
 )
 
 class LedgerStore private constructor(
-    private val database: LedgerDatabase,
+    private val roomDatabase: LedgerDatabase?,
     private val installationId: () -> String,
     private val clock: () -> Long,
+    private val eventStore: EventLedgerStore? = null,
 ) : AutoCloseable {
     internal constructor(
         database: LedgerDatabase,
@@ -57,15 +58,20 @@ class LedgerStore private constructor(
         clock: () -> Long = System::currentTimeMillis,
     ) : this(database, { actorId }, clock)
 
-    private val dao = database.ledgerDao()
+    private val database: LedgerDatabase get() = requireNotNull(roomDatabase)
+    private val dao get() = database.ledgerDao()
     private val objects get() = SnapshotObjects(database.openHelper.writableDatabase)
 
-    val state: Flow<LedgerState> = dao.observeHead().distinctUntilChanged().map {
+    val state: Flow<LedgerState> = eventStore?.state ?: dao.observeHead().distinctUntilChanged().map {
         database.withTransaction { currentRecords().toState() }
     }.flowOn(Dispatchers.Default)
 
-    val history: Flow<List<Revision>> = observeHistory { it }
-    val snapshot: Flow<LedgerSnapshot> = observeHistory { LedgerSnapshot(currentRecords().toState(), it) }
+    val history: Flow<List<Revision>> = eventStore?.history ?: observeHistory { it }
+    val snapshot: Flow<LedgerSnapshot> = eventStore?.snapshot ?: observeHistory { LedgerSnapshot(currentRecords().toState(), it) }
+    internal val repositoryStatus get() = eventStore?.status
+    internal suspend fun retryLoad() = requireNotNull(eventStore).retryLoad()
+    internal suspend fun exportRaw(resolver: android.content.ContentResolver, uri: android.net.Uri) = requireNotNull(eventStore).exportRaw(resolver, uri)
+    internal suspend fun recoverTail() = requireNotNull(eventStore).recoverTail()
 
     private fun <T> observeHistory(read: suspend (List<Revision>) -> T): Flow<T> = flow {
         var previous: RevisionHead? = null
@@ -86,7 +92,7 @@ class LedgerStore private constructor(
         }
     }.flowOn(Dispatchers.Default)
 
-    suspend fun snapshotAt(revisionId: String): LedgerState = database.withTransaction {
+    suspend fun snapshotAt(revisionId: String): LedgerState = eventStore?.snapshotAt(revisionId) ?: database.withTransaction {
         recordsAt(revisionId).toState()
     }
 
@@ -111,6 +117,7 @@ class LedgerStore private constructor(
         reviewCredentials: (suspend (Set<String>) -> Boolean)?,
         transform: (LedgerState) -> LedgerState,
     ): RevisionReceipt? {
+        if (eventStore != null) return eventStore.updateWithReceipt(description, reviewCredentials, transform)
         require(description.isNotBlank()) { "版本说明不能为空" }
         var receipt: RevisionReceipt? = null
         val prepared = database.withTransaction {
@@ -142,6 +149,7 @@ class LedgerStore private constructor(
     }
 
     internal suspend fun undoRevision(receipt: RevisionReceipt, reviewCredentials: (suspend (Set<String>) -> Boolean)? = null): Boolean {
+        if (eventStore != null) return eventStore.undoRevision(receipt, reviewCredentials)
         val preview = database.withTransaction {
             if (dao.latestRevision()?.id != receipt.appliedHead || dao.metadata()?.datasetId != receipt.datasetId) null
             else previewRevert(receipt.appliedHead).takeIf(RevertPreview::canApply)
@@ -158,14 +166,14 @@ class LedgerStore private constructor(
         }
     }
 
-    internal suspend fun currencyRequest(): CurrencyRequest = database.withTransaction {
+    internal suspend fun currencyRequest(): CurrencyRequest = eventStore?.currencyRequest() ?: database.withTransaction {
         val ledger = currentRecords().toState()
         val head = dao.latestRevision()
         CurrencyRequest(dao.metadata()?.datasetId, head?.id, head?.position ?: 0, ledger.fx, ledger.rates.filterValues { it.automatic })
     }
 
     internal suspend fun applyCurrencyQuotes(request: CurrencyRequest, quotes: Map<String, BigDecimal>): Set<String> =
-        database.withTransaction {
+        eventStore?.applyCurrencyQuotes(request, quotes) ?: database.withTransaction {
             if (dao.metadata()?.datasetId != request.datasetId || dao.revisionIdAt(request.position) != request.head)
                 return@withTransaction emptySet()
             val touched = commitsAfter(request.position).flatMap { revision -> revision.changes.map { it.record } }.toSet()
@@ -181,7 +189,7 @@ class LedgerStore private constructor(
         }
 
     suspend fun previewRestore(revisionId: String, record: RecordRef? = null): RestorePreview =
-        database.withTransaction {
+        eventStore?.previewRestore(revisionId, record) ?: database.withTransaction {
             val selected = objects.history(listOf(commitAt(revisionId))).single()
             val revision = if (record != null && selected.changes.any { it.record == record && it.kind == ChangeKind.DELETED }) {
                 val beforeDeletion = selected.parents.single()
@@ -199,6 +207,7 @@ class LedgerStore private constructor(
         }
 
     suspend fun restore(preview: RestorePreview, credentialsConfirmed: Boolean = false) {
+        if (eventStore != null) return eventStore.restore(preview, credentialsConfirmed)
         require(preview.credentialLocations.isEmpty() || credentialsConfirmed) { "请再次确认历史记录中的疑似敏感信息" }
         database.withTransaction {
             checkPreview(preview.expectedHead, preview.expectedDataset)
@@ -212,7 +221,7 @@ class LedgerStore private constructor(
     internal suspend fun previewRevert(
         revisionId: String,
         resolutions: Map<String, UpgradeRevertChoice> = emptyMap(),
-    ): RevertPreview = database.withTransaction {
+    ): RevertPreview = eventStore?.previewRevert(revisionId, resolutions) ?: database.withTransaction {
         val position = requireNotNull(dao.positionOf(revisionId)) { "找不到所选历史版本" }
         val commit = objects.commitAt(position)
         val head = checkNotNull(dao.latestRevision())
@@ -227,7 +236,7 @@ class LedgerStore private constructor(
             current, objects.journal(later), resolutions, head.id, dao.metadata()?.datasetId)
     }
 
-    internal suspend fun revert(preview: RevertPreview, credentialsConfirmed: Boolean = false) = database.withTransaction {
+    internal suspend fun revert(preview: RevertPreview, credentialsConfirmed: Boolean = false) = eventStore?.revert(preview, credentialsConfirmed) ?: database.withTransaction {
         checkPreview(preview.expectedHead, preview.expectedDataset)
         require(preview.canApply) { preview.blockedReason ?: "这次操作已无可撤销的更改" }
         require(preview.credentialLocations.isEmpty() || credentialsConfirmed) { "请再次确认历史记录中的疑似敏感信息" }
@@ -235,11 +244,24 @@ class LedgerStore private constructor(
         Unit
     }
 
-    suspend fun exportBackup(): String = database.withTransaction { encodeCurrentBackup() }
+    suspend fun exportBackup(): String = eventStore?.exportBackup() ?: database.withTransaction { encodeCurrentBackup() }
 
-    fun parseBackup(text: String): LedgerBackup = validateBackup(ledgerJson.decodeFromString(text))
+    internal suspend fun exportBackup(resolver: android.content.ContentResolver, uri: android.net.Uri) =
+        requireNotNull(eventStore).exportBackup(resolver, uri)
 
-    suspend fun previewImport(backup: LedgerBackup): ImportPreview = database.withTransaction {
+    internal suspend fun readBackup(resolver: android.content.ContentResolver, uri: android.net.Uri): LedgerBackup =
+        requireNotNull(eventStore).readBackup(resolver, uri)
+
+    internal suspend fun exportSafetyBackup(preview: ImportPreview, resolver: android.content.ContentResolver, uri: android.net.Uri) =
+        requireNotNull(eventStore).exportSafetyBackup(preview, resolver, uri)
+
+    internal fun discardImport(preview: ImportPreview) = requireNotNull(eventStore).discard(preview)
+
+    internal fun discardBackup(backup: LedgerBackup) { backup.eventBackup?.let { requireNotNull(eventStore).discard(it) } }
+
+    fun parseBackup(text: String): LedgerBackup = eventStore?.parseBackup(text) ?: validateBackup(ledgerJson.decodeFromString(text))
+
+    suspend fun previewImport(backup: LedgerBackup): ImportPreview = eventStore?.previewImport(backup) ?: database.withTransaction {
         val current = recordedRevisions()
         val dataset = dao.metadata()?.datasetId
         val kind = importKind(dataset, current, backup.archive)
@@ -248,6 +270,7 @@ class LedgerStore private constructor(
     }
 
     suspend fun exportSafetyBackup(preview: ImportPreview): String {
+        if (eventStore != null) return eventStore.exportSafetyBackup(preview)
         require(preview.requiresSafetyBackup) { "这份备份可以直接导入" }
         val contents = database.withTransaction {
             checkPreview(preview.expectedHead, preview.expectedDataset)
@@ -258,6 +281,7 @@ class LedgerStore private constructor(
     }
 
     suspend fun applyImport(preview: ImportPreview, safetyBackupSaved: Boolean = false, credentialsConfirmed: Boolean = false) {
+        if (eventStore != null) return eventStore.applyImport(preview, safetyBackupSaved, credentialsConfirmed)
         require(preview.credentialLocations.isEmpty() || credentialsConfirmed) { "请再次确认备份中的疑似敏感信息" }
         database.withTransaction {
             checkPreview(preview.expectedHead, preview.expectedDataset)
@@ -280,6 +304,7 @@ class LedgerStore private constructor(
                     insertCommits(backup.archive.revisions.drop(current.size), dao.latestRevision())
                     dao.setHead(requireNotNull(backup.headId))
                 }
+                ImportKind.MERGE -> error("合并需要事件账本")
                 ImportKind.FRESH -> replaceLedger(backup, rotateActor = false)
                 ImportKind.DIFFERENT -> {
                     check(safetyBackupSaved && preview.safetyBackupIssued.get()) { "请先导出当前账本的安全备份" }
@@ -289,7 +314,7 @@ class LedgerStore private constructor(
         }
     }
 
-    override fun close() = database.close()
+    override fun close() { roomDatabase?.close() }
 
     private suspend fun appendRevision(
         description: String,
@@ -389,11 +414,7 @@ class LedgerStore private constructor(
 
         fun open(context: Context): LedgerStore {
             val app = context.applicationContext
-            val database = Room.databaseBuilder(app, LedgerDatabase::class.java, "ledger.db")
-                .addMigrations(LedgerDatabase.SNAPSHOT_MIGRATION)
-                .enableMultiInstanceInvalidation()
-                .build()
-            return LedgerStore(database, { getInstallationId(app) }, System::currentTimeMillis)
+            return LedgerStore(null, { getInstallationId(app) }, System::currentTimeMillis, EventLedgerStore.open(app))
         }
 
         private fun getInstallationId(context: Context): String = synchronized(identityLock) {

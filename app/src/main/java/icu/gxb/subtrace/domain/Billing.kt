@@ -585,7 +585,8 @@ object Billing {
     }
 
     private fun validateRefundDay(lifetime: Boolean, paid: Long?, day: Long?, refund: Money?) {
-        require((day != null) == (lifetime && refund != null)) { "请填写终身购买的退款日期" }
+        require(refund != null || day == null) { "请填写退款金额" }
+        if (lifetime && refund != null) require(day != null) { "请填写退款日期" }
         if (day != null) {
             validDay(day)
             require(paid != null && day >= paid) { "退款日期须在付款日期当天或之后" }

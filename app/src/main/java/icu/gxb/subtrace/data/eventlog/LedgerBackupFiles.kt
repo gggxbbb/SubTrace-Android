@@ -1,0 +1,79 @@
+package icu.gxb.subtrace.data.eventlog
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+internal data class EventBackup(val file: File, val inspection: JournalInspection, val compiled: CompiledLedger)
+
+/** 新版备份只接受完整且可编译的事件文件。 */
+internal object LedgerBackupFiles {
+    fun stage(input: InputStream, directory: File): EventBackup {
+        require(directory.isDirectory || directory.mkdirs()) { "无法创建备份验证目录" }
+        val scratch = Files.createTempFile(directory.toPath(), "backup-", ".jsonl").toFile()
+        try {
+            FileOutputStream(scratch).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var size = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    size += count
+                    require(size <= JournalLimits.FILE_BYTES) { "备份超过支持的文件大小" }
+                    output.write(buffer, 0, count)
+                }
+                output.fd.sync()
+            }
+            return inspect(scratch)
+        } catch (error: Exception) {
+            scratch.delete()
+            lockFile(scratch).delete()
+            throw error
+        }
+    }
+
+    fun inspect(file: File): EventBackup {
+        val journal = JsonlJournal(file)
+        val inspection = journal.inspect()
+        require(!inspection.incompleteTail && inspection.head != null) { "备份缺少完整的提交版本" }
+        val compiled = journal.readRevisions(inspection) { revisions ->
+            LedgerCompiler.compile(FactCompiler.compile(LedgerId(inspection.header.ledgerId), LedgerId(inspection.head),
+                inspection.revisions.map { it.header }, revisions))
+        }
+        return EventBackup(file, inspection, compiled)
+    }
+
+    fun export(journal: JsonlJournal, target: File): EventBackup {
+        val directory = requireNotNull(target.absoluteFile.parentFile)
+        require(directory.isDirectory || directory.mkdirs()) { "无法创建备份目录" }
+        require(!target.exists()) { "备份文件名已存在" }
+        val stage = Files.createTempFile(directory.toPath(), ".backup-", ".pending").toFile()
+        try {
+            val snapshot = FileOutputStream(stage).use { output -> journal.exportTo(output).also { output.fd.sync() } }
+            val verified = inspect(stage)
+            check(verified.inspection.header == snapshot.header && verified.inspection.head == snapshot.head &&
+                verified.inspection.lastCommittedHash == snapshot.lastCommittedHash) { "备份读回验证失败" }
+            Files.move(stage.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            return verified.copy(file = target)
+        } finally {
+            Files.deleteIfExists(stage.toPath())
+            lockFile(stage).delete()
+        }
+    }
+
+    fun verifyUnchanged(backup: EventBackup): EventBackup {
+        val current = inspect(backup.file)
+        if (current.inspection != backup.inspection) throw IOException("备份在预览后已改变")
+        return current
+    }
+
+    fun discard(backup: EventBackup) {
+        backup.file.delete()
+        lockFile(backup.file).delete()
+    }
+
+    private fun lockFile(file: File) = File(file.absoluteFile.parentFile, ".${file.name}.lock")
+}

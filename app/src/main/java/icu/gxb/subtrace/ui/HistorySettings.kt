@@ -395,27 +395,34 @@ internal fun SettingsScreen(
         }
     }
 
-    val exportDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSON_MEDIA_TYPE)) { uri ->
+    val exportDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSONL_MEDIA_TYPE)) { uri ->
         if (uri != null) actions.run {
-            writeDocument(resolver, uri, actions.store.exportBackup())
+            actions.store.exportBackup(resolver, uri)
             actions.tell("已导出备份")
         }
     }
     val importDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) actions.run {
-            val backup = withContext(Dispatchers.IO) {
-                actions.store.parseBackup(readDocument(resolver, uri))
-            }
-            val preview = actions.store.previewImport(backup)
-            if (preview.kind == ImportKind.CURRENT) actions.tell("当前账本已包含此备份") else {
-                pendingImport.show(preview)
+            val backup = actions.store.readBackup(resolver, uri)
+            try {
+                val preview = actions.store.previewImport(backup)
+                if (preview.kind == ImportKind.CURRENT) {
+                    actions.store.discardBackup(backup)
+                    actions.tell("当前账本已包含此备份")
+                } else {
+                    pendingImport.preview?.let(actions.store::discardImport)
+                    pendingImport.show(preview)
+                }
+            } catch (error: Exception) {
+                actions.store.discardBackup(backup)
+                throw error
             }
         }
     }
-    val safetyDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSON_MEDIA_TYPE)) { uri ->
+    val safetyDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSONL_MEDIA_TYPE)) { uri ->
         val preview = incoming
         if (uri != null && preview != null) actions.run {
-            writeDocument(resolver, uri, actions.store.exportSafetyBackup(preview))
+            actions.store.exportSafetyBackup(preview, resolver, uri)
             pendingImport.safetySaved = true
         }
     }
@@ -429,10 +436,10 @@ internal fun SettingsScreen(
             SettingsAction("字段模板", 1, 5, icon = R.drawable.ic_layers, enabled = !actions.busy, onClick = showFieldTemplates)
             SettingsAction("修改历史", 2, 5, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
             SettingsAction("导出备份", 3, 5, icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
-                exportDocument.launch("SubTrace-备份-${dateText(BeijingCalendar.today())}.json")
+                exportDocument.launch("SubTrace-备份-${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.jsonl")
             }
             SettingsAction("导入备份", 4, 5, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
-                importDocument.launch(arrayOf(JSON_MEDIA_TYPE, "text/plain"))
+                importDocument.launch(arrayOf(JSONL_MEDIA_TYPE, "application/json", "text/plain", "application/octet-stream"))
             }
         }
         PreferenceSection("关于") {
@@ -481,12 +488,16 @@ internal fun SettingsScreen(
     }
 
     incoming?.let { preview ->
-        ImportDialog(preview, safetySaved, actions.busy, dismiss = { pendingImport.show(null) },
-            exportSafety = { safetyDocument.launch("SubTrace-安全备份-${dateText(BeijingCalendar.today())}.json") },
+        ImportDialog(preview, safetySaved, actions.busy, dismiss = {
+            actions.store.discardImport(preview)
+            pendingImport.show(null)
+        },
+            exportSafety = { safetyDocument.launch("SubTrace-安全备份-${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.jsonl") },
             apply = {
                 actions.run {
                     if (!actions.confirmCredentials(preview.credentialLocations, LedgerActions.CredentialAction.IMPORT)) return@run
                     actions.store.applyImport(preview, safetySaved, credentialsConfirmed = true)
+                    actions.store.discardImport(preview)
                     pendingImport.show(null)
                     actions.changed()
                     actions.tell(if (preview.kind == ImportKind.OLDER) "已保存恢复版本" else "已导入备份")
@@ -588,6 +599,7 @@ private fun ImportDialog(
         ImportKind.CURRENT -> "当前账本已包含此备份。"
         ImportKind.OLDER -> "将备份中的内容恢复为新的版本。"
         ImportKind.NEWER -> "将备份中较新的版本加入当前账本。"
+        ImportKind.MERGE -> "将同一账本的两个历史分支合并。"
         ImportKind.DIFFERENT -> if (safetySaved) "已导出安全备份。确认后将替换当前账本及其修改历史。"
             else "备份与当前账本的修改历史不同。请先导出安全备份。"
     }
@@ -627,15 +639,6 @@ internal suspend fun writeDocument(resolver: ContentResolver, uri: Uri, contents
         throw IOException("系统未授予写入权限，请选择其他文件夹", denied)
     }
     stream.bufferedWriter(Charsets.UTF_8).use { it.write(contents) }
-}
-
-private fun readDocument(resolver: ContentResolver, uri: Uri): String {
-    val stream = try {
-        resolver.openInputStream(uri) ?: throw IOException("无法读取备份文件")
-    } catch (denied: SecurityException) {
-        throw IOException("系统未授予读取权限，请重新选择文件", denied)
-    }
-    return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
 }
 
 internal fun RecordKind.title(): String = when (this) {
@@ -828,5 +831,5 @@ internal fun revisionTime(epochMillis: Long): String = HISTORY_TIME.format(Insta
 private val HISTORY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(BeijingCalendar.zone)
 private val HISTORY_DAY = DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日").withZone(BeijingCalendar.zone)
 private val HISTORY_CLOCK = DateTimeFormatter.ofPattern("HH:mm").withZone(BeijingCalendar.zone)
-private const val JSON_MEDIA_TYPE = "application/json"
+private const val JSONL_MEDIA_TYPE = "application/x-ndjson"
 private const val PROJECT_URL = "https://github.com/gggxbbb/SubTrace-Android"

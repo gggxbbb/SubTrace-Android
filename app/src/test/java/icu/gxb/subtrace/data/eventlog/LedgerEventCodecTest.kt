@@ -21,12 +21,12 @@ class LedgerEventCodecTest {
 
     @Test fun unknownFreeAndPendingAreDistinctAndRetainTheirOriginalMeaning() {
         val amounts = listOf(RecordedAmount.UserUnknown, RecordedAmount.Pending,
-            RecordedAmount.LegacyUnspecified, RecordedAmount.Known(DecimalValue("0"), CurrencyCode("CNY")))
+            RecordedAmount.Known(DecimalValue("0"), CurrencyCode("CNY")))
         val events = amounts.map { amount ->
             LedgerEventCodec.encode(id(), LedgerEventPayload.CashPay(subscription = id(), on = BusinessDate("2026-12-22"),
                 amount = amount, source = CashSource.MANUAL))
         }
-        assertEquals(4, events.map { it.data.getValue("amount") }.distinct().size)
+        assertEquals(3, events.map { it.data.getValue("amount") }.distinct().size)
         assertEquals(amounts, events.map { (LedgerEventCodec.decode(it) as LedgerEventPayload.CashPay).amount })
     }
 
@@ -45,10 +45,9 @@ class LedgerEventCodecTest {
         assertThrows(IllegalArgumentException::class.java) {
             LedgerEventPayload.EntitlementGrant(id(), id(), EntitlementKind.FINITE, BusinessDate("2026-12-23"), BusinessDate("2026-12-22"))
         }
-        assertThrows(IllegalArgumentException::class.java) {
-            LedgerEventPayload.CashRefund(id(), amount = RecordedAmount.Known(DecimalValue("5"), CurrencyCode("CNY")),
-                purpose = RefundPurpose.PAST_SERVICE)
-        }
+        val refund = LedgerEventCodec.encode(id(), LedgerEventPayload.CashRefund(id(), BusinessDate("2026-12-22"),
+            amount = RecordedAmount.Known(DecimalValue("5"), CurrencyCode("CNY")), purpose = RefundPurpose.PAST_SERVICE))
+        assertThrows(IllegalArgumentException::class.java) { LedgerEventCodec.decode(refund.copy(data = JsonObject(refund.data - "on"))) }
     }
 
     private fun id() = LedgerId(newId())

@@ -6,8 +6,6 @@ import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
-import icu.gxb.subtrace.data.RecordedChange
-import icu.gxb.subtrace.data.RecordedRevision
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.elementNames
@@ -70,8 +68,6 @@ internal sealed interface RecordedAmount {
     @Serializable @SerialName("unknown_pending")
     data object Pending : RecordedAmount
 
-    @Serializable @SerialName("legacy_unspecified")
-    data object LegacyUnspecified : RecordedAmount
 }
 
 @Serializable
@@ -125,7 +121,6 @@ internal enum class RefundPurpose {
     @SerialName("early_end") EARLY_END,
     @SerialName("past_service") PAST_SERVICE,
     @SerialName("merchant_balance") MERCHANT_BALANCE,
-    @SerialName("legacy_undated") LEGACY_UNDATED,
 }
 
 @Serializable
@@ -161,8 +156,6 @@ internal sealed interface UpgradeCompensation {
     @Serializable @SerialName("none")
     data object None : UpgradeCompensation
 
-    @Serializable @SerialName("legacy_full_transfer")
-    data object LegacyFullTransfer : UpgradeCompensation
 }
 
 @Serializable
@@ -212,7 +205,7 @@ internal sealed interface LedgerEventPayload {
     @Serializable @SerialName("cash.refund")
     data class CashRefund(
         val payment: LedgerId,
-        val on: BusinessDate? = null,
+        val on: BusinessDate,
         val amount: RecordedAmount,
         val booking: BookingEvidence? = null,
         val principalReduction: DecimalValue? = null,
@@ -221,13 +214,12 @@ internal sealed interface LedgerEventPayload {
         val confirmedExchangeDifference: DecimalValue? = null,
     ) : LedgerEventPayload {
         init {
-            require((on == null) == (purpose == RefundPurpose.LEGACY_UNDATED)) { "退款日期无效" }
             require(principalReduction?.number?.signum() != -1) { "退款本金无效" }
         }
     }
 
     @Serializable @SerialName("plan.define")
-    data class PlanDefine(val subscription: LedgerId, val plan: LedgerId, val name: String) : LedgerEventPayload {
+    data class PlanDefine(val subscription: LedgerId, val plan: LedgerId, val name: String, val implicit: Boolean = false) : LedgerEventPayload {
         init { require(name.isNotBlank()) { "套餐名称不能为空" } }
     }
 
@@ -317,9 +309,10 @@ internal sealed interface LedgerEventPayload {
 
     @Serializable @SerialName("fx.quote")
     data class FxQuote(val from: CurrencyCode, val to: CurrencyCode, val rate: DecimalValue, val quotedAt: String?,
-        val fetchedAt: String, val source: String) : LedgerEventPayload {
+        val fetchedAt: String, val source: String, val currencyVersion: LedgerId? = null,
+        val foreignUnitsPerBase: Boolean = false) : LedgerEventPayload {
         init {
-            require(from != to && rate.number.signum() > 0) { "汇率报价无效" }
+            require(rate.number.signum() > 0 && (from != to || rate.number.compareTo(BigDecimal.ONE) == 0)) { "汇率报价无效" }
             quotedAt?.let(OffsetDateTime::parse)
             OffsetDateTime.parse(fetchedAt)
         }
@@ -330,15 +323,6 @@ internal sealed interface LedgerEventPayload {
         init { require(from != to && oldUnitsPerNew.number.signum() > 0) { "主币种切换依据无效" } }
     }
 
-    @Serializable @SerialName("legacy.revision")
-    data class LegacyRevision(val revision: RecordedRevision, val changeCount: Int) : LedgerEventPayload {
-        init { require(revision.changes.isEmpty() && changeCount >= 0) { "旧版本元数据无效" } }
-    }
-
-    @Serializable @SerialName("legacy.change")
-    data class LegacyChange(val revision: LedgerId, val index: Int, val change: RecordedChange) : LedgerEventPayload {
-        init { require(index >= 0) { "旧版本变更序号无效" } }
-    }
 }
 
 internal class UnsupportedLedgerEvent(type: String, version: Int) : IllegalArgumentException("不支持的事件格式：$type v$version")

@@ -1,0 +1,305 @@
+package icu.gxb.subtrace.data.eventlog
+
+import icu.gxb.subtrace.domain.AllocationRule
+import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.CycleUnit
+import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.Money
+import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.PaymentSource
+import icu.gxb.subtrace.domain.Rate
+import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.SubscriptionIcon
+import icu.gxb.subtrace.domain.SubscriptionStatus
+import icu.gxb.subtrace.domain.domainFieldTemplate
+import icu.gxb.subtrace.platform.newId
+import java.math.RoundingMode
+import java.time.LocalDate
+import java.time.OffsetDateTime
+
+/** 将现有表单产生的业务变更翻译为领域事件。视图数据仅用于生成此次操作。 */
+internal class ScreenEventPlanner(private val ledger: CompiledLedger, private val on: LocalDate, private val recordedAt: OffsetDateTime) {
+    private val facts = ledger.facts.activeFacts.toList()
+    private val screen = ScreenLedgerProjection(ledger, on.toEpochDay()).state()
+    private val events = mutableListOf<FactEvent>()
+    private val plans = ledger.plans.toMutableMap()
+    private val quotes = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxQuote)?.let { fact.id to it } }.toMutableList()
+    private val switches = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxSwitch)?.let { fact.id to icu.gxb.subtrace.domain.CurrencySwitch(it.to.value, it.oldUnitsPerNew.value) } }.toMutableList()
+    private val currentPlans = mutableMapOf<LedgerId, LedgerId>()
+    private val priceIds = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanPrice)?.let { it.plan to fact.id } }.toMap().toMutableMap()
+
+    fun plan(target: LedgerState): List<FactEvent> {
+        if (target == screen) return emptyList()
+        applyCurrency(target)
+        applyMetadata(target)
+        for ((id, subscription) in target.subscriptions) {
+            val old = screen.subscriptions[id]
+            if (old != subscription) saveSubscription(subscription, old)
+        }
+        for (id in screen.subscriptions.keys - target.subscriptions.keys) {
+            add(SubscriptionRemove(LedgerId(id), date(on), false))
+        }
+        for ((id, payment) in target.payments) {
+            val old = screen.payments[id]
+            if (payment != old) saveEntitlement(payment, target.subscriptions.getValue(payment.subscriptionId), old)
+        }
+        val targetBundles = target.bundles + target.bundleReceipts.mapValues { it.value.bundle }
+        for ((id, bundle) in targetBundles) {
+            val previous = screen.bundles[id] ?: screen.bundleReceipts[id]?.bundle
+            val members = target.payments.values.filter { it.bundleId == id || target.bundleReceipts[id]?.memberIds?.contains(it.id) == true }
+            if (bundle != previous || members.any { it != screen.payments[it.id] } || (id in target.bundleReceipts) != (id in screen.bundleReceipts)) {
+                saveBundle(bundle, members, id in target.bundleReceipts)
+            }
+        }
+        for ((id, payment) in target.payments) if (payment != screen.payments[id]) savePaymentFacts(payment, target)
+        val retained = target.bundleReceipts.values.flatMap { it.memberIds }.toSet()
+        for (id in screen.payments.keys - target.payments.keys - retained) removePayment(LedgerId(id))
+        return events.toList()
+    }
+
+    private fun add(payload: LedgerEventPayload, id: LedgerId = LedgerId(newId())): LedgerId {
+        events.add(LedgerEventCodec.encode(id, payload))
+        return id
+    }
+
+    private fun current(predicate: (LedgerEventPayload) -> Boolean): EffectiveFact? = facts.lastOrNull { predicate(it.payload) }
+
+    private fun replace(old: EffectiveFact?, payload: LedgerEventPayload, new: LedgerId = LedgerId(newId())): LedgerId {
+        if (old == null) return add(payload, new)
+        if (old.payload == payload) return old.id
+        val encoded = LedgerEventCodec.encode(old.id, payload)
+        add(FactCorrect(old.id, old.version, encoded.data, encoded.type.takeIf { it != old.eventType }))
+        return old.id
+    }
+
+    private fun void(old: EffectiveFact?) { if (old != null) add(FactVoid(old.id, old.version, "移除记录")) }
+
+    private fun saveSubscription(subscription: Subscription, old: Subscription?) {
+        val id = LedgerId(subscription.id)
+        val recorded = ledger.subscriptions[id]
+        val profile = SubscriptionProfile(subscription.name, date(subscription.startDay), subscription.categoryId?.let(::LedgerId),
+            subscription.mode, merchant = recorded?.profile?.merchant, account = recorded?.profile?.account, url = recorded?.profile?.url,
+            note = recorded?.profile?.note.orEmpty(), linkedPackage = subscription.linkedPackage, remindDays = subscription.remindDays,
+            reportIncluded = subscription.reportIncluded)
+        if (recorded == null) add(SubscriptionCreate(id, profile))
+        else if (profile != recorded.profile) add(SubscriptionEdit(id, recorded.profileVersion, profile))
+        if (old?.status != subscription.status) {
+            when (subscription.status) {
+                SubscriptionStatus.ARCHIVED -> add(SubscriptionArchive(id, date(on)))
+                SubscriptionStatus.CANCELLED -> {
+                    if (old?.status == SubscriptionStatus.ARCHIVED) add(SubscriptionUnarchive(id, date(on)))
+                    add(LedgerEventPayload.RenewalCancel(id, date(on)))
+                }
+                SubscriptionStatus.ACTIVE -> {
+                    if (old?.status == SubscriptionStatus.ARCHIVED) add(SubscriptionUnarchive(id, date(on)))
+                    if (old?.status == SubscriptionStatus.CANCELLED) add(LedgerEventPayload.RenewalResume(id, date(on)))
+                }
+            }
+        }
+        val plan = planFor(subscription, null)
+        if (old == null || old.cycleUnit != subscription.cycleUnit || old.cycleCount != subscription.cycleCount || old.estimateFirstRenewal != subscription.estimateFirstRenewal) {
+            val start = LocalDate.ofEpochDay(subscription.startDay)
+            add(LedgerEventPayload.PlanSchedule(id, plan, date(start), BillingPeriod(subscription.cycleUnit.eventUnit(), subscription.cycleCount),
+                CycleAnchor(date(start), start.dayOfMonth, start.monthValue.takeIf { subscription.cycleUnit == CycleUnit.YEAR }, start.dayOfMonth == start.lengthOfMonth()), subscription.estimateFirstRenewal))
+        }
+        if (subscription.standardPrice != old?.standardPrice) {
+            val value = subscription.standardPrice
+            if (value == null) {
+                priceIds[plan]?.let { existing -> void(ledger.facts.facts[existing]); priceIds.remove(plan) }
+            } else priceIds[plan] = add(LedgerEventPayload.PlanPrice(plan, date(on), amount(value), BillingPeriod(subscription.cycleUnit.eventUnit(), subscription.cycleCount), booking(value)))
+        }
+        if (subscription.templateId != old?.templateId) add(TemplateSelect(id, subscription.templateId))
+        for ((group, values) in subscription.fieldValues) {
+            val prior = old?.fieldValues?.get(group).orEmpty()
+            for ((key, value) in values) if (prior[key] != value) add(FieldValue(id, group, key, value))
+            for (key in prior.keys - values.keys) add(FieldValue(id, group, key, null))
+        }
+        for ((group, values) in old?.fieldValues.orEmpty()) if (group !in subscription.fieldValues) values.keys.forEach { add(FieldValue(id, group, it, null)) }
+        if (subscription.icon != old?.icon) {
+            val reference = when (val icon = subscription.icon) {
+                is SubscriptionIcon.Brand -> IconReference.Brand(icon.brand, icon.tone)
+                is SubscriptionIcon.Symbol -> IconReference.Symbol(icon.symbol, icon.tone)
+                is SubscriptionIcon.Photo -> {
+                    val hash = icon.argbZlib.encodeToByteArray().sha256()
+                    if (hash !in ledger.icons && events.none { it.type == "icon.define" && (LedgerEventCodec.decode(it) as IconDefine).hash == hash }) add(IconDefine(hash, icon.argbZlib))
+                    IconReference.Image(hash)
+                }
+                null -> null
+            }
+            add(IconSelect(id, reference))
+        }
+    }
+
+    private fun planFor(subscription: Subscription, name: String?): LedgerId {
+        val owner = LedgerId(subscription.id)
+        val existing = plans.values.firstOrNull { it.subscription == owner && if (name == null) it.implicit else !it.implicit && it.name == name }
+        if (existing != null) {
+            if (name == null && existing.name != subscription.name) {
+                add(LedgerEventPayload.PlanRename(existing.id, existing.version, subscription.name))
+                plans[existing.id] = existing.copy(name = subscription.name)
+            }
+            return existing.id
+        }
+        val id = LedgerId(newId())
+        val version = add(LedgerEventPayload.PlanDefine(owner, id, name ?: subscription.name, name == null))
+        plans[id] = LedgerPlan(id, owner, version, name ?: subscription.name, name == null)
+        if (name == null) currentPlans[owner] = id
+        return id
+    }
+
+    private fun saveEntitlement(payment: Payment, subscription: Subscription, old: Payment?) {
+        val id = LedgerId(payment.id)
+        val plan = planFor(subscription, payment.planName)
+        val previous = ledger.facts.facts[id]?.takeIf { it.active }
+        val payload = if (payment.onlyExpiry) LedgerEventPayload.EntitlementHold(LedgerId(subscription.id), plan, date(payment.startDay),
+            null, date(requireNotNull(payment.endDay))) else {
+            val term = payment.term?.let { BillingPeriod(it.unit.eventUnit(), it.count) }
+            val coverage = ledger.entitlements[id]?.definition?.coverage ?: CoverageKind.PRIMARY
+            LedgerEventPayload.EntitlementGrant(LedgerId(subscription.id), plan,
+                if (payment.lifetime) EntitlementKind.LIFETIME else EntitlementKind.FINITE, date(payment.startDay), payment.endDay?.let(::date), term,
+                coverage = coverage)
+        }
+        if (old == null || old.startDay != payment.startDay || old.endDay != payment.endDay || old.planName != payment.planName || old.term != payment.term || old.lifetime != payment.lifetime || old.onlyExpiry != payment.onlyExpiry) {
+            replace(previous, payload, id)
+        }
+    }
+
+    private fun savePaymentFacts(payment: Payment, target: LedgerState) {
+        val entitlement = LedgerId(payment.id)
+        val bundle = payment.bundleId ?: target.bundleReceipts.values.firstOrNull { payment.id in it.memberIds }?.bundle?.id
+        val previousAllocation = ledger.allocations.firstOrNull { it.destination.reference == entitlement && it.destination.kind in setOf(AllocationTargetKind.ENTITLEMENT, AllocationTargetKind.LIFETIME) }
+        val oldCash = previousAllocation?.cash?.let { ledger.facts.facts[it]?.takeIf { fact -> fact.active } }
+        val oldAssignment = current { it is LedgerEventPayload.AllocationAssign && it.destination.reference == entitlement }
+        val cash = if (bundle != null) bundleCash.getValue(bundle) else if (payment.onlyExpiry || payment.paidDay == null) {
+            void(oldAssignment)
+            void(oldCash)
+            null
+        } else {
+            val paid = replace(oldCash, LedgerEventPayload.CashPay(subscription = LedgerId(payment.subscriptionId), on = date(payment.paidDay),
+                amount = payment.amount?.let(::amount) ?: RecordedAmount.UserUnknown, booking = payment.amount?.let(::booking), source = payment.source.eventSource(), note = payment.note))
+            replace(oldAssignment, LedgerEventPayload.AllocationAssign(paid, AllocationDestination(
+                if (payment.lifetime) AllocationTargetKind.LIFETIME else AllocationTargetKind.ENTITLEMENT, entitlement), AllocationAmount.Full))
+            paid
+        }
+        val previousRefund = current { it is LedgerEventPayload.CashRefund && it.entitlement == entitlement }
+        val refund = payment.refund
+        if (refund == null) void(previousRefund) else {
+            require(cash != null) { "退款缺少原付款" }
+            val original = requireNotNull(payment.amount) { "退款缺少原币本金" }
+            val principal = if (original.currency == refund.currency) null else DecimalValue(
+                refund.base.toBigDecimal().divide(original.base.toBigDecimal(), 18, RoundingMode.HALF_UP).multiply(original.amount.toBigDecimal()).stripTrailingZeros().toPlainString())
+            replace(previousRefund, LedgerEventPayload.CashRefund(cash, date(requireNotNull(payment.refundDay) { "请填写实际退款日期" }), amount(refund), booking(refund), principal,
+                RefundPurpose.PRICE_REDUCTION, entitlement, payment.confirmedRefundExcess?.let(::DecimalValue)))
+        }
+        val previousChange = current { it is LedgerEventPayload.EntitlementChange && it.target == entitlement }
+        val upgrade = payment.upgrade
+        if (upgrade == null) void(previousChange) else {
+            val source = requireNotNull(upgrade.sourcePaymentId) { "请选择原服务记录" }
+            val credit = upgrade.merchantCredit?.let { UpgradeCompensation.MoneyCredit(amount(it), booking(it)) } ?: UpgradeCompensation.None
+            replace(previousChange, LedgerEventPayload.EntitlementChange(listOf(LedgerId(source)), entitlement, date(payment.startDay), credit))
+        }
+    }
+
+    private val bundleCash = facts.mapNotNull { fact -> (fact.payload as? BundlePurchase)?.let { it.purchase.value to it.cash } }.toMap().toMutableMap()
+
+    private fun saveBundle(bundle: Bundle, payments: List<Payment>, dissolved: Boolean) {
+        if (payments.isEmpty()) return
+        val id = LedgerId(bundle.id)
+        replace(current { it is BundleDefine && it.bundle == id }, BundleDefine(id, bundle.name))
+        val oldPurchase = current { it is BundlePurchase && it.purchase == id }
+        val oldCash = (oldPurchase?.payload as? BundlePurchase)?.cash?.let { ledger.facts.facts[it] }
+        val cash = replace(oldCash, LedgerEventPayload.CashPay(bundle = id, on = date(bundle.paidDay), amount = amount(bundle.total), booking = booking(bundle.total), source = CashSource.BUNDLE))
+        bundleCash[bundle.id] = cash
+        replace(oldPurchase, BundlePurchase(id, id, cash, payments.map { LedgerId(it.id) }, date(bundle.paidDay)))
+        val previousRule = current { it is BundleAllocate && it.purchase == id }
+        val previous = previousRule?.payload as? BundleAllocate
+        val proposedMembers = payments.map { member ->
+            val entitlement = LedgerId(member.id)
+            val plan = ledger.entitlements[entitlement]?.definition?.plan ?: currentPlans[LedgerId(member.subscriptionId)]
+                ?: plans.values.firstOrNull { it.subscription.value == member.subscriptionId }?.id
+            BundleAllocationMember(entitlement, member.bundleFixed?.let(::amount), plan?.let(priceIds::get),
+                member.bundleWeight?.base?.let(::DecimalValue), member.bundleFixed?.amount?.toBigDecimal()?.signum() == 0)
+        }
+        val method = if (bundle.allocationRule == AllocationRule.EQUAL) BundleAllocationMethod.EQUAL else BundleAllocationMethod.COMPLETE_PRICES
+        val same = previous?.members?.map { Triple(it.entitlement, it.fixed, it.weight) } == proposedMembers.map { Triple(it.entitlement, it.fixed, it.weight) } && method == previous?.method
+        if (!same) replace(previousRule, BundleAllocate(id, method, proposedMembers,
+            proposedMembers.all { method == BundleAllocationMethod.EQUAL || it.fixed != null || it.price != null || it.weight != null || it.gifted }))
+        if (dissolved && current { it is BundleDissolve && it.bundle == id } == null) add(BundleDissolve(id, date(on)))
+    }
+
+    private fun removePayment(id: LedgerId) {
+        val related = ledger.allocations.filter { it.destination.reference == id }.map { it.cash }
+        facts.filter { fact -> when (val payload = fact.payload) {
+            is LedgerEventPayload.AllocationAssign -> payload.destination.reference == id
+            is LedgerEventPayload.CashRefund -> payload.entitlement == id
+            is LedgerEventPayload.EntitlementChange -> payload.target == id
+            else -> false
+        } }.forEach(::void)
+        related.forEach { cash -> ledger.cash[cash]?.takeIf { it.bundle == null }?.let { void(ledger.facts.facts[cash]) } }
+        void(ledger.facts.facts[id])
+    }
+
+    private fun applyMetadata(target: LedgerState) {
+        for ((id, category) in target.categories) {
+            val key = LedgerId(id)
+            val existing = ledger.categories[key]
+            if (existing == null) add(CategoryCreate(key, category.name))
+            else if (existing.name != category.name) add(CategoryRename(key, existing.version, category.name))
+        }
+        for (id in screen.categories.keys - target.categories.keys) add(CategoryRemove(LedgerId(id), ledger.categories.getValue(LedgerId(id)).version))
+        for ((id, template) in target.fieldTemplates) if (id != domainFieldTemplate.id && screen.fieldTemplates[id] != template) {
+            val current = current { it is TemplateDefine && it.template.id == id || it is TemplateEdit && it.template.id == id }
+            if (current == null) add(TemplateDefine(template)) else add(TemplateEdit(template, current.version))
+        }
+    }
+
+    private fun applyCurrency(target: LedgerState) {
+        require(target.fx.switches.take(switches.size) == switches.map { it.second }) { "主币种历史切换需要通过历史恢复操作" }
+        for (next in target.fx.switches.drop(switches.size)) {
+            val previous = switches.lastOrNull()?.second?.currency ?: "CNY"
+            val id = add(LedgerEventPayload.FxSwitch(CurrencyCode(previous), CurrencyCode(next.currency), DecimalValue(next.oldUnitsPerNew)))
+            switches.add(id to next)
+        }
+        if (target.fx.apiTemplate != screen.fx.apiTemplate) add(SettingSet("fx.source", SettingValue.TextValue(target.fx.apiTemplate)))
+        for ((code, rate) in target.rates) if (rate != screen.rates[code]) {
+            val id = quote(rate)
+            add(SettingSet("fx.rate.${code.lowercase()}", SettingValue.TextValue(id.value)))
+            add(SettingSet("fx.auto.${code.lowercase()}", SettingValue.BooleanValue(rate.automatic)))
+        }
+        for (code in screen.rates.keys - target.rates.keys) add(SettingSet("fx.rate.${code.lowercase()}", SettingValue.TextValue("")))
+    }
+
+    private fun quote(rate: Rate): LedgerId {
+        val version = switches.take(rate.switches.size).also { require(it.map { step -> step.second } == rate.switches) { "报价依据不在当前币种历史中" } }.lastOrNull()?.first
+        return quotes.lastOrNull { (_, quote) -> quote.from.value == rate.currency && quote.to.value == rate.quotedIn && quote.rate.number.compareTo(rate.quote.toBigDecimal()) == 0 &&
+            quote.currencyVersion == version && quote.foreignUnitsPerBase == rate.foreignUnitsPerBase }?.first
+            ?: LedgerEventPayload.FxQuote(CurrencyCode(rate.currency), CurrencyCode(rate.quotedIn), DecimalValue(rate.quote), null, recordedAt.toString(), "确认报价", version, rate.foreignUnitsPerBase).let { payload ->
+                add(payload).also { quotes.add(it to payload) }
+            }
+    }
+
+    private fun booking(money: Money): BookingEvidence {
+        val terms = money.terms
+        val version = switches.take(terms.switches.size).also { require(it.map { step -> step.second } == terms.switches) { "金额入账依据不在当前币种历史中" } }.lastOrNull()?.first
+        return BookingEvidence(CurrencyCode(terms.currency), terms.fractionDigits, terms.settled?.let(::DecimalValue), terms.quote?.let(::quote), version)
+    }
+
+    private fun amount(money: Money): RecordedAmount.Known = RecordedAmount.Known(DecimalValue(money.amount), CurrencyCode(money.currency))
+    private fun date(day: Long) = date(LocalDate.ofEpochDay(day))
+    private fun date(day: LocalDate) = BusinessDate(day.toString())
+}
+
+private fun CycleUnit.eventUnit(): PeriodUnit = when (this) {
+    CycleUnit.DAY -> PeriodUnit.DAY
+    CycleUnit.WEEK -> PeriodUnit.WEEK
+    CycleUnit.MONTH -> PeriodUnit.MONTH
+    CycleUnit.YEAR -> PeriodUnit.YEAR
+    CycleUnit.FIXED_DAYS -> PeriodUnit.FIXED_DAYS
+}
+
+private fun PaymentSource.eventSource(): CashSource = when (this) {
+    PaymentSource.MANUAL -> CashSource.MANUAL
+    PaymentSource.AUTO -> CashSource.AUTOMATIC
+    PaymentSource.PROMO -> CashSource.PROMOTION
+    PaymentSource.BUNDLE -> CashSource.BUNDLE
+}

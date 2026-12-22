@@ -46,8 +46,12 @@ internal object FactCompiler {
                         val target = requireNotNull(facts[payload.target]) { "找不到被更正的事实" }
                         require(target.version == payload.expected) { "被更正的事实版本已改变" }
                         require(target.id != initializer) { "账本初始化事实不能更正" }
-                        val replacement = LedgerEventCodec.decode(FactEvent(target.id.value, target.eventType, 1, payload.replacement))
-                        facts[target.id] = target.copy(version = eventId, payload = replacement, active = true)
+                        val replacementType = payload.replacementType ?: target.eventType
+                        require(replacementType == target.eventType || setOf(replacementType, target.eventType) == setOf("entitlement.hold", "entitlement.grant")) {
+                            "事实类型不能这样更正"
+                        }
+                        val replacement = LedgerEventCodec.decode(FactEvent(target.id.value, replacementType, 1, payload.replacement))
+                        facts[target.id] = target.copy(version = eventId, eventType = replacementType, payload = replacement, active = true)
                     }
                     is FactVoid -> {
                         val target = requireNotNull(facts[payload.target]) { "找不到被冲销的事实" }
@@ -68,6 +72,9 @@ internal object FactCompiler {
                     }
                     is RevisionRevert -> {
                         require(header.action == JournalAction.REVERT && header.source == payload.source.value) { "撤销来源与修改版本不一致" }
+                    }
+                    is RevisionMerge -> {
+                        require(header.action == JournalAction.MERGE && secondary?.head == payload.source) { "合并来源与修改版本不一致" }
                     }
                     else -> {
                         require(eventId !in facts) { "事实标识重复" }

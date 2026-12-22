@@ -33,6 +33,7 @@ internal class RevertPreview(
     internal val writes: List<RecordedChange>,
     val categorySummary: String? = null,
     val credentialLocations: Set<String> = emptySet(),
+    internal val journalPreview: icu.gxb.subtrace.data.eventlog.LedgerPreview? = null,
 ) {
     val canApply: Boolean get() = blockedReason == null && changes.isNotEmpty()
 }

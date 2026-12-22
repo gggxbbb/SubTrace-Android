@@ -8,6 +8,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
@@ -200,7 +201,63 @@ internal class JsonlJournal(private val file: File) {
     }
 
     /** 按已校验的版本位置读取事件，不需要重放前面的修改历史。 */
-    fun readRevision(location: RevisionLocation): JournalRevision = withFile(write = false) { channel ->
+    fun readRevision(location: RevisionLocation): JournalRevision = withFile(write = false) { channel -> readRevision(channel, location) }
+
+    fun <T> readRevisions(inspection: JournalInspection, consume: (Sequence<JournalRevision>) -> T): T = withFile(write = false) { channel ->
+        require(channel.size() == inspection.fileBytes) { "账本文件已变更" }
+        consume(inspection.revisions.asSequence().map { readRevision(channel, it) })
+    }
+
+    /** 固定一个已校验的提交边界并原样流式复制。 */
+    fun exportTo(output: OutputStream): JournalInspection = withFile(write = false) { channel ->
+        val inspection = scan(channel).inspection
+        require(!inspection.incompleteTail) { "请先恢复账本尾部，再导出完整备份" }
+        channel.position(0)
+        val input = BufferedInputStream(Channels.newInputStream(channel))
+        var remaining = inspection.committedBytes
+        val buffer = ByteArray(64 * 1024)
+        while (remaining > 0) {
+            val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+            if (count < 0) throw IOException("导出期间账本文件截断")
+            output.write(buffer, 0, count)
+            remaining -= count
+        }
+        output.flush()
+        inspection
+    }
+
+    fun replaceWith(expected: JournalInspection, backup: EventBackup): JournalInspection = synchronized(processLock) {
+        withPathLock {
+            val current = RandomAccessFile(file, "r").use { scan(it.channel).inspection }
+            check(current == expected) { "账本版本已更新，请重新导入预览" }
+            val stage = Files.createTempFile(file.absoluteFile.parentFile.toPath(), ".${file.name}-", ".pending")
+            try {
+                FileChannel.open(stage, StandardOpenOption.WRITE).use { output ->
+                    FileChannel.open(backup.file.toPath(), StandardOpenOption.READ).use { input ->
+                        val buffer = ByteBuffer.allocate(64 * 1024)
+                        var bytes = 0L
+                        while (input.read(buffer) >= 0) {
+                            buffer.flip()
+                            bytes += buffer.remaining().toLong()
+                            require(bytes <= JournalLimits.FILE_BYTES) { "备份文件超出容量限制" }
+                            while (buffer.hasRemaining()) output.write(buffer)
+                            buffer.clear()
+                        }
+                    }
+                    output.force(true)
+                }
+                val verified = FileChannel.open(stage, StandardOpenOption.READ).use { scan(it).inspection }
+                require(verified == backup.inspection && !verified.incompleteTail) { "备份在原子切换前的验证结果已改变" }
+                Files.move(stage, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                cached = null
+                verified
+            } finally {
+                Files.deleteIfExists(stage)
+            }
+        }
+    }
+
+    private fun readRevision(channel: FileChannel, location: RevisionLocation): JournalRevision {
         channel.position(location.byteOffset)
         val input = BufferedInputStream(Channels.newInputStream(channel))
         var previousHash = location.previousHash
@@ -227,7 +284,7 @@ internal class JsonlJournal(private val file: File) {
                 add(event.event)
             }
         }
-        JournalRevision(revision.header, events).also { require(it.digest() == location.digest) { "修改版本内容摘要不一致" } }
+        return JournalRevision(revision.header, events).also { require(it.digest() == location.digest) { "修改版本内容摘要不一致" } }
     }
 
     /** 将明确未提交的尾部移除前，完整保留原始文件。 */

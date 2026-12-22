@@ -14,6 +14,9 @@ import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionCategory
 import icu.gxb.subtrace.domain.domainFieldTemplate
 import icu.gxb.subtrace.domain.withCategoryIdentities
+import icu.gxb.subtrace.data.eventlog.EventBackup
+import icu.gxb.subtrace.data.eventlog.LedgerImportPreview
+import icu.gxb.subtrace.data.eventlog.LedgerPreview
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -94,22 +97,26 @@ class RestorePreview internal constructor(
     internal val expectedDataset: String?,
     internal val planEffects: List<PlanCostChange>,
     val credentialLocations: Set<String>,
+    internal val journalPreview: LedgerPreview? = null,
 ) {
     val added: Int get() = changes.count { it.kind == ChangeKind.ADDED }
     val updated: Int get() = changes.count { it.kind == ChangeKind.UPDATED }
     val deleted: Int get() = changes.count { it.kind == ChangeKind.DELETED }
 }
 
-enum class ImportKind { FRESH, CURRENT, OLDER, NEWER, DIFFERENT }
+enum class ImportKind { FRESH, CURRENT, OLDER, NEWER, MERGE, DIFFERENT }
 
 class LedgerBackup internal constructor(
-    internal val archive: BackupArchive,
+    private val legacyArchive: BackupArchive?,
     internal val records: Map<RecordRef, JsonObject>,
+    internal val eventBackup: EventBackup? = null,
 ) {
-    val exportedAt: Long get() = archive.exportedAt
-    val revisionCount: Int get() = archive.revisions.size
-    val headId: String? get() = archive.headId
-    internal val credentialLocations: Set<String> = backupCredentialLocations(archive.revisions)
+    internal val archive: BackupArchive get() = requireNotNull(legacyArchive) { "新版备份使用事件文件" }
+    val exportedAt: Long get() = legacyArchive?.exportedAt ?: eventBackup?.inspection?.revisions?.lastOrNull()?.header?.recordedAt
+        ?.let { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() } ?: 0L
+    val revisionCount: Int get() = legacyArchive?.revisions?.size ?: requireNotNull(eventBackup).inspection.revisions.size
+    val headId: String? get() = legacyArchive?.headId ?: eventBackup?.inspection?.head
+    internal val credentialLocations: Set<String> = legacyArchive?.let { backupCredentialLocations(it.revisions) }.orEmpty()
 }
 
 class ImportPreview internal constructor(
@@ -118,9 +125,10 @@ class ImportPreview internal constructor(
     val expectedHead: String?,
     internal val expectedDataset: String?,
     internal val backup: LedgerBackup,
+    internal var journalPreview: LedgerImportPreview? = null,
 ) {
     val requiresSafetyBackup: Boolean get() = kind == ImportKind.DIFFERENT
-    val credentialLocations: Set<String> get() = if (kind == ImportKind.CURRENT) emptySet() else backup.credentialLocations
+    val credentialLocations: Set<String> get() = if (kind == ImportKind.CURRENT) emptySet() else journalPreview?.credentials ?: backup.credentialLocations
     val revisionCount: Int get() = backup.revisionCount
     val added: Int get() = changes.count { it.kind == ChangeKind.ADDED }
     val updated: Int get() = changes.count { it.kind == ChangeKind.UPDATED }

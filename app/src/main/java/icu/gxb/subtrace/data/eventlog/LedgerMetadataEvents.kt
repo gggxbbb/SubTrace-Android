@@ -166,7 +166,6 @@ internal data class BundlePurchase(val bundle: LedgerId, val purchase: LedgerId,
 internal enum class BundleAllocationMethod {
     @SerialName("complete_prices") COMPLETE_PRICES,
     @SerialName("equal") EQUAL,
-    @SerialName("legacy_known_prices") LEGACY_KNOWN_PRICES,
 }
 
 @Serializable
@@ -197,7 +196,8 @@ internal data class SettingSet(val key: String, val value: SettingValue) : Ledge
 }
 
 @Serializable @SerialName("fact.correct")
-internal data class FactCorrect(val target: LedgerId, val expected: LedgerId, val replacement: JsonObject) : LedgerEventPayload
+internal data class FactCorrect(val target: LedgerId, val expected: LedgerId, val replacement: JsonObject,
+    val replacementType: String? = null) : LedgerEventPayload
 
 @Serializable @SerialName("fact.void")
 internal data class FactVoid(val target: LedgerId, val expected: LedgerId, val reason: String) : LedgerEventPayload {
@@ -212,3 +212,6 @@ internal data class RevisionRestore(val source: LedgerId, val records: List<Ledg
 
 @Serializable @SerialName("revision.revert")
 internal data class RevisionRevert(val source: LedgerId) : LedgerEventPayload
+
+@Serializable @SerialName("revision.merge")
+internal data class RevisionMerge(val source: LedgerId) : LedgerEventPayload

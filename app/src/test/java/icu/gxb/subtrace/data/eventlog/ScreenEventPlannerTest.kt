@@ -1,0 +1,96 @@
+package icu.gxb.subtrace.data.eventlog
+
+import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.BundlePart
+import icu.gxb.subtrace.domain.Money
+import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.Rate
+import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.TrackingMode
+import icu.gxb.subtrace.domain.money
+import icu.gxb.subtrace.domain.switchBase
+import icu.gxb.subtrace.platform.newId
+import java.io.File
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class ScreenEventPlannerTest {
+    @get:Rule val folder = TemporaryFolder(File("build/screen-event-planner-tests").apply { mkdirs() })
+
+    @Test fun editingExistingScreenRecordsProducesTypedFactsAndReopensWithoutRoom() = runBlocking {
+        val path = folder.root.resolve("ledger.jsonl")
+        val writer = LedgerId(newId())
+        val repository = LedgerRepository(path, writer)
+        repository.open()
+        val sub = Subscription(newId(), "影音", startDay = day, mode = TrackingMode.MANUAL)
+        val payment = Payment(newId(), sub.id, day, day, day + 10, Money("100", "CNY"))
+        val initial = state(repository).copy(subscriptions = mapOf(sub.id to sub), payments = mapOf(payment.id to payment))
+        commit(repository, initial)
+        val reopened = LedgerRepository(path, writer)
+        reopened.open()
+        assertEquals(sub.name, state(reopened).subscriptions.getValue(sub.id).name)
+        assertEquals(payment, state(reopened).payments.getValue(payment.id))
+        val changed = state(reopened).copy(payments = mapOf(payment.id to payment.copy(refund = Money("20", "CNY"), refundDay = day + 5)))
+        commit(reopened, changed)
+        val result = ready(reopened)
+        assertEquals(1, result.cash.size)
+        assertEquals(1, result.refunds.size)
+        assertEquals(payment.copy(refund = Money("20", "CNY"), refundDay = day + 5), state(reopened).payments.getValue(payment.id))
+        val earlier = LedgerQueries(result).report(day, day + 5)
+        assertEquals(0, earlier.amortized.known.compareTo("50".toBigDecimal()))
+        assertTrue(path.readText().contains("cash.pay"))
+        assertTrue(path.readText().contains("cash.refund"))
+    }
+
+    @Test fun bundleScreenCreatesOneCashSourceAndIndependentMemberEntitlements() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("bundle.jsonl"), LedgerId(newId()))
+        repository.open()
+        val first = Subscription(newId(), "影音", startDay = day, mode = TrackingMode.MANUAL, standardPrice = Money("20", "CNY"))
+        val second = Subscription(newId(), "音乐", startDay = day, mode = TrackingMode.MANUAL, standardPrice = Money("30", "CNY"))
+        val bundle = Bundle(newId(), "联合会员", Money("50", "CNY"), day, day, day + 30)
+        val target = Billing.saveBundle(state(repository), bundle, listOf(BundlePart(first, day, day + 30), BundlePart(second, day, day + 30)))
+        commit(repository, target)
+        val compiled = ready(repository)
+        assertEquals(1, compiled.cash.size)
+        assertEquals(2, compiled.entitlements.size)
+        assertEquals(2, state(repository).payments.size)
+        assertEquals(bundle.id, state(repository).bundles.values.single().id)
+    }
+
+    @Test fun historicalRateSurvivesDisplayCurrencySwitchAndRateRemoval() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("currencies.jsonl"), LedgerId(newId()))
+        repository.open()
+        val rate = Rate("JPY", "20", automatic = true, foreignUnitsPerBase = true)
+        commit(repository, state(repository).copy(rates = mapOf("JPY" to rate)))
+        assertEquals(rate, state(repository).rates.getValue("JPY"))
+        commit(repository, state(repository).switchBase("USD", "7"))
+        val switched = state(repository)
+        assertEquals(rate, switched.rates.getValue("JPY"))
+        val subscription = Subscription(newId(), "外币订阅", startDay = day, mode = TrackingMode.MANUAL)
+        val amount = switched.money("1000", "JPY", null)
+        val payment = Payment(newId(), subscription.id, day, day, day + 30, amount)
+        commit(repository, switched.copy(subscriptions = mapOf(subscription.id to subscription), payments = mapOf(payment.id to payment)))
+        val cash = ready(repository).cash.values.single()
+        assertEquals(0, cash.value.known.compareTo(amount.base.toBigDecimal()))
+        commit(repository, state(repository).copy(rates = state(repository).rates - "JPY"))
+        assertTrue("JPY" !in state(repository).rates)
+        assertEquals(amount.base, state(repository).payments.getValue(payment.id).amount?.base)
+    }
+
+    private suspend fun commit(repository: LedgerRepository, target: icu.gxb.subtrace.domain.LedgerState) {
+        val events = ScreenEventPlanner(ready(repository), LocalDate.ofEpochDay(day), OffsetDateTime.parse("2027-01-01T00:00:00+08:00")).plan(target)
+        val preview = requireNotNull(repository.preview("保存表单", LocalDate.ofEpochDay(day), events))
+        repository.commit(preview, credentialsConfirmed = true, warningsConfirmed = true)
+    }
+
+    private fun ready(repository: LedgerRepository) = (repository.state.value as RepositoryState.Ready).ledger
+    private fun state(repository: LedgerRepository) = ScreenLedgerProjection(ready(repository), day).state()
+    private val day = LocalDate.of(2027, 1, 1).toEpochDay()
+}

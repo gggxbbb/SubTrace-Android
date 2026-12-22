@@ -21,7 +21,7 @@ internal data class FactEvent(
 )
 
 @Serializable
-internal enum class JournalAction { UPDATE, RESTORE, REVERT, MERGE, MIGRATE }
+internal enum class JournalAction { UPDATE, RESTORE, REVERT, MERGE }
 
 @Serializable
 internal data class RevisionHeader(
@@ -161,7 +161,7 @@ private val eventTypePattern = Regex("[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+")
 internal fun FactEvent.validateEnvelope() {
     requireJournalId(id)
     require(v > 0 && eventTypePattern.matches(type)) { "事件类型或版本无效" }
-    if (type != "legacy.change") data.requireBoundedText(type)
+    data.requireBoundedText(type)
 }
 
 private fun JsonElement.requireBoundedText(eventType: String, key: String = "", depth: Int = 0) {
@@ -242,7 +242,6 @@ internal class JournalGraph(private val ledger: JournalHeader) {
             when (header.action) {
                 JournalAction.RESTORE, JournalAction.REVERT -> require(source != null) { "历史操作缺少来源版本" }
                 JournalAction.UPDATE, JournalAction.MERGE -> require(source == null) { "修改版本的来源字段无效" }
-                JournalAction.MIGRATE -> Unit
             }
             require(revision.eventIds.isNotEmpty()) { "修改版本没有事件" }
             for (eventId in revision.eventIds) {

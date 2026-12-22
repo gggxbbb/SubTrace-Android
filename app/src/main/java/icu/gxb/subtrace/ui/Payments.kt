@@ -220,7 +220,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val planError = "请输入新套餐名称".takeIf { upgrading && nextPlan.isBlank() }
     val moneyError = if (linkedBundle || amount.isBlank()) null else inputError { state.money(amount, currency, base, payment?.amount) }
     val creditError = if (upgrading && credit.isNotBlank()) inputError { state.money(credit, creditCurrency, creditBase, previousCredit) } else null
-    val refundDateError = "退款日期须在付款日期当天或之后".takeIf { lifetime && refund.isNotBlank() && refundDay < paymentDate }
+    val refundDateError = "退款日期须在付款日期当天或之后".takeIf { refund.isNotBlank() && refundDay < paymentDate }
     var confirmedFxDifference by rememberSaveable(id, amount, currency, base, refund, refundCurrency, refundBase) { mutableStateOf(false) }
     var fxDifference: String? = null
     var confirmedExcess: String? = null
@@ -243,7 +243,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             planNameEdited -> nextPlan.trim().ifBlank { null }
             else -> payment.planName
         }
-        val recordedRefundDay = refundDay.takeIf { lifetime && refunded != null }
+        val recordedRefundDay = refundDay.takeIf { refunded != null }
         if (payment != null && linkedBundle) return payment.copy(planName = savedPlan, refund = refunded,
             endDay = if (lifetime) selectedEnd else payment.endDay, refundDay = recordedRefundDay,
             note = note.trim(), confirmedRefundExcess = confirmedExcess)
@@ -395,7 +395,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             MoneyFields("退款金额", refund, { refund = it; refundBase = "" }, refundCurrency, { refundCurrency = it; refundBase = "" },
                 refundBase, { refundBase = it }, error = refundError.takeIf { submitted }, currencyLabel = "退款币种",
                 conversionLabel = "退款折算金额（${state.fx.baseCurrency}）", modifier = errors.field("refund"), compactCurrency = true)
-            if (lifetime && refund.isNotBlank()) {
+            if (refund.isNotBlank()) {
                 DateField("退款日期", refundDay, refundDateError.takeIf { submitted }, errors.field("refundDate")) { refundDay = it }
             }
             fxDifference?.let { difference ->

@@ -3,6 +3,8 @@ package icu.gxb.subtrace.ui
 import android.content.Context
 import android.view.KeyEvent
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -46,6 +48,9 @@ import androidx.annotation.DrawableRes
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SmallExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
@@ -126,6 +131,7 @@ import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
+import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.isInProgress
 import icu.gxb.subtrace.platform.RenewalReminders
@@ -208,6 +214,8 @@ internal class LedgerActions(
                 tell(error.message ?: "操作失败")
             } catch (error: IOException) {
                 tell(error.message ?: "文件读写失败")
+            } catch (_: SecurityException) {
+                tell("系统未授予文件访问权限，请重新选择文件")
             } finally {
                 busy = false
             }
@@ -268,6 +276,40 @@ private val destinations = listOf(
     Destination(Page.REPORTS, R.drawable.ic_assessment, R.drawable.ic_assessment_selected),
 )
 
+@Composable
+private fun LedgerLoadProblem(problem: RepositoryState, actions: LedgerActions) {
+    val resolver = LocalContext.current.contentResolver
+    var rawSaved by remember(problem) { mutableStateOf(false) }
+    val message = when (problem) {
+        is RepositoryState.RecoveryRequired -> problem.message
+        is RepositoryState.Unsupported -> problem.message
+        is RepositoryState.Error -> problem.message
+        else -> return
+    }
+    val recoverable = problem is RepositoryState.RecoveryRequired && problem.inspection?.incompleteTail == true
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) actions.run {
+            actions.store.exportRaw(resolver, uri)
+            rawSaved = true
+            actions.tell("原始账本已导出并校验")
+        }
+    }
+    ScrollPage {
+        Text("账本无法打开", style = MaterialTheme.typography.headlineSmall)
+        Text(message, style = MaterialTheme.typography.bodyLarge)
+        if (recoverable) {
+            Text("导出原始账本后，可以恢复至最后一个完整提交版本。")
+        }
+        Button(onClick = { export.launch("SubTrace-原始账本-${System.currentTimeMillis()}.jsonl") }, enabled = !actions.busy) {
+            Text("导出原始账本")
+        }
+        if (recoverable) OutlinedButton(onClick = {
+            actions.run { actions.store.recoverTail() }
+        }, enabled = !actions.busy && rawSaved) { Text("恢复完整版本") }
+        TextButton(onClick = { actions.run { actions.store.retryLoad() } }, enabled = !actions.busy) { Text("重新读取") }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 internal fun SubTraceApp(
@@ -299,6 +341,16 @@ internal fun SubTraceApp(
     val scope = rememberCoroutineScope()
     val actions = remember(store, scope, snackbar, context) {
         LedgerActions(store, scope, snackbar) { RenewalReminders.scanSoon(context) }
+    }
+    val repositoryState = store.repositoryStatus?.collectAsStateWithLifecycle()?.value
+    if (repositoryState != null && repositoryState !is RepositoryState.Ready) {
+        Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                if (repositoryState == RepositoryState.Loading) LoadingLedger()
+                else LedgerLoadProblem(repositoryState, actions)
+            }
+        }
+        return
     }
     val privacyPreferences = remember(context) { context.getSharedPreferences("privacy_notices", 0) }
     val credentialNotice = remember(actions, privacyPreferences) {

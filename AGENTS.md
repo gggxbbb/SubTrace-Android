@@ -3,6 +3,7 @@
 - 新提交采用 [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) 的 `type(scope): description` 格式。`scope` 可省略。新增功能用 `feat`，修复缺陷用 `fix`，破坏兼容性的变更用 `!` 或 `BREAKING CHANGE:` 标记。标题用简洁的英文祈使句。
 - 面向用户的功能、修复和兼容性变更随改动记入 [changelog.md](changelog.md) 的「未发布」小节。
 - 修改隐私协议、服务条款及其他带有最后更新日期的文档时，必须将文档的最后更新日期同步修改为实际修改当天的日期，并检查所有语言版本的日期一致。
+- 发布时禁止将 APK 和 AAB 构建产物上传至 GitHub，包括 GitHub Release 附件及 GitHub Actions 构建产物。发布包仅保存在本地 `.work/releases/` 目录。
 - 仅在准备发布具体版本时修改 `gradle.properties` 中的 `subtrace.versionName` 和 `subtrace.versionCode`。发版按以下顺序执行。
 
   1. 按 [README 的版本规则](README.md#版本与兼容性规则) 确定版本号，将待发布条目移入 `## <版本号> - YYYY-MM-DD` 小节并提交，保留顶部的「未发布」小节。

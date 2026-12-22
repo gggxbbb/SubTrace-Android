@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -14,6 +16,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,7 +33,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.domain.DEFAULT_EXCHANGE_SOURCE
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Rate
@@ -40,8 +46,11 @@ import icu.gxb.subtrace.domain.plain
 import icu.gxb.subtrace.domain.positiveExchange
 import icu.gxb.subtrace.domain.switchBase
 import icu.gxb.subtrace.platform.ExchangeUpdates
+import icu.gxb.subtrace.platform.ExchangeAuthorization
+import icu.gxb.subtrace.platform.ExchangeSourceIdentity
+import icu.gxb.subtrace.platform.exchangeSourceIdentity
+import icu.gxb.subtrace.platform.sourceIdentity
 import kotlinx.serialization.json.Json
-import java.math.BigDecimal
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -51,24 +60,30 @@ internal fun ExchangeSettings(state: LedgerState, actions: LedgerActions) {
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
+    var authorizingRate by rememberSaveable { mutableStateOf(false) }
     val rates = remember(state.rates) { state.rates.values.sortedBy(Rate::currency) }
     val hasAutomatic = rates.any(Rate::automatic)
     val usesDefaultSource = state.fx.apiTemplate == DEFAULT_EXCHANGE_SOURCE
+    val repository by actions.store.repositoryStatus.collectAsStateWithLifecycle()
+    val source = (repository as? RepositoryState.Ready)?.ledger?.exchangeSourceIdentity(state.fx.apiTemplate)
+    val grant by ExchangeAuthorization.state(context).collectAsStateWithLifecycle()
+    val authorized = source != null && grant?.source == source
     PreferenceSection("币种与汇率") {
-        val count = rates.size + 3
+        val count = rates.size + 4
         SettingsAction("账本主币种", 0, count, value = state.fx.baseCurrency) { page = "base" }
         SettingsAction("汇率接口", 1, count, value = if (usesDefaultSource) "默认" else "自定义") { page = "source" }
+        SettingsAction("联网授权", 2, count, value = if (authorized) "已授权" else "未授权") { page = "authorization" }
         rates.forEachIndexed { index, rate ->
             val method = if (rate.automatic) "自动" else "手动"
             val quote = state.fx.display(rate.toBase.toBigDecimal()).plain()
-            SettingsAction(rate.currency, index + 2, count, summary = "1 ${rate.currency} = $quote ${state.fx.baseCurrency} · $method") {
+            SettingsAction(rate.currency, index + 3, count, summary = "1 ${rate.currency} = $quote ${state.fx.baseCurrency} · $method") {
                 code = rate.currency
                 page = "rate"
             }
         }
         SettingsAction("添加汇率", count - 1, count) { code = ""; page = "rate" }
         FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (hasAutomatic) TextButton(enabled = !actions.busy, onClick = {
+            if (hasAutomatic && authorized) TextButton(enabled = !actions.busy, onClick = {
                 actions.run { actions.tell(ExchangeUpdates.refresh(actions.store, context).message) }
             }) { Text("立即刷新自动汇率") }
             if (usesDefaultSource) {
@@ -76,12 +91,19 @@ internal fun ExchangeSettings(state: LedgerState, actions: LedgerActions) {
                 TextButton(onClick = { uriHandler.openUri("https://www.exchangerate-api.com") }) { Text("汇率来源 · ExchangeRate-API") }
             }
         }
-        if (hasAutomatic) LastExchangeUpdate(state)
+        if (hasAutomatic && authorized) LastExchangeUpdate(state, source)
     }
     when (page) {
         "base" -> BaseCurrencyDialog(state, actions) { page = "" }
         "source" -> SourceDialog(state, actions) { page = "" }
-        "rate" -> QuoteDialog(state, state.rates[code], actions, dismiss = { page = "" }, delete = { page = "delete" })
+        "authorization" -> if (source != null) ExchangeAuthorizationDialog(state, source, authorized, grant != null, grant?.token != null, actions) { page = "" }
+        "rate" -> {
+            QuoteDialog(state, state.rates[code], actions, authorized, dismiss = { page = "" }, delete = { page = "delete" },
+                openAuthorization = { authorizingRate = true })
+            if (authorizingRate && source != null) ExchangeAuthorizationDialog(state, source, authorized, grant != null, grant?.token != null, actions) {
+                authorizingRate = false
+            }
+        }
         "delete" -> ConfirmDialog("删除汇率", "删除 $code 的录入汇率。已登记的金额会保留。", "删除", { page = "" }, destructive = true) {
             actions.update("删除 $code 汇率", done = { page = "" }) { it.copy(rates = it.rates - code) }
         }
@@ -89,17 +111,17 @@ internal fun ExchangeSettings(state: LedgerState, actions: LedgerActions) {
 }
 
 @Composable
-private fun LastExchangeUpdate(state: LedgerState) {
+private fun LastExchangeUpdate(state: LedgerState, source: ExchangeSourceIdentity) {
     val prefs = LocalContext.current.getSharedPreferences(ExchangeUpdates.STATUS, Context.MODE_PRIVATE)
     val fx = state.fx
     fun message(): String? {
-        if (prefs.getString("source", null) != fx.apiTemplate || prefs.getString("base", null) != fx.baseCurrency) return null
+        if (prefs.getString("source", null) != source.binding || prefs.getString("base", null) != fx.baseCurrency) return null
         val last = prefs.getString("message", null) ?: return null
         val time = Instant.ofEpochMilli(prefs.getLong("time", 0)).atZone(state.businessSettings.zone)
         return "${time.format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))} · $last"
     }
-    var last by remember(prefs, fx, state.businessSettings) { mutableStateOf(message()) }
-    DisposableEffect(prefs, fx, state.businessSettings) {
+    var last by remember(prefs, source, fx, state.businessSettings) { mutableStateOf(message()) }
+    DisposableEffect(prefs, source, fx, state.businessSettings) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> last = message() }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -162,11 +184,11 @@ private fun BaseCurrencyDialog(state: LedgerState, actions: LedgerActions, dismi
 private fun SourceDialog(state: LedgerState, actions: LedgerActions, dismiss: () -> Unit) {
     var url by rememberLedgerText { state.fx.apiTemplate }
     val next = state.fx.copy(apiTemplate = url.trim())
-    val error = runCatching { next.validate() }.exceptionOrNull()?.let { "请输入含有 {base} 的 HTTPS 地址" }
+    val error = runCatching { next.validateNetworkSource() }.exceptionOrNull()?.message
     AlertDialog(onDismissRequest = dismiss, title = { Text("汇率接口") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             FxInput("接口地址", url, { url = it }, error, KeyboardType.Uri)
-            Text("{base} 会替换为主币种代码。接口需返回 rates 对象，列出 1 单位主币兑换各币种的数量。")
+            Text("{base} 会替换为主币种代码；如接口需要在地址中提供密钥，可使用 {token}。接口需返回 base 或 base_code 和 rates 对象。")
         }
     }, confirmButton = { TextButton(enabled = error == null && !actions.busy, onClick = {
         actions.update("设置汇率接口", done = dismiss) { current -> current.copy(fx = current.fx.copy(apiTemplate = url.trim())) }
@@ -174,7 +196,45 @@ private fun SourceDialog(state: LedgerState, actions: LedgerActions, dismiss: ()
 }
 
 @Composable
-private fun QuoteDialog(state: LedgerState, existing: Rate?, actions: LedgerActions, dismiss: () -> Unit, delete: () -> Unit) {
+private fun ExchangeAuthorizationDialog(state: LedgerState, source: ExchangeSourceIdentity, authorized: Boolean, hasGrant: Boolean, hasToken: Boolean,
+    actions: LedgerActions, dismiss: () -> Unit) {
+    val context = LocalContext.current
+    var token by remember { mutableStateOf("") }
+    val tokenInUrl = "{token}" in state.fx.apiTemplate
+    val address = remember(state.fx) { runCatching {
+        state.fx.validateNetworkSource()
+        state.fx.networkHost()
+    }.getOrNull() }
+    AlertDialog(onDismissRequest = { if (!actions.busy) dismiss() }, title = { Text("汇率联网授权") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (address == null) Text("请先设置不含凭据的有效 HTTPS 汇率接口。")
+            else {
+                Text("授权向 $address 发送主币种代码以获取汇率，自动刷新时每日发送请求。")
+                if (authorized && hasToken) Text("已保存本机令牌。重新授权时可以更换或清除令牌。")
+                OutlinedTextField(token, { token = it }, Modifier.fillMaxWidth(), label = { Text(if (tokenInUrl) "接口令牌" else "Bearer 令牌（可留空）") },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = PasswordVisualTransformation(), enabled = !actions.busy)
+            }
+            if (hasGrant) TextButton(enabled = !actions.busy, onClick = {
+                actions.run { ExchangeAuthorization.revoke(context); dismiss() }
+            }) { Text("撤销授权") }
+        }
+    }, confirmButton = { TextButton(enabled = address != null && !actions.busy && (!tokenInUrl || token.isNotBlank()), onClick = {
+        val value = token.takeIf(String::isNotEmpty)
+        token = ""
+        actions.run {
+            val request = actions.store.currencyRequest()
+            require(request.sourceIdentity() == source) { "汇率接口已变更，请重新授权" }
+            ExchangeAuthorization.authorize(context, request, value)
+            dismiss()
+        }
+    }) { Text(if (authorized) "重新授权" else "授权联网") } }, dismissButton = { TextButton(enabled = !actions.busy, onClick = dismiss) { Text("取消") } })
+}
+
+@Composable
+private fun QuoteDialog(state: LedgerState, existing: Rate?, actions: LedgerActions, authorized: Boolean, dismiss: () -> Unit, delete: () -> Unit,
+    openAuthorization: () -> Unit) {
+    val context = LocalContext.current
     val openedFx = rememberDialogValue(state.fx)
     val openedRate = rememberDialogValue(existing)
     var code by rememberSaveable { mutableStateOf(existing?.currency.orEmpty()) }
@@ -188,7 +248,7 @@ private fun QuoteDialog(state: LedgerState, existing: Rate?, actions: LedgerActi
         else -> null
     }
     val rateError = if (input.isNotBlank() && runCatching { positiveExchange(input) }.isFailure) "请输入有效的正汇率" else null
-    val valid = code.isNotBlank() && codeError == null && rateError == null && (input.isNotBlank() || automatic)
+    val valid = code.isNotBlank() && codeError == null && rateError == null && (input.isNotBlank() || automatic && authorized)
     AlertDialog(onDismissRequest = { if (!actions.busy) dismiss() }, title = { Text(if (existing == null) "添加汇率" else "编辑汇率") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             FxInput("外币代码", code, { code = it.trim().uppercase(Locale.ROOT); requestError = null }, codeError, enabled = existing == null)
@@ -197,15 +257,16 @@ private fun QuoteDialog(state: LedgerState, existing: Rate?, actions: LedgerActi
                 modifier = Modifier.toggleable(automatic, role = Role.Switch) { automatic = it })
             FxInput("1 ${code.ifBlank { "外币" }} 折合多少 ${state.fx.baseCurrency}", input, { input = it; requestError = null },
                 rateError ?: requestError, KeyboardType.Decimal)
-            if (automatic && input.isBlank()) Text("保存时从汇率接口获取首次报价。")
+            if (automatic && input.isBlank() && authorized) Text("保存时从汇率接口获取首次报价。")
+            if (automatic && !authorized) TextButton(onClick = openAuthorization) { Text("授权汇率接口联网") }
             if (existing != null) TextButton(onClick = delete, enabled = !actions.busy) { Text("删除汇率") }
         }
     }, confirmButton = { TextButton(enabled = valid && !actions.busy, onClick = {
         actions.run {
             val fromMarket = input.isBlank()
-            val entered: BigDecimal = if (!fromMarket) positiveExchange(input) else {
+            val proof = if (fromMarket) {
                 try {
-                    ExchangeUpdates.firstQuote(state.fx, code)
+                    ExchangeUpdates.firstQuote(actions.store, context, code)
                 } catch (error: java.io.IOException) {
                     requestError = error.message ?: "获取汇率失败"
                     return@run
@@ -213,11 +274,22 @@ private fun QuoteDialog(state: LedgerState, existing: Rate?, actions: LedgerActi
                     requestError = error.message ?: "汇率接口响应无效"
                     return@run
                 }
-            }
-            actions.commit("保存 $code 汇率") { current ->
-                require(current.fx == openedFx && current.rates[code] == openedRate) { "汇率设置已变更，请重新打开编辑" }
-                val quote = current.fx.rate(code, entered, automatic, inverse = fromMarket)
-                current.copy(rates = current.rates + (code to quote))
+            } else null
+            if (proof != null) {
+                require(proof.request.settings == openedFx) { "汇率设置已变更，请重新打开编辑" }
+                val quote = openedFx.rate(code, proof.value, automatic, inverse = true, evidence = proof.evidence)
+                val saved = ExchangeAuthorization.whileGranted(context, proof.grant) {
+                    val prepared = actions.store.prepareCurrencyQuote(proof.request, code, openedRate, quote)
+                    if (prepared != null) actions.store.commitPrepared(prepared) { actions.confirmCredentials(it) }
+                    true
+                }
+                require(saved == true) { "汇率联网授权已变更，请重新获取报价" }
+            } else {
+                actions.commit("保存 $code 汇率") { current ->
+                    require(current.fx == openedFx && current.rates[code] == openedRate) { "汇率设置已变更，请重新打开编辑" }
+                    val quote = current.fx.rate(code, positiveExchange(input), automatic)
+                    current.copy(rates = current.rates + (code to quote))
+                }
             }
             actions.changed()
             dismiss()

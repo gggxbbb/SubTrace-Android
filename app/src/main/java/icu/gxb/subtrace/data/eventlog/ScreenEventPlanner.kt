@@ -342,9 +342,13 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
 
     private fun quote(rate: Rate): LedgerId {
         val version = switches.take(rate.switches.size).also { require(it.map { step -> step.second } == rate.switches) { "报价依据不在当前币种历史中" } }.lastOrNull()?.first
+        val evidence = rate.marketEvidence
+        val source = evidence?.source ?: "确认报价"
         return quotes.lastOrNull { (_, quote) -> quote.from.value == rate.currency && quote.to.value == rate.quotedIn && quote.rate.number.compareTo(rate.quote.toBigDecimal()) == 0 &&
-            quote.currencyVersion == version && quote.foreignUnitsPerBase == rate.foreignUnitsPerBase }?.first
-            ?: LedgerEventPayload.FxQuote(CurrencyCode(rate.currency), CurrencyCode(rate.quotedIn), DecimalValue(rate.quote), null, recordedAt.toString(), "确认报价", version, rate.foreignUnitsPerBase).let { payload ->
+            quote.currencyVersion == version && quote.foreignUnitsPerBase == rate.foreignUnitsPerBase && quote.source == source &&
+            (evidence == null || quote.quotedAt == evidence.quotedAt && quote.fetchedAt == evidence.fetchedAt) }?.first
+            ?: LedgerEventPayload.FxQuote(CurrencyCode(rate.currency), CurrencyCode(rate.quotedIn), DecimalValue(rate.quote), evidence?.quotedAt,
+                evidence?.fetchedAt ?: recordedAt.toString(), source, version, rate.foreignUnitsPerBase).let { payload ->
                 add(payload).also { quotes.add(it to payload) }
             }
     }

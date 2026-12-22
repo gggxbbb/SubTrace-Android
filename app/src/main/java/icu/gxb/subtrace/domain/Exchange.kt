@@ -4,6 +4,8 @@ import kotlinx.serialization.Serializable
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.net.URI
+import java.net.URISyntaxException
+import java.net.URLEncoder
 import java.util.Currency
 import java.util.Locale
 
@@ -32,8 +34,8 @@ data class FxSettings(
     val baseCurrency: String get() = currencyAfter(switches)
     val anchorPerUnit: String get() = openingUnitsPerCurrency(switches).plain()
 
-    fun rate(code: String, quote: BigDecimal, automatic: Boolean, inverse: Boolean = false): Rate =
-        Rate(code, quote.plain(), automatic, baseCurrency, switches.toList(), inverse)
+    fun rate(code: String, quote: BigDecimal, automatic: Boolean, inverse: Boolean = false, evidence: MarketQuoteEvidence? = null): Rate =
+        Rate(code, quote.plain(), automatic, baseCurrency, switches.toList(), inverse, evidence)
 
     fun display(canonical: BigDecimal): BigDecimal =
         canonical.divide(openingUnitsPerCurrency(switches), 18, RoundingMode.HALF_UP).stripTrailingZeros()
@@ -45,9 +47,34 @@ data class FxSettings(
 
     fun validate() {
         openingUnitsPerCurrency(switches)
+        sourceAddress()
+    }
+
+    private fun sourceAddress(): URI {
         require("{base}" in apiTemplate) { "汇率接口地址须含有 {base}" }
-        val address = URI.create(apiTemplate.replace("{base}", "USD"))
+        val address = try { URI(apiTemplate.replace("{base}", "USD").replace("{token}", "placeholder")) }
+        catch (_: URISyntaxException) { throw IllegalArgumentException("汇率接口地址格式无效") }
         require(address.scheme.equals("https", ignoreCase = true) && !address.host.isNullOrBlank()) { "请填写完整的 HTTPS 汇率接口地址" }
+        return address
+    }
+
+    internal fun validateNetworkSource() {
+        openingUnitsPerCurrency(switches)
+        val address = sourceAddress()
+        require(address.rawUserInfo == null && address.rawFragment == null) { "汇率地址不能包含身份凭据或片段" }
+        val changed = URI(apiTemplate.replace("{base}", "CNY").replace("{token}", "another-placeholder"))
+        require(address.scheme == changed.scheme && address.rawAuthority == changed.rawAuthority) { "币种变量只能出现在汇率地址的路径或查询参数中" }
+        require(!containsSuspectedCredential(apiTemplate) && !containsSuspectedCredential(address.path.orEmpty()) &&
+            !containsSuspectedCredential("https://${address.host}?${address.query.orEmpty()}")) { "请将汇率服务凭据填写在本机联网授权中" }
+    }
+
+    internal fun networkHost(): String = sourceAddress().host
+
+    internal fun requestAddress(token: String?): URI {
+        validateNetworkSource()
+        require("{token}" !in apiTemplate || !token.isNullOrEmpty()) { "请为汇率接口设置本机令牌" }
+        val encoded = token?.let { URLEncoder.encode(it, Charsets.UTF_8.name()) }.orEmpty()
+        return URI.create(apiTemplate.replace("{base}", baseCurrency).replace("{token}", encoded))
     }
 }
 

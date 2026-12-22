@@ -148,6 +148,8 @@ import icu.gxb.subtrace.platform.matchesReminder
 import icu.gxb.subtrace.platform.matchesNotice
 import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.ExchangeUpdates
+import icu.gxb.subtrace.platform.ExchangeAuthorization
+import icu.gxb.subtrace.platform.exchangeSourceIdentity
 import icu.gxb.subtrace.platform.AutomaticBackups
 import icu.gxb.subtrace.platform.rememberBusinessDay
 import kotlinx.coroutines.CancellationException
@@ -396,7 +398,6 @@ internal fun SubTraceApp(
     val stack = stackFor(home)
     val tabStates = rememberSaveableStateHolder()
     val screen = stack.last() as Screen
-    LaunchedEffect(state?.fx, state?.rates) { state?.let { ExchangeUpdates.schedule(context, it) } }
     LaunchedEffect(state?.reminderPolicy) { if (state != null) RenewalReminders.schedule(context) }
     val backupDirectory by AutomaticBackups.state(context).collectAsStateWithLifecycle()
     val snackbar = actions.snackbar
@@ -412,6 +413,11 @@ internal fun SubTraceApp(
         return
     }
     val backupLedgerId = repositoryState.ledger.facts.ledgerId.value
+    val exchangeGrant by ExchangeAuthorization.state(context).collectAsStateWithLifecycle()
+    val exchangeSource = state?.fx?.apiTemplate?.let(repositoryState.ledger::exchangeSourceIdentity)
+    LaunchedEffect(exchangeSource, state?.fx, state?.rates, exchangeGrant) {
+        if (exchangeSource != null) ExchangeUpdates.schedule(context, store.currencyRequest())
+    }
     val currentBackupPolicy = remember(repositoryState.ledger.settings) { backupPolicy(repositoryState.ledger.settings) }
     val backupPermission = remember(backupDirectory.directory, lifecycleState, backupLedgerId) {
         AutomaticBackups.hasPermission(context, backupDirectory.directory, backupLedgerId)

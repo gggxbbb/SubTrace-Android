@@ -1026,7 +1026,8 @@ private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef
         )
     }
     RecordKind.RATE -> Json.decodeFromString<Rate>(payload).let {
-        mapOf("币种" to it.currency, "按建账时的人民币折算" to it.toBase, "更新方式" to if (it.automatic) "自动" else "手动")
+        mapOf("币种" to it.currency, "按建账时的人民币折算" to it.toBase, "更新方式" to if (it.automatic) "自动" else "手动",
+            "报价来源" to it.marketEvidence?.source.orEmpty(), "报价时间" to it.marketEvidence?.quotedAt.orEmpty(), "获取时间" to it.marketEvidence?.fetchedAt.orEmpty())
     }
     RecordKind.FX_SETTINGS -> Json.decodeFromString<FxSettings>(payload).let {
         mapOf("主币种" to it.baseCurrency, "按建账时的人民币折算" to it.anchorPerUnit, "汇率接口" to it.apiTemplate)

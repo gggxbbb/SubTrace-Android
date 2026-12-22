@@ -9,10 +9,19 @@ import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.platform.newId
 import icu.gxb.subtrace.domain.switchBase
 import icu.gxb.subtrace.platform.ExchangeUpdates
+import icu.gxb.subtrace.platform.ExchangeAuthorization
+import icu.gxb.subtrace.platform.PublicExchangeNetwork
+import icu.gxb.subtrace.platform.ExchangeTemporaryFailure
+import icu.gxb.subtrace.domain.FxSettings
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
+import java.io.IOException
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,6 +32,29 @@ class CurrencyLedgerTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
     private fun store() = LedgerStore.openJournal(File(instrumentation.targetContext.cacheDir, "ledger-tests/${newId()}"), newId())
+
+    @Test
+    fun localAuthorizationProtectsTokensAndIsBoundToOneLedgerAndSourceVersion() = runBlocking {
+        val context = instrumentation.targetContext
+        val token = "test-local-token-${newId()}"
+        store().use { ledger ->
+            try {
+                val request = ledger.currencyRequest()
+                ExchangeAuthorization.authorize(context, request, token)
+                val grant = requireNotNull(ExchangeAuthorization.grantFor(context, request))
+                assertEquals(token, ExchangeAuthorization.token(context, grant))
+                assertFalse(ledger.exportBackup().contains(token))
+                assertFalse(context.getSharedPreferences("exchange-network-authorization", android.content.Context.MODE_PRIVATE).all.toString().contains(token))
+                store().use { other -> assertNull(ExchangeAuthorization.grantFor(context, other.currencyRequest())) }
+                ledger.update("修改汇率来源") { it.copy(fx = FxSettings("https://example.com/rates/{base}")) }
+                assertNull(ExchangeAuthorization.grantFor(context, ledger.currencyRequest()))
+                ledger.update("再次选择默认来源") { it.copy(fx = FxSettings()) }
+                assertNull(ExchangeAuthorization.grantFor(context, ledger.currencyRequest()))
+                ExchangeAuthorization.revoke(context)
+                assertNull(ExchangeAuthorization.state(context).value)
+            } finally { ExchangeAuthorization.revoke(context) }
+        }
+    }
 
     @Test
     fun switchingCurrencyAfterImportPreservesHistoryAndRecordedAmounts() = runBlocking {
@@ -92,18 +124,33 @@ class CurrencyLedgerTest {
             val usd = Rate("USD", "1", automatic = true)
             val eur = Rate("EUR", "2")
             ledger.update("设置自动与手动币对") { it.copy(rates = mapOf("USD" to usd, "EUR" to eur)) }
-            val result = ExchangeUpdates.refresh(ledger)
+            val context = instrumentation.targetContext
+            ExchangeAuthorization.authorize(context, ledger.currencyRequest(), null)
+            val result = try { ExchangeUpdates.refresh(ledger, context) } finally { ExchangeAuthorization.revoke(context) }
             assertEquals(1, result.updated)
             assertTrue(result.missing.isEmpty())
             val state = ledger.state.first()
             val refreshed = state.rates.getValue("USD")
             assertTrue(refreshed.toBase.toBigDecimal().signum() > 0)
+            assertNotNull(refreshed.marketEvidence)
+            assertEquals("https://open.er-api.com", refreshed.marketEvidence?.source)
             assertEquals(eur, state.rates.getValue("EUR"))
             val purchase = state.money("1", "USD", null)
             assertEquals("CNY", purchase.entryCurrency)
             assertEquals(refreshed.toBase.toBigDecimal().setScale(2, java.math.RoundingMode.HALF_UP),
                 purchase.entryBase.toBigDecimal().setScale(2))
         }
+    }
+
+    @Test fun actualNetworkRejectsPrivateTargetsRedirectsAndRateLimitResponses() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("exchangeNetwork") == "true")
+        assertThrows(IOException::class.java) { PublicExchangeNetwork.get("https://127.0.0.1/", null) }
+        assertThrows(IOException::class.java) { PublicExchangeNetwork.get("https://localhost/", null) }
+        assertThrows(IllegalArgumentException::class.java) {
+            PublicExchangeNetwork.get("https://httpbingo.org/redirect-to?url=https%3A%2F%2F127.0.0.1%2F", null)
+        }
+        assertThrows(ExchangeTemporaryFailure::class.java) { PublicExchangeNetwork.get("https://httpbingo.org/status/429", null) }
     }
 
 }

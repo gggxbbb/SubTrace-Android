@@ -125,6 +125,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.immutable.collections)
     implementation(libs.uuid.creator)
+    implementation(libs.okhttp)
     implementation(files(ageAar).builtBy(buildAgeLibrary))
 
     testImplementation(libs.junit)

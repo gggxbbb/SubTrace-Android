@@ -11,6 +11,7 @@ import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
+import icu.gxb.subtrace.domain.MarketQuoteEvidence
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.PlanUpgrade
@@ -65,7 +66,7 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             val quote = ledger.facts.facts[LedgerId(id)]?.takeIf { it.active }?.payload as? LedgerEventPayload.FxQuote ?: return@mapNotNull null
             val code = quote.from.value
             code to Rate(code, quote.rate.value, (ledger.settings["fx.auto.${code.lowercase()}"] as? SettingValue.BooleanValue)?.value == true,
-                quote.to.value, switchesAt(quote.currencyVersion), quote.foreignUnitsPerBase)
+                quote.to.value, switchesAt(quote.currencyVersion), quote.foreignUnitsPerBase, quote.marketEvidence())
         }.toMap()
         return LedgerState(subscriptions, payments, bundles, rates, fx, receipts,
             ledger.categories.values.associate { it.id.value to SubscriptionCategory(it.id.value, it.name) }, ledger.templates - domainFieldTemplate.id,
@@ -150,7 +151,7 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
         if (booking == null) return if (known.currency.value == "CNY") Money(known.value.value, known.currency.value) else null
         val prior = switchesAt(booking.currencyVersion)
         val quote = booking.quote?.let { id -> (ledger.facts.facts[id]?.payload as? LedgerEventPayload.FxQuote)?.let { rate ->
-            Rate(rate.from.value, rate.rate.value, false, rate.to.value, switchesAt(rate.currencyVersion), rate.foreignUnitsPerBase)
+            Rate(rate.from.value, rate.rate.value, false, rate.to.value, switchesAt(rate.currencyVersion), rate.foreignUnitsPerBase, rate.marketEvidence())
         } }
         if (booking.settled == null && quote == null && known.currency != booking.currency) return null
         return Money(known.value.value, known.currency.value, BookingTerms(booking.currency.value, prior, quote, booking.fractionDigits, booking.settled?.value))
@@ -159,6 +160,9 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
     private fun switchesAt(version: LedgerId?): List<CurrencySwitch> = if (version == null) emptyList()
         else switches.take(switches.indexOfFirst { it.first == version }.also { require(it >= 0) } + 1).map { it.second }
 }
+
+private fun LedgerEventPayload.FxQuote.marketEvidence(): MarketQuoteEvidence? =
+    source.takeUnless { it == "确认报价" }?.let { MarketQuoteEvidence(quotedAt, fetchedAt, it) }
 
 internal fun PeriodUnit.screenUnit(): CycleUnit = when (this) {
     PeriodUnit.DAY -> CycleUnit.DAY

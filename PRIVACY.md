@@ -45,8 +45,8 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
 3. **系统图片选择器与文件选择器（Photo Picker / SAF）**  
    当您为订阅挑选自定义图片，或手动导出及导入 JSONL 账本备份与 CSV 报表时，本应用通过 Android 系统选择器访问您明确指定的图片或文件。定时备份需要您主动授权一个目录，应用在该目录内创建及验证备份，并按您设置的保留数量清理此前由本应用创建且已经验证的备份。您可以关闭定时备份或撤销目录授权。应用无需申请广泛的文件存储读写权限。
 4. **网络访问权限（`INTERNET`，仅用于可选的外币汇率获取）**  
-   - **默认离线**：如果您不使用外币汇率获取功能（未手动点击获取报价，且未为外币开启“每日自动更新”），SubTrace 不会发起任何网络请求，可完全离线运行。
-   - **触发条件与请求内容**：仅当您主动获取汇率或为外币启用自动更新时，应用才会向默认公共汇率接口（[ExchangeRate-API](https://www.exchangerate-api.com)，`https://open.er-api.com/v6/latest/{base}`）或您自行填写的自定义 HTTPS 接口发起标准 HTTPS `GET` 请求。请求中仅包含三位基准币种代码（例如 `CNY`、`USD`），**不包含任何个人信息、订阅内容、账号信息或设备标识符**。
+   - **默认离线**：您需要在本机授权当前账本的汇率接口联网，随后主动获取报价或开启外币每日自动更新，应用才会发起汇率网络请求。导入的不同账本或不同汇率来源需要重新授权，您可以随时撤销授权。
+   - **触发条件与请求内容**：应用向默认公共汇率接口（[ExchangeRate-API](https://www.exchangerate-api.com)，`https://open.er-api.com/v6/latest/{base}`）或您授权的自定义 HTTPS 接口发起 `GET` 请求。请求地址包含三位基准币种代码（例如 `CNY`、`USD`）。如您为自定义接口填写令牌，应用通过 HTTPS 请求头或您配置的 `{token}` 地址变量向该接口发送令牌。令牌通过 Android Keystore 密钥加密后保存在本机私有存储中，不写入账本或备份。汇率请求不会发送订阅内容或设备标识符。
    - **第三方服务端说明**：与任何标准网络请求一样，上述第三方汇率服务提供方（或您自行配置的接口服务端）可能会按其自身隐私政策接收常规网络层元数据（例如 IP 地址、请求时间等）。如您希望应用完全不产生任何网络流量，可全程使用手动汇率并保持自动更新关闭。
 
 ### 5. 数据安全措施
@@ -54,7 +54,7 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
 - **系统沙盒隔离**：所有由应用管理的本地数据均存放在 Android 应用私有存储目录中，受操作系统沙盒机制及您的设备级安全机制（如锁屏密码与系统文件级加密）保护。
 - **疑似凭据检查**　应用未对账本额外加密。请勿保存密码、私钥、API 密钥或恢复码。应用在本机检查手工输入、导入的备份和将要写回的历史记录，发现疑似凭据时要求再次确认。已经保存的内容可能保留在账本历史和导出的备份中。
 - **禁用自动云备份与自动迁移**：本应用显式禁用了 Android 系统自动云备份（`allowBackup="false"`）及设备间自动数据提取规则（`data_extraction_rules.xml`），防止您的账本数据在未经您主动操作的情况下被自动同步至云端。
-- **传输加密**：可选的汇率获取功能强制要求使用 HTTPS（TLS）加密传输，应用会拒绝非 HTTPS 的接口地址。
+- **传输加密**：可选的汇率获取功能强制使用 HTTPS（TLS），校验域名解析及实际连接地址，拒绝非公网地址和 HTTP 重定向，并限制响应体大小及请求时间。
 - **备份与导出文件的安全提示**：默认 JSONL 账本备份与 CSV 报表为明文文件。备份包含已提交的账本历史。您可选择使用 age 口令加密账本备份。加密和解密均在本机执行。定时加密备份的口令通过 Android Keystore 密钥加密后保存在本机私有存储中，账本与导出文件仅保存备份加密设置。请妥善保管口令。手动导出和定时备份均写入您授权的位置。如果您选择由云盘提供方管理的目录，提供方可能按其设置同步备份文件。
 
 ### 6. 数据保留与删除政策
@@ -129,8 +129,8 @@ SubTrace follows the principle of least privilege and uses the following Android
 3. **System Photo Picker & Document Picker (Photo Picker / SAF)**  
    When selecting a custom subscription icon or manually exporting or importing JSONL backups and CSV reports, SubTrace uses Android's system pickers to access the image or file you choose. Scheduled backups require you to authorize a specific directory. In that directory, the app creates and verifies backups and removes older verified backups it created according to your retention setting. You can disable scheduled backups or revoke directory access. The app requires no broad storage permissions.
 4. **Internet Access (`INTERNET`, Optional Exchange Rate Fetching Only)**  
-   - **Offline by Default:** If you do not manually fetch exchange rates and do not enable daily automatic updates for foreign currencies, SubTrace makes no network requests and operates completely offline.
-   - **What Is Sent:** Only when you explicitly fetch quotes or enable automatic daily updates for a foreign currency does the app send a standard HTTPS `GET` request to the default public exchange rate provider ([ExchangeRate-API](https://www.exchangerate-api.com), `https://open.er-api.com/v6/latest/{base}`) or a custom HTTPS URL configured by you. The request contains only the 3-letter base currency code (e.g., `CNY`, `USD`) and **includes no personal information, subscription records, account info, or device identifiers**.
+   - **Offline by Default:** Exchange requests require authorization on your device for the current ledger and exchange-rate source, followed by a manual quote request or enabled daily updates. Importing a different ledger or source requires renewed authorization. You can revoke authorization at any time.
+   - **What Is Sent:** The app sends an HTTPS `GET` request to the default public exchange rate provider ([ExchangeRate-API](https://www.exchangerate-api.com), `https://open.er-api.com/v6/latest/{base}`) or a custom endpoint you authorize. The URL includes the three-letter base currency code (e.g., `CNY`, `USD`). If you provide a token, it is sent to that endpoint in the HTTPS request header or using your configured `{token}` URL placeholder. The token is encrypted with an Android Keystore key and kept in app-private local storage, outside the ledger and backup files. Exchange requests do not include subscription records or device identifiers.
    - **Third-Party Endpoint Notice:** As with any standard HTTPS request, the third-party exchange rate provider (or your custom endpoint) may receive standard network metadata (such as your IP address and request timestamp) governed by its own privacy policy. If you prefer strictly zero network traffic, use manual exchange rates and keep automatic updates disabled.
 
 ### 5. Data Security
@@ -138,7 +138,7 @@ SubTrace follows the principle of least privilege and uses the following Android
 - **OS Sandboxing:** All app-managed local data is stored within Android's app-private sandbox and protected by the operating system's sandboxing and your device-level security (such as screen lock and Android file-based encryption).
 - **Suspected credentials.** SubTrace adds no encryption to the local ledger. Please avoid saving passwords, private keys, API keys, or recovery codes. The app checks manual input, imported backups, and data being written back from history on your device. It asks you to confirm any suspected credentials. Saved content may remain in ledger history and exported backups.
 - **Cloud Backup & Auto-Transfer Disabled:** Android Auto Backup (`allowBackup="false"`) and automatic device-to-device data extraction (`data_extraction_rules.xml`) are explicitly disabled so your ledger data is not automatically synced to cloud storage without your action.
-- **Encryption in Transit:** Optional exchange rate requests strictly enforce HTTPS (TLS); non-HTTPS URLs are rejected by the app.
+- **Encryption in Transit:** Optional exchange rate requests require HTTPS (TLS), verify DNS resolution and the connected address, reject non-public addresses and HTTP redirects, and enforce response size and request time limits.
 - **Backup and Export Files:** Default JSONL ledger backups and CSV reports are plain-text files. Backups contain the committed ledger history. You can choose age passphrase encryption for ledger backups. Encryption and decryption take place on your device. The passphrase for scheduled encrypted backups is encrypted with an Android Keystore key and stored in the app's private local storage. The ledger and backup files store the encryption preference. Please keep your passphrase secure. Manual exports and scheduled backups are written to locations you authorize. If you choose a directory managed by a cloud storage provider, that provider may synchronize the backup files according to its settings.
 
 ### 6. Data Retention & Deletion Policy

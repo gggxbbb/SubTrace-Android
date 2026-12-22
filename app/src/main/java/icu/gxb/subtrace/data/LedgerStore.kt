@@ -12,6 +12,7 @@ import icu.gxb.subtrace.data.eventlog.MergeChoice
 import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
+import icu.gxb.subtrace.domain.MarketQuoteEvidence
 import icu.gxb.subtrace.domain.Rate
 import java.io.File
 import java.math.BigDecimal
@@ -74,7 +75,9 @@ class LedgerStore private constructor(private val eventStore: EventLedgerStore) 
         eventStore.undoRevision(receipt, reviewCredentials)
 
     internal suspend fun currencyRequest(): CurrencyRequest = eventStore.currencyRequest()
-    internal suspend fun applyCurrencyQuotes(request: CurrencyRequest, quotes: Map<String, BigDecimal>): Set<String> = eventStore.applyCurrencyQuotes(request, quotes)
+    internal suspend fun applyCurrencyQuotes(request: CurrencyRequest, quotes: Map<String, BigDecimal>, evidence: MarketQuoteEvidence? = null): Set<String> = eventStore.applyCurrencyQuotes(request, quotes, evidence)
+    internal suspend fun prepareCurrencyQuote(request: CurrencyRequest, code: String, previous: Rate?, next: Rate): PreparedScreenChange? =
+        eventStore.prepareCurrencyQuote(request, code, previous, next)
 
     suspend fun previewRestore(revisionId: String, record: RecordRef? = null): RestorePreview = eventStore.previewRestore(revisionId, record)
     suspend fun restore(preview: RestorePreview, credentialsConfirmed: Boolean = false) = eventStore.restore(preview, credentialsConfirmed)

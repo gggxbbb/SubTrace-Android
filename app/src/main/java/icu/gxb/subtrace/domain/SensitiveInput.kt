@@ -1,8 +1,8 @@
 package icu.gxb.subtrace.domain
 
 private const val credentialLabel =
-    "(?:api[ _.-]*key|client[ _.-]*secret|access[ _.-]*token|refresh[ _.-]*token|" +
-        "auth[ _.-]*token|secret[ _.-]*key|private[ _.-]*key|password|passwd|token|" +
+    "(?:api[ _.-]*key|app[ _.-]*key|access[ _.-]*key|subscription[ _.-]*key|client[ _.-]*secret|access[ _.-]*token|refresh[ _.-]*token|" +
+        "auth[ _.-]*token|auth[ _.-]*key|secret[ _.-]*key|private[ _.-]*key|password|passwd|token|" +
         "密钥|私钥|密码|口令|令牌|访问令牌|恢复码|助记词)"
 
 private val markedCredential = Regex(
@@ -12,7 +12,7 @@ private val sensitiveFieldName = Regex("(?i)(?<![\\p{L}\\p{N}_])$credentialLabel
 private val privateKey = Regex("-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----")
 private val credentialUrl = Regex("""(?i)\b(?:https?://[^\s/?#@]+@|[a-z][a-z0-9+.-]*://[^\s/?#@:]+:[^\s/?#@]+@)""")
 private val webUrl = Regex("""(?i)\bhttps?://[^\s<>'"]+""")
-private val urlSensitiveParameter = Regex("""(?i)(?:^|&)(?:key|signature|sig|x-amz-signature|credential)=([^&]+)""")
+private val urlSensitiveParameter = Regex("""(?i)(?:^|&)(?:key|app[_.-]*id|auth|authorization|secret|signature|sig|x-amz-signature|credential)=([^&]+)""")
 private val authorizationHeader = Regex("""(?i)\bauthorization\h*:\h*(?:bearer|basic)\h+([A-Za-z0-9._~+/=-]+)""")
 private val knownCredential = Regex(
     """(?<![\w-])(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{50,}|xox[baprs]-[\w-]{15,}|""" +

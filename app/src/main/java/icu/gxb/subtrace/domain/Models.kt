@@ -28,6 +28,7 @@ data class Rate(
     val quotedIn: String = "CNY",
     val switches: List<CurrencySwitch> = emptyList(),
     val foreignUnitsPerBase: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val marketEvidence: MarketQuoteEvidence? = null,
 ) {
     init { require(quotedIn == currencyAfter(switches)) { "报价币种与主币种切换记录不一致" } }
 
@@ -36,6 +37,15 @@ data class Rate(
         val unit = openingUnitsPerCurrency(switches)
         return (if (foreignUnitsPerBase) unit.divide(value, 18, java.math.RoundingMode.HALF_UP)
             else unit.multiply(value).bounded()).plain()
+    }
+}
+
+@Serializable
+data class MarketQuoteEvidence(val quotedAt: String?, val fetchedAt: String, val source: String) {
+    init {
+        quotedAt?.let(java.time.OffsetDateTime::parse)
+        java.time.OffsetDateTime.parse(fetchedAt)
+        require(source.isNotBlank()) { "汇率报价来源不能为空" }
     }
 }
 

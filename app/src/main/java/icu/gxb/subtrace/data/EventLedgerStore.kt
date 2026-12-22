@@ -9,6 +9,8 @@ import android.util.AtomicFile
 import icu.gxb.subtrace.data.eventlog.*
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
+import icu.gxb.subtrace.domain.MarketQuoteEvidence
+import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.domain.UpgradeSource
 import icu.gxb.subtrace.platform.newId
 import java.io.File
@@ -139,7 +141,8 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
             view.rates.filterValues { it.automatic }, currencySettingVersions(current.ledger))
     }
 
-    suspend fun applyCurrencyQuotes(request: CurrencyRequest, quotes: Map<String, java.math.BigDecimal>): Set<String> = updateLock.withLock {
+    suspend fun applyCurrencyQuotes(request: CurrencyRequest, quotes: Map<String, java.math.BigDecimal>,
+        evidence: MarketQuoteEvidence? = null): Set<String> = updateLock.withLock {
         val current = ready()
         val view = screen(current.ledger)
         val versions = currencySettingVersions(current.ledger)
@@ -152,9 +155,21 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
             }
         }.keys
         if (eligible.isNotEmpty()) updateScreen(current, "刷新自动汇率", null) { state ->
-            state.copy(rates = state.rates + quotes.filterKeys { it in eligible }.mapValues { (code, amount) -> request.settings.rate(code, amount, true, true) })
+            state.copy(rates = state.rates + quotes.filterKeys { it in eligible }.mapValues { (code, amount) -> request.settings.rate(code, amount, true, true, evidence) })
         }
         eligible
+    }
+
+    suspend fun prepareCurrencyQuote(request: CurrencyRequest, code: String, previous: Rate?, next: Rate): PreparedScreenChange? {
+        val current = ready()
+        val view = screen(current.ledger)
+        val versions = currencySettingVersions(current.ledger)
+        require(request.datasetId == current.inspection.header.ledgerId && request.settings == view.fx && view.rates[code] == previous &&
+            current.inspection.revisions.any { it.header.id == request.head } &&
+            listOf("fx.source", "fx.switch", "fx.rate.${code.lowercase()}", "fx.auto.${code.lowercase()}").all { request.settingVersions[it] == versions[it] }) {
+            "汇率设置已经变更，请重新获取报价"
+        }
+        return prepareScreen(current, "保存 $code 汇率") { it.copy(rates = it.rates + (code to next)) }
     }
 
     private fun currencySettingVersions(ledger: CompiledLedger): Map<String, String> = buildMap {

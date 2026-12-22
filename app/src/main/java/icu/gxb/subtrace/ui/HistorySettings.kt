@@ -93,6 +93,7 @@ import icu.gxb.subtrace.data.RevisionAction
 import icu.gxb.subtrace.data.relatedPlanPayments
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BackupPolicy
+import icu.gxb.subtrace.domain.ReminderPolicy
 import icu.gxb.subtrace.data.StagedBackup
 import icu.gxb.subtrace.data.AgeBackupFiles
 import icu.gxb.subtrace.data.BackupPassphraseRequired
@@ -118,7 +119,7 @@ import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.SubscriptionCategory
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.platform.RenewalNotificationPermission
-import icu.gxb.subtrace.platform.RenewalReminders
+import icu.gxb.subtrace.platform.ReminderTiming
 import icu.gxb.subtrace.platform.rememberReminderPermission
 import icu.gxb.subtrace.platform.iconDescription
 import kotlinx.coroutines.Dispatchers
@@ -523,7 +524,7 @@ internal fun SettingsScreen(
 
     ScrollPage {
         ThemeSetting()
-        ReminderSettings()
+        ReminderSettings(state, actions)
         ExchangeSettings(state, actions)
         PreferenceSection("账本与备份") {
             SettingsAction("分类管理", 0, 6, icon = R.drawable.ic_filter_list, enabled = !actions.busy, onClick = showCategories)
@@ -640,17 +641,15 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReminderSettings() {
-    val context = LocalContext.current
-    var timing by remember(context) { mutableStateOf(RenewalReminders.timing(context)) }
+private fun ReminderSettings(state: LedgerState, actions: LedgerActions) {
+    val timing = ReminderTiming.from(state.reminderPolicy)
     var picking by rememberSaveable { mutableStateOf(false) }
     PreferenceSection("通知") {
         RenewalNotificationPermission(rememberReminderPermission(), count = 3)
         SettingsAction("提醒时间", 1, 3, value = timing.time.toString(), summary = "按设备当地时间发送") { picking = true }
         SegmentedListItem(
             checked = timing.afterExpiry, onCheckedChange = { checked ->
-                timing = timing.copy(afterExpiry = checked)
-                RenewalReminders.setTiming(context, timing)
+                actions.update("修改到期后提醒") { it.copy(reminderPolicy = it.reminderPolicy.copy(afterExpiry = checked)) }
             },
             shapes = ListItemDefaults.segmentedShapes(2, 3),
             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -663,8 +662,8 @@ private fun ReminderSettings() {
         AlertDialog(onDismissRequest = { picking = false }, title = { Text("提醒时间") },
             text = { TimeInput(picker) },
             confirmButton = { TextButton(onClick = {
-                timing = timing.copy(time = LocalTime.of(picker.hour, picker.minute))
-                RenewalReminders.setTiming(context, timing)
+                val seconds = LocalTime.of(picker.hour, picker.minute).toSecondOfDay()
+                actions.update("修改提醒时间") { it.copy(reminderPolicy = it.reminderPolicy.copy(secondsOfDay = seconds)) }
                 picking = false
             }) { Text("保存") } },
             dismissButton = { TextButton(onClick = { picking = false }) { Text("取消") } },
@@ -822,6 +821,7 @@ internal fun RecordKind.title(): String = when (this) {
     RecordKind.RATE -> "汇率"
     RecordKind.FX_SETTINGS -> "主币与汇率设置"
     RecordKind.BACKUP_SETTINGS -> "自动备份设置"
+    RecordKind.REMINDER_SETTINGS -> "提醒设置"
     RecordKind.PLAN_PRICE -> "套餐标准价"
     RecordKind.BUNDLE_RECEIPT -> "联合会员付款凭证"
 }
@@ -840,7 +840,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
-            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.PLAN_PRICE -> Unit
+            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.PLAN_PRICE, RecordKind.REMINDER_SETTINGS -> Unit
         }
     }
 }
@@ -862,6 +862,7 @@ internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): 
         RecordKind.RATE -> Json.decodeFromString<Rate>(payload).currency
         RecordKind.FX_SETTINGS -> Json.decodeFromString<FxSettings>(payload).baseCurrency
         RecordKind.BACKUP_SETTINGS -> "自动备份"
+        RecordKind.REMINDER_SETTINGS -> "提醒设置"
         RecordKind.PLAN_PRICE -> Json.decodeFromString<PriceHistoryRecord>(payload).let { "${it.planName} · ${dateText(it.price.from.day.toEpochDay())}" }
         RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).bundle.name
     }
@@ -874,7 +875,7 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>,
         RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE -> setOf("名称")
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
         RecordKind.RATE -> setOf("币种")
-        RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS -> emptySet()
+        RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.REMINDER_SETTINGS -> emptySet()
         RecordKind.PLAN_PRICE -> setOf("套餐", "生效日")
         RecordKind.BUNDLE_RECEIPT -> setOf("名称")
     }
@@ -995,6 +996,9 @@ private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef
     RecordKind.BACKUP_SETTINGS -> Json.decodeFromString<BackupPolicy>(payload).let {
         mapOf("自动备份" to if (it.enabled) "已启用" else "已关闭", "备份间隔" to "${it.intervalDays} 天", "保留数量" to "${it.retention} 份",
             "备份加密" to if (it.encrypted) "age 口令加密" else "明文")
+    }
+    RecordKind.REMINDER_SETTINGS -> Json.decodeFromString<ReminderPolicy>(payload).let {
+        mapOf("提醒时间" to LocalTime.ofSecondOfDay(it.secondsOfDay.toLong()).toString(), "到期后提醒" to if (it.afterExpiry) "已启用" else "已关闭")
     }
     RecordKind.PLAN_PRICE -> Json.decodeFromString<PriceHistoryRecord>(payload).let { record ->
         val price = record.price

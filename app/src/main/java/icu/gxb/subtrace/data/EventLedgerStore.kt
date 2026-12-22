@@ -84,6 +84,12 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     suspend fun prepareScreen(description: String, transform: (LedgerState) -> LedgerState): PreparedScreenChange? =
         prepareScreen(ready(), description, transform)
 
+    suspend fun prepareScreen(description: String, validate: (CompiledLedger) -> Unit, transform: (LedgerState) -> LedgerState): PreparedScreenChange? {
+        val current = ready()
+        validate(current.ledger)
+        return prepareScreen(current, description, transform)
+    }
+
     suspend fun preparePlanPrice(plan: LedgerId, term: BillingPeriod, effectiveDay: Long, original: RecordedAmount, value: Money?): PreparedScreenChange? {
         val current = ready()
         val date = today(current.ledger)

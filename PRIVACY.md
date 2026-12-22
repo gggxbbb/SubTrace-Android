@@ -29,7 +29,7 @@ SubTrace 是一款仅在本地设备运行的个人订阅账本应用。我们�
 您在 SubTrace 中创建和管理的所有内容均**仅在您的设备本地处理并存储**，包括：
 
 - 订阅条目、字段模板及其填写内容、付款与退款记录、服务周期及账本版本历史（存储在应用私有 JSONL 账本文件中）；
-- 自定义订阅图标、汇率配置与基准币种设置；
+- 自定义订阅图标、汇率配置、基准币种与提醒时间设置；
 - 本地外观偏好、通知投递状态、已关联应用的本地名称/图标缓存及汇率刷新状态（存储在应用私有本地存储中）。
 
 本应用不会将这些数据上传至开发者服务器。
@@ -41,7 +41,7 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
 1. **已安装应用可见性（`<queries>`，应用关联功能）**  
    SubTrace **未申请** `QUERY_ALL_PACKAGES` 权限，仅声明了面向桌面可启动应用（`ACTION_MAIN` / `CATEGORY_LAUNCHER`）的受限查询范围。当您主动选择将某笔订阅关联到已安装应用时，系统仅在本地读取应用名称和系统图标供您选择，并仅在本地缓存所选关联应用的图标与名称。已安装应用列表不会被收集、共享或传输至设备外部。
 2. **通知权限（`POST_NOTIFICATIONS`，可选）**  
-   仅用于通过 Android 本地后台任务（WorkManager）在您的设备上按计划发送订阅到期提醒。本应用不使用任何远程推送服务（如 FCM）。
+   仅用于通过 Android 本地后台任务（WorkManager）在您的设备上按计划发送订阅到期、权益变更及标准价变化等提醒。本应用不使用任何远程推送服务（如 FCM）。
 3. **系统图片选择器与文件选择器（Photo Picker / SAF）**  
    当您为订阅挑选自定义图片，或手动导出及导入 JSONL 账本备份与 CSV 报表时，本应用通过 Android 系统选择器访问您明确指定的图片或文件。定时备份需要您主动授权一个目录，应用在该目录内创建及验证备份，并按您设置的保留数量清理此前由本应用创建且已经验证的备份。您可以关闭定时备份或撤销目录授权。应用无需申请广泛的文件存储读写权限。
 4. **网络访问权限（`INTERNET`，仅用于可选的外币汇率获取）**  
@@ -113,7 +113,7 @@ SubTrace is a local-first personal subscription ledger app that operates directl
 All information you create and manage in SubTrace is **processed and stored exclusively on your device**, including:
 
 - Subscription entries, field templates and their values, payment and refund records, billing periods, and ledger version history (stored in the app's private local JSONL ledger file);
-- Custom subscription icons, exchange rate settings, and base currency configuration;
+- Custom subscription icons, exchange rate settings, base currency configuration, and reminder timing preferences;
 - Appearance preferences, local reminder delivery states, locally cached names/icons of linked apps, and exchange rate refresh status (stored in app-private local storage).
 
 None of this data is transmitted to the developer.
@@ -125,7 +125,7 @@ SubTrace follows the principle of least privilege and uses the following Android
 1. **Installed Apps Visibility (`<queries>`, App Linking Feature)**  
    SubTrace does **not** request the `QUERY_ALL_PACKAGES` permission. It declares only a scoped `<queries>` intent (`ACTION_MAIN` / `CATEGORY_LAUNCHER`) to list launchable apps locally when you choose to link a subscription to an installed app. This is used solely on-device to display app names and system icons for your selection and to cache the selected app's label/icon locally. Your installed apps list is never collected, shared, or transmitted off your device.
 2. **Notifications (`POST_NOTIFICATIONS`, Optional)**  
-   Used solely to deliver locally scheduled subscription renewal reminders via Android WorkManager. No remote push notification service (such as FCM) is used.
+   Used solely to deliver locally scheduled reminders about subscription expiry, entitlement changes, and standard price changes via Android WorkManager. No remote push notification service (such as FCM) is used.
 3. **System Photo Picker & Document Picker (Photo Picker / SAF)**  
    When selecting a custom subscription icon or manually exporting or importing JSONL backups and CSV reports, SubTrace uses Android's system pickers to access the image or file you choose. Scheduled backups require you to authorize a specific directory. In that directory, the app creates and verifies backups and removes older verified backups it created according to your retention setting. You can disable scheduled backups or revoke directory access. The app requires no broad storage permissions.
 4. **Internet Access (`INTERNET`, Optional Exchange Rate Fetching Only)**  

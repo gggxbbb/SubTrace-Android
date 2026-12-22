@@ -68,7 +68,7 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
         }.toMap()
         return LedgerState(subscriptions, payments, bundles, rates, fx, receipts,
             ledger.categories.values.associate { it.id.value to SubscriptionCategory(it.id.value, it.name) }, ledger.templates - domainFieldTemplate.id,
-            backupPolicy(ledger.settings))
+            backupPolicy(ledger.settings), reminderPolicy(ledger.settings))
     }
 
     private fun subscription(record: LedgerSubscription): Subscription {

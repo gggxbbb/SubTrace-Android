@@ -53,6 +53,10 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         if (policy.intervalDays != previousPolicy.intervalDays) add(SettingSet(BACKUP_INTERVAL, SettingValue.IntegerValue(policy.intervalDays)))
         if (policy.retention != previousPolicy.retention) add(SettingSet(BACKUP_RETENTION, SettingValue.IntegerValue(policy.retention)))
         if (policy.encrypted != previousPolicy.encrypted) add(SettingSet(BACKUP_ENCRYPTED, SettingValue.BooleanValue(policy.encrypted)))
+        val previousReminder = screen.reminderPolicy
+        val reminder = target.reminderPolicy
+        if (reminder.secondsOfDay != previousReminder.secondsOfDay) add(SettingSet(REMINDER_TIME, SettingValue.IntegerValue(reminder.secondsOfDay)))
+        if (reminder.afterExpiry != previousReminder.afterExpiry) add(SettingSet(REMINDER_AFTER_EXPIRY, SettingValue.BooleanValue(reminder.afterExpiry)))
         applyMetadata(target)
         for ((id, subscription) in target.subscriptions) {
             val old = screen.subscriptions[id]

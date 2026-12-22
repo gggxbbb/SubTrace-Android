@@ -32,6 +32,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
 
     fun compile(): CompiledLedger {
         backupPolicy(projection.settings)
+        reminderPolicy(projection.settings)
         for (fact in facts) {
             val price = fact.payload as? LedgerEventPayload.PlanPrice ?: continue
             require(price.plan in projection.plans) { "标准价引用的套餐不存在" }

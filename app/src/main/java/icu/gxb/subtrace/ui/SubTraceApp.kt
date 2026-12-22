@@ -140,8 +140,11 @@ import icu.gxb.subtrace.data.eventlog.backupPolicy
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.isInProgress
 import icu.gxb.subtrace.platform.ReminderDestination
+import icu.gxb.subtrace.platform.ReminderProof
 import icu.gxb.subtrace.platform.rememberReminderPermission
 import icu.gxb.subtrace.platform.matchesReminder
+import icu.gxb.subtrace.platform.matchesNotice
+import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.ExchangeUpdates
 import icu.gxb.subtrace.platform.AutomaticBackups
 import icu.gxb.subtrace.platform.rememberBusinessDay
@@ -166,7 +169,7 @@ internal enum class Page(val title: String) {
 
 @Serializable
 internal data class Screen(val page: Page, val id: String = "", val related: String = "", val renewalDay: Long? = null,
-                           val renewalProof: String? = null) : NavKey
+                           val renewalProof: ReminderProof? = null) : NavKey
 
 internal val LocalLedgerBottomInset = compositionLocalOf { 0.dp }
 
@@ -369,6 +372,7 @@ internal fun SubTraceApp(
     val tabStates = rememberSaveableStateHolder()
     val screen = stack.last() as Screen
     LaunchedEffect(state?.fx, state?.rates) { state?.let { ExchangeUpdates.schedule(context, it) } }
+    LaunchedEffect(state?.reminderPolicy) { if (state != null) RenewalReminders.schedule(context) }
     val backupDirectory by AutomaticBackups.state(context).collectAsStateWithLifecycle()
     val snackbar = actions.snackbar
     val scope = rememberCoroutineScope()
@@ -435,14 +439,21 @@ internal fun SubTraceApp(
     }
     LaunchedEffect(requestedSubscription) {
         if (requestedSubscription != null) {
+            val compiled = store.awaitCompiled()
+            val proof = requestedSubscription.renewalProof
+            if (proof != null && proof.ledgerId != compiled.facts.ledgerId.value) {
+                actions.tell("提醒所属账本已更换")
+                requestHandled()
+                return@LaunchedEffect
+            }
             val ledger = store.state.first()
             home = Page.SUBSCRIPTIONS
             val id = requestedSubscription.subscriptionId
+            if (proof != null && !compiled.matchesNotice(id, proof)) actions.tell("提醒对应的权益或日期已更新")
             val subscription = ledger.subscriptions[id]
             val detail = Screen(Page.SUBSCRIPTION, id)
             val day = requestedSubscription.registerFor
-            val proof = requestedSubscription.renewalProof
-            val register = day != null && ledger.matchesReminder(id, day, proof)
+            val register = day != null && compiled.matchesReminder(id, day, proof)
             val target = if (register) Screen(Page.EDIT_PAYMENT, related = id, renewalDay = day, renewalProof = proof) else detail
             if (subscriptions.last() != target) {
                 while (subscriptions.size > 1) subscriptions.removeAt(subscriptions.lastIndex)

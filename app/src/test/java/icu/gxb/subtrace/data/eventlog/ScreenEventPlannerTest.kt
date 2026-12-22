@@ -3,6 +3,7 @@ package icu.gxb.subtrace.data.eventlog
 import icu.gxb.subtrace.data.removePaymentWithUpgrades
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BackupPolicy
+import icu.gxb.subtrace.domain.ReminderPolicy
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.CycleUnit
@@ -30,6 +31,20 @@ import org.junit.rules.TemporaryFolder
 
 class ScreenEventPlannerTest {
     @get:Rule val folder = TemporaryFolder(File("build/screen-event-planner-tests").apply { mkdirs() })
+
+    @Test fun reminderPreferencesAreReplayedExportedAndRestored() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("reminder-policy.jsonl"), LedgerId(newId()))
+        repository.open()
+        val initialHead = requireNotNull(ready(repository).facts.head)
+        val policy = ReminderPolicy(secondsOfDay = 22 * 3600 + 15 * 60, afterExpiry = true)
+        commit(repository, state(repository).copy(reminderPolicy = policy))
+        val exported = repository.exportBackup(folder.root.resolve("reminder-policy-export.jsonl"))
+        assertEquals(policy, ScreenLedgerProjection(exported.compiled, day).state().reminderPolicy)
+        assertEquals(policy, reminderPolicy(ready(repository).settings))
+        val restore = requireNotNull(repository.previewRestore(initialHead, LocalDate.ofEpochDay(day)))
+        repository.commit(restore, credentialsConfirmed = true, warningsConfirmed = true)
+        assertEquals(ReminderPolicy(), state(repository).reminderPolicy)
+    }
 
     @Test fun backupPreferencesAreReplayedAndExportedWithoutDeviceAuthorization() = runBlocking {
         val repository = LedgerRepository(folder.root.resolve("backup-policy.jsonl"), LedgerId(newId()))
@@ -72,7 +87,7 @@ class ScreenEventPlannerTest {
         assertEquals(originalPrice, updated.facts.effectivePlanPrices().first { it.price.plan == plan }.fact.id)
         assertEquals(known("10"), queries.suggestPrice(plan, term, day)?.amount)
         assertEquals(known("25"), queries.suggestPrice(plan, term, day + 10)?.amount)
-        assertEquals(listOf(PriceIncrease(plan, day + 10, known("10"), known("25"))), queries.priceIncreases())
+        assertEquals(listOf(Triple(day + 10, known("10"), known("25"))), queries.priceIncreases().map { Triple(it.day, it.previous, it.current) })
         assertEquals("25", ScreenLedgerProjection(updated, day + 10).state().subscriptions.getValue(first.id).standardPrice?.amount)
         assertEquals(originalShares, updated.allocations.associate { it.destination.reference to it.amount })
         price(day + 20, known("30", "USD"))
@@ -84,7 +99,7 @@ class ScreenEventPlannerTest {
         assertEquals(known("30", "USD"), final.suggestPrice(plan, term, day + 20)?.amount)
         assertEquals(null, final.suggestPrice(plan, term, day + 40))
         assertEquals(known("40"), final.suggestPrice(plan, term, day + 60)?.amount)
-        assertEquals(listOf(PriceIncrease(plan, day + 10, known("10"), known("25"))), final.priceIncreases())
+        assertEquals(listOf(Triple(day + 10, known("10"), known("25"))), final.priceIncreases().map { Triple(it.day, it.previous, it.current) })
         assertEquals(originalShares, ready(repository).allocations.associate { it.destination.reference to it.amount })
     }
 

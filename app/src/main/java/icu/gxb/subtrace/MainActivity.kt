@@ -19,12 +19,15 @@ import androidx.lifecycle.lifecycleScope
 import icu.gxb.subtrace.platform.ObserveInstalledApps
 import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.ReminderDestination
+import icu.gxb.subtrace.platform.ReminderProof
 import icu.gxb.subtrace.ui.SubTraceApp
 import icu.gxb.subtrace.ui.SubTraceTheme
 import icu.gxb.subtrace.ui.ThemeChoice
 import icu.gxb.subtrace.ui.themeChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
 
 class MainActivity : ComponentActivity() {
     private val requestedSubscription = mutableStateOf<ReminderDestination?>(null)
@@ -92,8 +95,12 @@ class MainActivity : ComponentActivity() {
 
     private fun subscriptionFrom(intent: Intent): ReminderDestination? {
         val id = intent.getStringExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID) ?: return null
+        val proof = intent.getStringExtra(RenewalReminders.EXTRA_RENEWAL_PROOF)?.let { encoded ->
+            try { Json.decodeFromString<ReminderProof>(encoded) } catch (_: SerializationException) { return null }
+        }
+        if (intent.data?.authority == "notice" && proof == null) return null
         val registerFor = if (intent.action == RenewalReminders.REGISTER_RENEWAL && intent.hasExtra(RenewalReminders.EXTRA_RENEWAL_DAY))
             intent.getLongExtra(RenewalReminders.EXTRA_RENEWAL_DAY, Long.MIN_VALUE) else null
-        return ReminderDestination(id, registerFor, intent.getStringExtra(RenewalReminders.EXTRA_RENEWAL_PROOF))
+        return ReminderDestination(id, registerFor, proof)
     }
 }

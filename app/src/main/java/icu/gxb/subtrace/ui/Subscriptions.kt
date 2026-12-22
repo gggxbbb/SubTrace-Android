@@ -41,6 +41,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.BillingPeriod
+import icu.gxb.subtrace.data.eventlog.RecordedAmount
+import icu.gxb.subtrace.data.eventlog.effectivePlanPrices
+import icu.gxb.subtrace.data.eventlog.eventUnit
+import icu.gxb.subtrace.data.eventlog.priceOn
 import icu.gxb.subtrace.data.eventlog.LedgerQueries
 import icu.gxb.subtrace.data.eventlog.RemainingDaily
 import icu.gxb.subtrace.data.eventlog.RepositoryState
@@ -51,7 +56,6 @@ import icu.gxb.subtrace.domain.ServiceTerm
 import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.editableServiceDates
 import icu.gxb.subtrace.domain.includedInReports
-import icu.gxb.subtrace.domain.isEffectiveOn
 import icu.gxb.subtrace.domain.withStatus
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
@@ -96,18 +100,31 @@ internal fun SubscriptionDetail(
     val subscription = state.subscriptions[id] ?: return EmptyPage("找不到这笔订阅")
     val payments = remember(state.payments, id) { state.payments.values.filter { it.subscriptionId == id }.sortedByDescending(Payment::paidDay) }
     val periods = remember(subscription, payments) { PlanPeriods(subscription, payments) }
-    val expiry = Billing.expiry(subscription, payments, today)
-    val renewal = renewalSchedule(subscription, payments, today)
+    val compiled = (actions.store.repositoryStatus.collectAsStateWithLifecycle().value as? RepositoryState.Ready)?.ledger
+        ?: return EmptyPage("账本正在加载")
+    val queries = remember(compiled) { LedgerQueries(compiled) }
+    val owner = LedgerId(id)
+    val active = queries.activeOn(owner, today)
+    val expiry = queries.coverageEnd(owner, today)
+    val renewal = queries.renewalDate(owner, today)?.let { icu.gxb.subtrace.domain.RenewalSchedule(it, expiry == null) }
+    val nextStart = queries.nextServiceStart(owner, today).takeIf { !active && (expiry == null || expiry <= today) }
     val upcomingLifetime = periods.nextLifetime(today)
     val lifetime = periods.latestLifetime(today) ?: upcomingLifetime.takeIf { expiry == null && renewal == null }
     val editableLifetime = lifetime?.takeUnless { it.endDay?.let { end -> end <= today } == true }
-    val todayCost = Billing.costOn(subscription, payments, today)
-    val compiled = (actions.store.repositoryStatus.collectAsStateWithLifecycle().value as? RepositoryState.Ready)?.ledger
+    val todayCost = remember(queries, owner, today) { queries.costOn(owner, today) }
     val remaining by produceState<List<RemainingDaily>>(emptyList(), compiled, id, today) {
-        value = withContext(Dispatchers.Default) { compiled?.let { LedgerQueries(it).remainingDailySegments(LedgerId(id), today) }.orEmpty() }
+        value = withContext(Dispatchers.Default) { queries.remainingDailySegments(owner, today) }
     }
     val (shares, personal) = remember(payments) { payments.filter { it.amount != null || it.refund != null }.partition { it.source == PaymentSource.BUNDLE } }
     val currentPlan = Billing.currentPlanDetails(subscription, payments, today)
+    val currentPlanId = compiled.entitlements.values.filter { it.subscription == owner && it.activeOn(today) &&
+        compiled.plans[it.definition.plan]?.name == currentPlan.name }.maxByOrNull { it.definition.start }?.definition?.plan
+        ?: compiled.plans.values.firstOrNull { it.subscription == owner && it.name == currentPlan.name }?.id
+    val priceTerm = currentPlan.term?.let { BillingPeriod(it.unit.eventUnit(), it.count) }
+        ?: BillingPeriod(subscription.cycleUnit.eventUnit(), subscription.cycleCount)
+    val standard = remember(compiled, currentPlanId, priceTerm, today) {
+        currentPlanId?.let { compiled.facts.effectivePlanPrices().priceOn(it, priceTerm, today)?.price?.amount }
+    }
     val delete = rememberEntryDeletion(state, id, null, actions, "删除订阅", "删除订阅 ${subscription.name}",
         "已删除订阅", "从账本移除「${subscription.name}」及其服务记录。可以从修改历史恢复。", back) { current ->
         require(current.payments.values.none { it.subscriptionId == id && it.bundleId != null }) {
@@ -123,6 +140,8 @@ internal fun SubscriptionDetail(
                 if (currentPlan.name != subscription.name && currentPlan.name.isNotBlank()) Text(currentPlan.name)
                 if (lifetime != null) {
                     Text("终身权益 · ${servicePeriodText(lifetime.startDay, lifetime.endDay)}")
+                } else if (nextStart != null) {
+                    Text("已预购 · ${dateText(nextStart)} 开始")
                 } else if (expiry != null) {
                     Text("${dateText(expiry)} 到期")
                 } else if (renewal?.estimated == true && subscription.status == SubscriptionStatus.ACTIVE) {
@@ -138,9 +157,7 @@ internal fun SubscriptionDetail(
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (personal.isNotEmpty()) AmountFigure("已记录实付", displayAmount(state.fx.display(personal.sumOf(Billing::paidNet)), state.fx.baseCurrency), large = false)
                 if (shares.isNotEmpty()) AmountFigure("联合会员分摊", displayAmount(state.fx.display(shares.sumOf(Billing::paidNet)), state.fx.baseCurrency), large = false)
-                if (Billing.costSegments(subscription, payments, today, today + 1).isNotEmpty()) {
-                    DetailLine("今日已记录摊销", displayAmount(state.fx.display(todayCost), state.fx.baseCurrency))
-                }
+                todayCost?.let { DetailLine("今日已记录成本", ledgerValueText(it, state.fx.baseCurrency)) }
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -158,11 +175,12 @@ internal fun SubscriptionDetail(
             DetailLine("状态", when {
                 subscription.status != SubscriptionStatus.ACTIVE -> statusText(subscription.status)
                 lifetime?.endDay?.let { it <= today } == true -> "权益已结束"
-                lifetime != null && subscription.isEffectiveOn(today, payments) -> "今日有效"
+                lifetime != null && active -> "今日有效"
                 lifetime != null -> "等待服务开始"
+                nextStart != null -> "等待已购服务开始"
                 expiry == null -> "待登记服务区间"
                 expiry <= today -> "已到期"
-                subscription.isEffectiveOn(today, payments) -> "今日有效"
+                active -> "今日有效"
                 else -> "等待服务开始"
             })
             if (subscription.category.isNotEmpty()) DetailLine("分类", subscription.category)
@@ -174,7 +192,11 @@ internal fun SubscriptionDetail(
             currentPlan.term?.let { term ->
                 DetailLine("计费周期", cycleFrequency(term.unit, term.count))
             }
-            currentPlan.standardPrice?.let { DetailLine("标准价", moneyText(it)) }
+            if (standard != null) DetailLine("标准价", when (standard) {
+                is RecordedAmount.Known -> displayAmount(standard.value.number, standard.currency.value)
+                RecordedAmount.UserUnknown -> "未知"
+                RecordedAmount.Pending -> "待确认"
+            }) else currentPlan.standardPrice?.let { DetailLine("标准价", moneyText(it)) }
             remaining.filter { it.days > 0 }.forEachIndexed { index, metric ->
                 val daily = metric.cost.known.divide(BigDecimal.valueOf(metric.days), 18, RoundingMode.HALF_UP)
                 val amount = displayAmount(daily, state.fx.baseCurrency)
@@ -187,7 +209,7 @@ internal fun SubscriptionDetail(
             if (lifetime == null) DetailLine("到期提醒", subscription.remindDays.takeIf { it.isNotEmpty() }?.joinToString("、") { "${it} 天" } ?: "关闭")
         }
         SubscriptionFieldDetails(state, subscription)
-        compiled?.let { PlanPriceSettings(it, state, subscription, today, actions) }
+        PlanPriceSettings(compiled, state, subscription, today, actions)
         Section("服务记录")
         SubscriptionPayments(state, subscription, payments, actions) { navigate(Screen(Page.PAYMENT, it)) }
         SettingsGroup("管理") {

@@ -60,6 +60,7 @@ import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.domain.isBundleAllocation
 import icu.gxb.subtrace.domain.savePayment
 import icu.gxb.subtrace.platform.matchesReminder
+import icu.gxb.subtrace.platform.ReminderProof
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import icu.gxb.subtrace.platform.newId
@@ -184,7 +185,7 @@ internal fun compensationMethodText(method: UpgradeCompensationMethod): String =
 
 @Composable
 internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String, actions: LedgerActions, back: () -> Unit,
-    renewalDay: Long? = null, renewalProof: String? = null) {
+    renewalDay: Long? = null, renewalProof: ReminderProof? = null) {
     val payment = state.payments[id]
     if (id.isNotEmpty() && payment == null) return EmptyPage("找不到这笔服务记录")
     val subscription = state.subscriptions[payment?.subscriptionId ?: subscriptionId] ?: return EmptyPage("找不到这笔订阅")
@@ -362,12 +363,11 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     }
     val operationDescription = "$operation · ${subscription.name}"
     suspend fun prepare(preview: PlanChangePreview): PreparedScreenChange? =
-        actions.store.prepareScreen(operationDescription) { current ->
+        actions.store.prepareScreen(operationDescription, validate = { current ->
             require(renewalDay == null || current.matchesReminder(subscription.id, renewalDay, renewalProof)) {
                 "这期提醒已更新，请从订阅详情重新登记"
             }
-            preview.applyTo(current)
-        }
+        }, transform = preview::applyTo)
     val liveRow = if (upgrading && currentDraft && sourceError == null && planError == null && endError == null &&
         moneyError == null && refundError == null && refundDateError == null && compensationError == null && referenceError == null && creditError == null) makeRow() else null
     var livePrepared by remember(state, compiled, liveRow) { mutableStateOf<PreparedScreenChange?>(null) }
@@ -562,7 +562,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         }
         BindFormSave {
             submitted = true
-            if (renewalDay != null && !state.matchesReminder(subscription.id, renewalDay, renewalProof)) {
+            if (renewalDay != null && compiled?.matchesReminder(subscription.id, renewalDay, renewalProof) != true) {
                 actions.tell("这期提醒已更新，请从订阅详情重新登记")
                 return@BindFormSave
             }

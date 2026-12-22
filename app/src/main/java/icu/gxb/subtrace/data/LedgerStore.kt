@@ -61,6 +61,9 @@ class LedgerStore private constructor(private val eventStore: EventLedgerStore) 
     internal suspend fun prepareScreen(description: String, transform: (LedgerState) -> LedgerState): PreparedScreenChange? =
         eventStore.prepareScreen(description, transform)
 
+    internal suspend fun prepareScreen(description: String, validate: (CompiledLedger) -> Unit, transform: (LedgerState) -> LedgerState): PreparedScreenChange? =
+        eventStore.prepareScreen(description, validate, transform)
+
     internal suspend fun preparePlanPrice(plan: LedgerId, term: BillingPeriod, effectiveDay: Long, original: RecordedAmount, value: Money?): PreparedScreenChange? =
         eventStore.preparePlanPrice(plan, term, effectiveDay, original, value)
 

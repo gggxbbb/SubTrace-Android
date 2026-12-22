@@ -3,6 +3,7 @@ package icu.gxb.subtrace.data.eventlog
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
+import kotlinx.serialization.Serializable
 
 internal data class RemainingDaily(val covered: DayRange, val days: Long, val cost: LedgerValue, val planned: Boolean) {
     val daily: BigDecimal? get() = if (cost.complete && days > 0) cost.known.divide(BigDecimal.valueOf(days), 18, RoundingMode.HALF_UP) else null
@@ -17,26 +18,31 @@ internal data class LedgerReport(val interval: DayRange, val cash: LedgerValue, 
 
 internal data class RenewalSuggestion(val amount: RecordedAmount.Known, val on: Long, val fromStandardPrice: Boolean)
 
-internal data class PriceIncrease(val plan: LedgerId, val day: Long, val previous: RecordedAmount.Known, val current: RecordedAmount.Known)
+internal data class PriceIncrease(val plan: LedgerId, val day: Long, val previous: RecordedAmount.Known, val current: RecordedAmount.Known,
+    val fact: LedgerId)
 
-internal enum class LedgerNoticeKind { RENEWAL, EXPIRY, TRIAL_END, FIRST_CHARGE, GRACE_END, ADDON_END, PRICE_INCREASE }
-internal data class LedgerNotice(val subscription: LedgerId, val fact: LedgerId, val day: Long, val kind: LedgerNoticeKind)
+@Serializable
+internal enum class LedgerNoticeKind { RENEWAL, ESTIMATED_RENEWAL, EXPIRY, TRIAL_END, FIRST_CHARGE, GRACE_END, ADDON_END, PRICE_INCREASE, SERVICE_START, PAUSE_END, PLAN_CHANGE }
+internal data class LedgerNotice(val subscription: LedgerId, val fact: LedgerId, val version: LedgerId, val day: Long, val kind: LedgerNoticeKind)
 
 internal class LedgerQueries(private val ledger: CompiledLedger) {
     private val entitlements = ledger.entitlements.values.groupBy { it.subscription }
+    private val allocationsBySubscription = ledger.allocations.mapNotNull { allocation ->
+        allocation.destination.reference?.let(ledger.entitlements::get)?.subscription?.let { it to allocation }
+    }.groupBy({ it.first }, { it.second })
     private val costsByEntitlement = ledger.costs.groupBy { it.entitlement }
     private val costsBySubscription = ledger.costs.groupBy { ledger.entitlements.getValue(it.entitlement).subscription }
     private val adjustmentsBySubscription = ledger.entries.filter { it.kind in setOf(AllocationTargetKind.LOSS,
         AllocationTargetKind.REFUND_ADJUSTMENT, AllocationTargetKind.EXCHANGE_ADJUSTMENT) }.groupBy { it.subscription }
     private val renewalChanges = ledger.facts.activeFacts.mapNotNull { fact ->
         when (val payload = fact.payload) {
-            is LedgerEventPayload.RenewalCancel -> payload.subscription to (payload.effective.day.toEpochDay() to false)
-            is LedgerEventPayload.RenewalResume -> payload.subscription to (payload.effective.day.toEpochDay() to true)
+            is LedgerEventPayload.RenewalCancel -> payload.subscription to Triple(payload.effective.day.toEpochDay(), fact.position, false)
+            is LedgerEventPayload.RenewalResume -> payload.subscription to Triple(payload.effective.day.toEpochDay(), fact.position, true)
             else -> null
         }
     }.groupBy({ it.first }, { it.second })
-    private val estimatedSchedules = ledger.facts.activeFacts.mapNotNull { it.payload as? LedgerEventPayload.PlanSchedule }
-        .filter { it.estimated }.groupBy { it.subscription }
+    private val schedules = ledger.facts.activeFacts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanSchedule)?.let { fact to it } }
+        .groupBy { it.second.subscription }
     private val prices = ledger.facts.effectivePlanPrices()
 
     fun priceHistory(subscription: LedgerId): List<EffectivePlanPrice> = prices.filter { ledger.plans[it.price.plan]?.subscription == subscription }
@@ -84,30 +90,61 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
         val record = requireNotNull(ledger.subscriptions[subscription])
         if (record.archived || record.removed) return false
         val changes = renewalChanges[subscription].orEmpty().filter { it.first <= today }
-        return changes.sortedBy { it.first }.lastOrNull()?.second ?: true
+        return changes.maxWithOrNull(compareBy({ it.first }, { it.second }))?.third ?: true
     }
+
+    private fun primary(subscription: LedgerId) = entitlements[subscription].orEmpty().filter { it.definition.coverage == CoverageKind.PRIMARY }
+
+    private fun primaryRanges(subscription: LedgerId): List<DayRange> = primary(subscription).mapNotNull { timeline ->
+        if (timeline.lifetime) null else timeline.actualEnd?.takeIf { it > timeline.definition.start }?.let { DayRange(timeline.definition.start, it) }
+    }.unionRanges()
 
     fun coverageEnd(subscription: LedgerId, today: Long): Long? {
-        val own = entitlements[subscription].orEmpty().filter { it.definition.coverage == CoverageKind.PRIMARY }
-        if (own.any { it.lifetime && it.activeOn(today) }) return null
-        val ranges = own.filter { !it.lifetime }.map { DayRange(it.definition.start, requireNotNull(it.actualEnd)) }.unionRanges()
-        return ranges.firstOrNull { it.end > today }?.end ?: ranges.lastOrNull()?.end
+        if (primary(subscription).any { it.lifetime && it.definition.start <= today && (it.actualEnd == null || it.actualEnd > today) }) return null
+        val ranges = primaryRanges(subscription)
+        return ranges.firstOrNull { today in it.start until it.end }?.end ?: ranges.lastOrNull { it.end <= today }?.end
     }
 
+    fun nextServiceStart(subscription: LedgerId, today: Long): Long? = listOfNotNull(
+        primaryRanges(subscription).firstOrNull { it.start > today }?.start,
+        primary(subscription).filter { it.lifetime && it.definition.start > today }.minOfOrNull { it.definition.start },
+    ).minOrNull()
+
+    private fun effectiveSchedule(subscription: LedgerId, today: Long): Pair<EffectiveFact, LedgerEventPayload.PlanSchedule>? =
+        schedules[subscription].orEmpty().filter { it.second.from.day.toEpochDay() <= today }
+            .maxWithOrNull(compareBy({ it.second.from.day }, { it.first.position }))
+
     fun estimatedRenewalDate(subscription: LedgerId, today: Long): Long? =
-        estimatedSchedules[subscription].orEmpty().filter { it.from.day.toEpochDay() <= today }.maxByOrNull { it.from.day }
+        effectiveSchedule(subscription, today)?.second?.takeIf { it.estimated }
             ?.let { schedule -> schedule.term.endFrom(schedule.anchor.origin.day, schedule.anchor).toEpochDay() }
 
     fun renewalDate(subscription: LedgerId, today: Long): Long? {
-        if (entitlements[subscription].orEmpty().any { it.lifetime && it.activeOn(today) }) return null
-        return coverageEnd(subscription, today) ?: estimatedRenewalDate(subscription, today)
+        if (primary(subscription).any { it.lifetime && it.definition.start <= today && (it.actualEnd == null || it.actualEnd > today) }) return null
+        return coverageEnd(subscription, today) ?: if (primary(subscription).isEmpty()) estimatedRenewalDate(subscription, today) else null
     }
+
+    private fun notice(subscription: LedgerId, fact: LedgerId, day: Long, kind: LedgerNoticeKind): LedgerNotice =
+        LedgerNotice(subscription, fact, ledger.facts.facts.getValue(fact).version, day, kind)
 
     fun notices(today: Long): List<LedgerNotice> = buildList {
         for ((id, subscription) in ledger.subscriptions) {
             if (subscription.archived || subscription.removed) continue
-            val end = renewalDate(id, today)
-            if (end != null) add(LedgerNotice(id, id, end, if (renewalEnabled(id, today)) LedgerNoticeKind.RENEWAL else LedgerNoticeKind.EXPIRY))
+            val end = coverageEnd(id, today)
+            val next = nextServiceStart(id, today)
+            if (end != null && end >= today - 7 && (end >= today || next == null)) {
+                val ending = primary(id).filter { !it.lifetime && it.actualEnd == end }.maxWithOrNull(compareBy({ it.definition.start }, { it.id.value }))
+                if (ending != null && ending.definition.source !in setOf(EntitlementSource.TRIAL, EntitlementSource.GRACE)) {
+                    add(notice(id, ending.id, end, if (renewalEnabled(id, today)) LedgerNoticeKind.RENEWAL else LedgerNoticeKind.EXPIRY))
+                }
+            } else if (end == null && primary(id).isEmpty() && renewalEnabled(id, today)) {
+                val schedule = effectiveSchedule(id, today)
+                val estimate = estimatedRenewalDate(id, today)
+                if (schedule != null && estimate != null && estimate >= today - 7) add(notice(id, schedule.first.id, estimate, LedgerNoticeKind.ESTIMATED_RENEWAL))
+            }
+            if (next != null) {
+                val starting = primary(id).filter { it.definition.start == next }.minByOrNull { it.id.value }
+                if (starting != null) add(notice(id, starting.id, next, LedgerNoticeKind.SERVICE_START))
+            }
         }
         for (timeline in ledger.entitlements.values) {
             val subscription = ledger.subscriptions.getValue(timeline.subscription)
@@ -118,16 +155,47 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
                 timeline.definition.coverage == CoverageKind.ADDON -> LedgerNoticeKind.ADDON_END
                 else -> null
             }
-            if (kind != null) add(LedgerNotice(timeline.subscription, timeline.id, requireNotNull(timeline.actualEnd), kind))
+            if (kind != null && requireNotNull(timeline.actualEnd) >= today - 7) add(notice(timeline.subscription, timeline.id, timeline.actualEnd, kind))
             if (timeline.definition.source == EntitlementSource.TRIAL && renewalEnabled(timeline.subscription, today)) {
                 val trial = ledger.facts.facts.getValue(timeline.id).payload as LedgerEventPayload.EntitlementTrial
-                trial.firstChargeDate?.let { add(LedgerNotice(timeline.subscription, timeline.id, it.day.toEpochDay(), LedgerNoticeKind.FIRST_CHARGE)) }
+                val paid = allocationsBySubscription[timeline.subscription].orEmpty().any { allocation ->
+                    val target = allocation.destination.reference?.let { ledger.entitlements[it] }
+                    val cash = ledger.cash.getValue(allocation.cash)
+                    target?.subscription == timeline.subscription && target.definition.plan == (trial.convertsTo ?: trial.plan) &&
+                        target.definition.source == EntitlementSource.GRANT && target.definition.start >= requireNotNull(timeline.actualEnd) &&
+                        cash.on >= timeline.definition.start && cash.original is RecordedAmount.Known
+                }
+                if (!paid) trial.firstChargeDate?.takeIf { it.day.toEpochDay() >= today - 7 }
+                    ?.let { add(notice(timeline.subscription, timeline.id, it.day.toEpochDay(), LedgerNoticeKind.FIRST_CHARGE)) }
             }
         }
-        for (price in priceIncreases()) if (price.day >= today) {
+        for (price in priceIncreases()) if (price.day >= today - 7) {
             val plan = ledger.plans.getValue(price.plan)
             val subscription = ledger.subscriptions.getValue(plan.subscription)
-            if (!subscription.archived && !subscription.removed) add(LedgerNotice(plan.subscription, plan.id, price.day, LedgerNoticeKind.PRICE_INCREASE))
+            if (!subscription.archived && !subscription.removed) add(notice(plan.subscription, price.fact, price.day, LedgerNoticeKind.PRICE_INCREASE))
+        }
+        val resumes = ledger.facts.activeFacts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.EntitlementResume)?.let { it.pause to it.on.day.toEpochDay() } }
+            .groupBy({ it.first }, { it.second }).mapValues { (_, days) -> days.min() }
+        for (fact in ledger.facts.activeFacts) {
+            val pause = fact.payload as? LedgerEventPayload.EntitlementPause ?: continue
+            val timeline = ledger.entitlements.getValue(pause.entitlement)
+            val subscription = ledger.subscriptions.getValue(timeline.subscription)
+            val resumed = resumes[fact.id]
+            val end = resumed ?: pause.end.day.toEpochDay()
+            if (!subscription.removed && !subscription.archived && end >= today && (timeline.actualEnd == null || end < timeline.actualEnd)) {
+                add(notice(timeline.subscription, fact.id, end, LedgerNoticeKind.PAUSE_END))
+            }
+        }
+        for ((id, entries) in schedules) {
+            val subscription = ledger.subscriptions.getValue(id)
+            if (subscription.archived || subscription.removed) continue
+            val dates = entries.groupBy { it.second.from }.values.map { versions -> versions.maxBy { it.first.position } }.sortedBy { it.second.from.day }
+            for ((previous, next) in dates.zipWithNext()) {
+                val day = next.second.from.day.toEpochDay()
+                if (day >= today && (next.second.plan != previous.second.plan || next.second.term != previous.second.term)) {
+                    add(notice(id, next.first.id, day, LedgerNoticeKind.PLAN_CHANGE))
+                }
+            }
         }
     }.distinct().sortedWith(compareBy({ it.day }, { it.subscription.value }, { it.kind }))
 
@@ -156,7 +224,7 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
                 val earlier = previous.price.amount as? RecordedAmount.Known ?: return@mapNotNull null
                 val later = current.price.amount as? RecordedAmount.Known ?: return@mapNotNull null
                 if (later.currency == earlier.currency && later.value.number > earlier.value.number)
-                    PriceIncrease(current.price.plan, current.price.from.day.toEpochDay(), earlier, later) else null
+                    PriceIncrease(current.price.plan, current.price.from.day.toEpochDay(), earlier, later, current.fact.id) else null
             }
         }.sortedWith(compareBy({ it.day }, { it.plan.value }))
     }

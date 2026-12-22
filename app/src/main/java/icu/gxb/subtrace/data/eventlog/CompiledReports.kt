@@ -29,7 +29,8 @@ internal fun compiledOverview(ledger: CompiledLedger, state: LedgerState, today:
     val active = state.subscriptions.values.filter { it.status != SubscriptionStatus.ARCHIVED && queries.activeOn(LedgerId(it.id), today) }.mapTo(mutableSetOf()) { it.id }
     val renewals = state.subscriptions.values.filter { queries.renewalEnabled(LedgerId(it.id), today) }.mapNotNull { subscription ->
         val id = LedgerId(subscription.id)
-        queries.renewalDate(id, today)?.let { Renewal(subscription, it, queries.coverageEnd(id, today) == null) }
+        queries.renewalDate(id, today)?.takeUnless { it < today && queries.nextServiceStart(id, today) != null }
+            ?.let { Renewal(subscription, it, queries.coverageEnd(id, today) == null) }
     }.sortedWith(compareBy(Renewal::day, { it.subscription.name }, { it.subscription.id }))
     return Overview(monthly.baseCurrency, recent.days.last().amortized, monthly.totalPaid, monthly.totalPaid - previous.totalPaid, recent, active,
         renewals.filter { it.day in (today + 1)..(today + 30) }, renewals.lastOrNull { it.day <= today }, monthly,

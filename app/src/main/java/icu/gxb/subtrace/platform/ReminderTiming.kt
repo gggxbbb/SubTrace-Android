@@ -1,10 +1,12 @@
 package icu.gxb.subtrace.platform
 
+import icu.gxb.subtrace.domain.ReminderPolicy
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.Instant
 
 internal data class ReminderTiming(val time: LocalTime, val afterExpiry: Boolean) {
+    fun toPolicy() = ReminderPolicy(time.toSecondOfDay(), afterExpiry)
     fun nextScan(now: ZonedDateTime): ZonedDateTime {
         val date = now.toLocalDate()
         val target = date.atTime(time).atZone(now.zone)
@@ -29,5 +31,6 @@ internal data class ReminderTiming(val time: LocalTime, val afterExpiry: Boolean
     companion object {
         const val OVERDUE = -1
         val DEFAULT_TIME: LocalTime = LocalTime.of(9, 0)
+        fun from(policy: ReminderPolicy) = ReminderTiming(LocalTime.ofSecondOfDay(policy.secondsOfDay.toLong()), policy.afterExpiry)
     }
 }

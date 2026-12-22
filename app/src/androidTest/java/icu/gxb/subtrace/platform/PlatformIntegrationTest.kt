@@ -25,6 +25,14 @@ import androidx.work.Data
 import androidx.work.workDataOf
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
+import icu.gxb.subtrace.data.eventlog.BillingPeriod
+import icu.gxb.subtrace.data.eventlog.CurrencyCode
+import icu.gxb.subtrace.data.eventlog.DecimalValue
+import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.LedgerNoticeKind
+import icu.gxb.subtrace.data.eventlog.LedgerQueries
+import icu.gxb.subtrace.data.eventlog.PeriodUnit
+import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.CycleUnit
@@ -37,6 +45,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -110,10 +119,11 @@ class PlatformIntegrationTest {
         val id = newId()
         val subscription = Subscription(id = id, name = "通知验证", startDay = today - 20, mode = TrackingMode.MANUAL)
         val payment = Payment(newId(), id, today - 20, today - 20, today + 2, null)
-        val tag = "subtrace://renewal/$id/${today + 2}/3"
-        val overdueTag = "subtrace://renewal/$id/${today - 2}/-1"
         val originalTiming = RenewalReminders.timing(context)
         LedgerStore.open(context).use { store ->
+            val ledgerId = store.awaitCompiled().facts.ledgerId.value
+            val tag = renewalTag(ledgerId, id, today + 2, 3)
+            val overdueTag = renewalTag(ledgerId, id, today - 2, -1)
             store.update("添加通知验证记录") {
                 it.copy(subscriptions = it.subscriptions + (id to subscription), payments = it.payments + (payment.id to payment))
             }
@@ -156,7 +166,7 @@ class PlatformIntegrationTest {
         val due = today + 2
         val subscription = Subscription(id, "预计提醒验证", startDay = due - 10, cycleUnit = CycleUnit.DAY,
             cycleCount = 10, standardPrice = Money("12", "CNY"), estimateFirstRenewal = true)
-        val tag = "subtrace://renewal/$id/$due/3"
+        val tag = renewalTag(store.awaitCompiled().facts.ledgerId.value, id, due, 3)
         store.update("添加预计提醒验证记录") { it.copy(subscriptions = it.subscriptions + (id to subscription)) }
         try {
             runWorker()
@@ -219,9 +229,9 @@ class PlatformIntegrationTest {
         val lite = Payment(newId(), sub.id, today - 10, today - 10, due, Money("12", "CNY"), planName = "Lite")
         val standard = Payment(newId(), sub.id, today, today + 1, due, planName = "Standard",
             upgrade = PlanUpgrade(lite.id, "Lite"))
-        val tag = "subtrace://renewal/" + sub.id + "/" + due + "/3"
         val original = RenewalReminders.timing(context)
         LedgerStore.open(context).use { store ->
+            val tag = renewalTag(store.awaitCompiled().facts.ledgerId.value, sub.id, due, 3)
             store.update("登记通知核对所用的权益") {
                 it.copy(subscriptions = it.subscriptions + (sub.id to sub), payments = it.payments + (lite.id to lite))
             }
@@ -248,8 +258,12 @@ class PlatformIntegrationTest {
                         compose.onAllNodesWithText("编辑").fetchSemanticsNodes().isNotEmpty() &&
                             compose.onAllNodesWithText("保存").fetchSemanticsNodes().isEmpty()
                     }
-                    assertFalse(store.state.first().matchesReminder(sub.id, due))
-                    assertTrue(store.state.first().matchesReminder(sub.id, due, standard.id))
+                    val compiled = store.awaitCompiled()
+                    val oldProof = Json.decodeFromString<ReminderProof>(requireNotNull(first.extras.getString(RenewalReminders.EXTRA_RENEWAL_PROOF)))
+                    val newProof = Json.decodeFromString<ReminderProof>(requireNotNull(refreshed.extras.getString(RenewalReminders.EXTRA_RENEWAL_PROOF)))
+                    assertFalse(compiled.matchesReminder(sub.id, due, oldProof))
+                    assertEquals(standard.id, newProof.fact)
+                    assertTrue(compiled.matchesReminder(sub.id, due, newProof))
                     sendFromForeground(activity, refreshed.actions.single().actionIntent)
                     compose.waitUntil(10_000) {
                         compose.onAllNodesWithText("本次实付（可留空）").fetchSemanticsNodes().isNotEmpty()
@@ -288,10 +302,10 @@ class PlatformIntegrationTest {
         val sub = Subscription(id, "延时提醒验证", startDay = due - 10, cycleUnit = CycleUnit.DAY, cycleCount = 10,
             estimateFirstRenewal = true)
         val payment = Payment(newId(), id, sub.startDay, sub.startDay, due, Money("15", "CNY"))
-        val tag = "subtrace://renewal/$id/$due/3"
         val work = workDataOf(RenewalReminders.DAILY to true, RenewalReminders.SCHEDULED_AT to target.toInstant().toEpochMilli())
-        fun displayed(): Notification? = manager.activeNotifications.singleOrNull { it.tag == tag }?.notification
         LedgerStore.open(context).use { store ->
+            val tag = renewalTag(store.awaitCompiled().facts.ledgerId.value, id, due, 3)
+            fun displayed(): Notification? = manager.activeNotifications.singleOrNull { it.tag == tag }?.notification
             try {
                 RenewalReminders.setTiming(context, timing)
                 store.update("添加延时提醒验证订阅") { it.copy(subscriptions = it.subscriptions + (id to sub)) }
@@ -323,6 +337,59 @@ class PlatformIntegrationTest {
                     it.copy(subscriptions = it.subscriptions - id, payments = it.payments - payment.id)
                 }
                 RenewalReminders.setTiming(context, original)
+            }
+        }
+    }
+
+    @Test
+    fun typedPriceAndPrepaidStartNoticesValidateTheirLedgerAndCancelWhenPriceIsCorrected() = runBlocking {
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val originalTiming = RenewalReminders.timing(context)
+        val today = BeijingCalendar.today()
+        val due = today + 2
+        val subscription = Subscription(newId(), "权益提醒验证", startDay = today - 10, standardPrice = Money("10", "CNY"))
+        val expired = Payment(newId(), subscription.id, today - 10, today - 10, today - 2, Money("10", "CNY"))
+        val future = Payment(newId(), subscription.id, today - 4, due, due + 30, Money("10", "CNY"))
+        LedgerStore.open(context).use { store ->
+            val tags = mutableSetOf<String>()
+            try {
+                RenewalReminders.setTiming(context, ReminderTiming(LocalTime.MIDNIGHT, false))
+                store.update("登记预购提醒验收权益") { state -> state.copy(subscriptions = state.subscriptions + (subscription.id to subscription),
+                    payments = state.payments + (expired.id to expired) + (future.id to future)) }
+                val plan = store.awaitCompiled().plans.values.single { it.subscription == LedgerId(subscription.id) }.id
+                suspend fun price(value: String) {
+                    val original = RecordedAmount.Known(DecimalValue(value), CurrencyCode("CNY"))
+                    val prepared = requireNotNull(store.preparePlanPrice(plan, BillingPeriod(PeriodUnit.MONTH, 1), due, original, Money(value, "CNY")))
+                    store.commitPrepared(prepared, null)
+                }
+                price("20")
+                val compiled = store.awaitCompiled()
+                val notices = LedgerQueries(compiled).notices(today).filter { it.subscription.value == subscription.id }
+                val upcoming = notices.single { it.kind == LedgerNoticeKind.SERVICE_START }
+                val increase = notices.single { it.kind == LedgerNoticeKind.PRICE_INCREASE }
+                val startTag = reminderTag(compiled.facts.ledgerId.value, upcoming, 3)
+                val priceTag = reminderTag(compiled.facts.ledgerId.value, increase, 3)
+                tags.addAll(listOf(startTag, priceTag))
+                runWorker()
+                for (tag in tags) {
+                    val notification = manager.activeNotifications.single { it.tag == tag }.notification
+                    assertEquals(0, notification.actions?.size ?: 0)
+                    val proof = Json.decodeFromString<ReminderProof>(requireNotNull(notification.extras.getString(RenewalReminders.EXTRA_RENEWAL_PROOF)))
+                    assertTrue(compiled.matchesNotice(subscription.id, proof, today))
+                    assertFalse(compiled.matchesNotice(subscription.id, proof.copy(ledgerId = newId()), today))
+                }
+                assertEquals(future.id, upcoming.fact.value)
+                assertTrue(notices.none { it.kind == LedgerNoticeKind.RENEWAL })
+                price("5")
+                runWorker()
+                assertFalse(manager.activeNotifications.any { it.tag == priceTag })
+                assertTrue(manager.activeNotifications.any { it.tag == startTag })
+            } finally {
+                tags.forEach { manager.cancel(it, 0) }
+                store.update("清理权益提醒验收记录") { it.copy(subscriptions = it.subscriptions - subscription.id,
+                    payments = it.payments - expired.id - future.id) }
+                RenewalReminders.setTiming(context, originalTiming)
             }
         }
     }

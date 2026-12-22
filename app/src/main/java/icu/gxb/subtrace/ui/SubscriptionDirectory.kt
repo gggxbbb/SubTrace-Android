@@ -111,14 +111,15 @@ internal data class SubscriptionRow(
     val lifetime: Payment? = null,
     val dailyUnknown: Boolean = false,
     val monthlyUnknown: Boolean = false,
+    val nextStartDay: Long? = null,
 ) {
-    val attentionDay: Long? get() = estimatedDay ?: expiry
+    val attentionDay: Long? get() = nextStartDay?.takeIf { !activeToday } ?: estimatedDay ?: expiry
 
     fun matches(filter: SubscriptionFilter, today: Long): Boolean = when (filter) {
         SubscriptionFilter.ALL, SubscriptionFilter.UNKNOWN -> subscription.status != SubscriptionStatus.ARCHIVED
         SubscriptionFilter.ACTIVE -> activeToday
         SubscriptionFilter.DUE -> subscription.status == SubscriptionStatus.ACTIVE && expiry != null && expiry in (today + 1)..(today + 14)
-        SubscriptionFilter.EXPIRED -> subscription.status == SubscriptionStatus.ACTIVE &&
+        SubscriptionFilter.EXPIRED -> subscription.status == SubscriptionStatus.ACTIVE && nextStartDay == null &&
             (expiry?.let { it <= today } == true || lifetime?.endDay?.let { it <= today } == true)
         SubscriptionFilter.CANCELLED -> subscription.status == SubscriptionStatus.CANCELLED
         SubscriptionFilter.ARCHIVED -> subscription.status == SubscriptionStatus.ARCHIVED
@@ -162,7 +163,8 @@ internal fun directoryContent(compiled: CompiledLedger, today: Long): DirectoryC
         val month = monthly[subscription.id]
         SubscriptionRow(subscription, expiry, daily?.known, month?.sumOf { it.cost }, subscription.id in overview.activeIds,
             renewal.takeIf { expiry == null && queries.renewalEnabled(id, today) }, record,
-            daily?.complete == false, month?.any { it.unknownCount > 0 } == true)
+            daily?.complete == false, month?.any { it.unknownCount > 0 } == true,
+            queries.nextServiceStart(id, today).takeIf { subscription.id !in overview.activeIds })
     }
     return DirectoryContent(overview, rows)
 }
@@ -411,6 +413,7 @@ private fun subscriptionRowSummary(row: SubscriptionRow, today: Long, selected: 
         row.lifetime?.endDay?.let { it <= today } == true -> "终身权益已结束 · ${dateText(requireNotNull(row.lifetime.endDay))}"
         row.lifetime?.startDay?.let { it > today } == true -> "终身权益 · ${dateText(row.lifetime.startDay)} 生效"
         row.lifetime != null -> "终身权益"
+        row.nextStartDay != null -> "已预购 · ${dateText(row.nextStartDay)} 开始"
         row.estimatedDay != null -> "预计续费 · ${dateText(row.estimatedDay)}"
         expiry == null -> "待登记到期日"
         expiry < today -> "已到期 · ${dateText(expiry)}"

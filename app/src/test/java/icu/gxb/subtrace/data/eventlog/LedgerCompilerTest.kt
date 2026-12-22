@@ -2,6 +2,8 @@ package icu.gxb.subtrace.data.eventlog
 
 import icu.gxb.subtrace.platform.newId
 import icu.gxb.subtrace.domain.Reports
+import icu.gxb.subtrace.platform.matchesNotice
+import icu.gxb.subtrace.platform.proof
 import java.math.BigDecimal
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
@@ -69,6 +71,51 @@ class LedgerCompilerTest {
         assertEquals(next.epoch, segments[1].covered.start)
         assertTrue(segments[1].planned)
         equal(BigDecimal("5"), requireNotNull(segments[1].daily))
+    }
+
+    @Test fun typedNoticesIdentifyExactEntitlementsAndSeparateFutureStartsFromExpiredService() {
+        val account = Scenario()
+        val start = date("2027-01-01")
+        val trialOwner = account.subscription("试用")
+        val trialPlan = account.plan(trialOwner)
+        val trial = account.add(LedgerEventPayload.EntitlementTrial(trialOwner, trialPlan, start, date("2027-01-05"),
+            firstChargeDate = date("2027-01-05"), firstCharge = known("20")))
+        val graceOwner = account.subscription("宽限")
+        val gracePlan = account.plan(graceOwner)
+        val grace = account.add(LedgerEventPayload.EntitlementGrace(graceOwner, gracePlan, start, date("2027-01-06"), RecordedAmount.UserUnknown))
+        val owner = account.subscription("短期服务")
+        val plan = account.plan(owner)
+        val otherPlan = account.plan(owner)
+        val first = account.purchase(owner, plan, start, date("2027-01-10"), "100")
+        val pause = account.add(LedgerEventPayload.EntitlementPause(first, date("2027-01-02"), date("2027-01-04"), PauseMode.FREEZE))
+        val addon = account.add(LedgerEventPayload.EntitlementGrant(owner, plan, EntitlementKind.FINITE, start, date("2027-01-06"), coverage = CoverageKind.ADDON))
+        val future = account.purchase(owner, plan, date("2027-01-15"), date("2027-01-20"), "50", start)
+        val term = BillingPeriod(PeriodUnit.MONTH, 1)
+        account.add(LedgerEventPayload.PlanPrice(plan, start, known("10"), term))
+        val price = account.add(LedgerEventPayload.PlanPrice(plan, date("2027-01-07"), known("12"), term))
+        account.add(LedgerEventPayload.PlanSchedule(owner, plan, start, term, CycleAnchor(start, 1)))
+        val change = account.add(LedgerEventPayload.PlanSchedule(owner, otherPlan, date("2027-01-08"), term, CycleAnchor(date("2027-01-08"), 8)))
+        val compiled = account.compile()
+        val queries = LedgerQueries(compiled)
+        val today = date("2027-01-02").epoch
+        val notices = queries.notices(today).associateBy { it.kind }
+        assertEquals(trial, notices.getValue(LedgerNoticeKind.TRIAL_END).fact)
+        assertEquals(trial, notices.getValue(LedgerNoticeKind.FIRST_CHARGE).fact)
+        assertEquals(grace, notices.getValue(LedgerNoticeKind.GRACE_END).fact)
+        assertEquals(first, notices.getValue(LedgerNoticeKind.RENEWAL).fact)
+        assertEquals(addon, notices.getValue(LedgerNoticeKind.ADDON_END).fact)
+        assertEquals(pause, notices.getValue(LedgerNoticeKind.PAUSE_END).fact)
+        assertEquals(price, notices.getValue(LedgerNoticeKind.PRICE_INCREASE).fact)
+        assertEquals(change, notices.getValue(LedgerNoticeKind.PLAN_CHANGE).fact)
+        assertEquals(future, notices.getValue(LedgerNoticeKind.SERVICE_START).fact)
+        val proof = notices.getValue(LedgerNoticeKind.RENEWAL).proof(compiled)
+        assertTrue(compiled.matchesNotice(owner.value, proof, today))
+        assertFalse(compiled.matchesNotice(owner.value, proof.copy(ledgerId = newId()), today))
+        val gap = date("2027-01-12").epoch
+        assertEquals(date("2027-01-10").epoch, queries.coverageEnd(owner, gap))
+        assertEquals(date("2027-01-15").epoch, queries.nextServiceStart(owner, gap))
+        assertFalse(queries.notices(gap).any { it.subscription == owner && it.kind == LedgerNoticeKind.RENEWAL })
+        assertTrue(queries.notices(gap).any { it.subscription == owner && it.kind == LedgerNoticeKind.SERVICE_START && it.fact == future })
     }
 
     @Test fun dayUpgradeSeparatesPaidPeriodAndCreditedExtensionAndRecognizesLoss() {

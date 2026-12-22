@@ -207,6 +207,9 @@ internal data class FactVoid(val target: LedgerId, val expected: LedgerId, val r
 @Serializable @SerialName("fact.adopt")
 internal data class FactAdopt(val target: LedgerId, val from: LedgerId, val expected: LedgerId, val base: LedgerId? = null) : LedgerEventPayload
 
+@Serializable @SerialName("fact.recover")
+internal data class FactRecover(val target: LedgerId, val from: LedgerId, val expected: LedgerId) : LedgerEventPayload
+
 @Serializable @SerialName("revision.restore")
 internal data class RevisionRestore(val source: LedgerId, val records: List<LedgerId>? = null) : LedgerEventPayload
 

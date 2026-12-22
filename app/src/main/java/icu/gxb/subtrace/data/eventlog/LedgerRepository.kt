@@ -107,10 +107,10 @@ internal class LedgerRepository(
     }
 
     private fun prepare(base: RepositoryState.Ready, description: String, date: LocalDate, events: List<FactEvent>,
-        action: JournalAction = JournalAction.UPDATE, source: String? = null): LedgerPreview? {
+        action: JournalAction = JournalAction.UPDATE, source: String? = null, historical: CompiledLedger? = null): LedgerPreview? {
         if (events.isEmpty()) return null
         val revision = revision(base.inspection, description, date, events, action, source)
-        val result = LedgerCompiler.apply(base.ledger, revision)
+        val result = LedgerCompiler.apply(base.ledger, revision, historical = historical)
         if (result.facts.facts == base.ledger.facts.facts) return null
         val transaction = JournalTransaction(newId(), base.inspection.head, revision.header.id, listOf(revision))
         val credentials = credentialsChanged(base.ledger, result)
@@ -181,9 +181,9 @@ internal class LedgerRepository(
                 LedgerImportKind.OLDER -> {
                     val source = requireNotNull(incoming.compiled.facts.head)
                     val ids = base.ledger.facts.facts.keys + incoming.compiled.facts.facts.keys
-                    val changes = ids.mapNotNull { id -> difference(base.ledger.facts.facts[id], incoming.compiled.facts.facts[id], id) }
+                    val changes = ids.mapNotNull { id -> difference(base.ledger.facts.facts[id], incoming.compiled.facts.facts[id], id, source) }
                     if (changes.isEmpty()) null else prepare(base, "恢复备份版本", date,
-                        listOf(event(RevisionRestore(source))) + changes, JournalAction.RESTORE, source.value)
+                        listOf(event(RevisionRestore(source))) + changes, JournalAction.RESTORE, source.value, incoming.compiled)
                 }
                 LedgerImportKind.DIVERGED -> {
                     val ancestor = compile(base.inspection, requireNotNull(common).value)
@@ -262,11 +262,11 @@ internal class LedgerRepository(
             val target = compile(base.inspection, source.value)
             val ids = selected ?: (base.ledger.facts.facts.keys + target.facts.facts.keys)
             val changes = ids.mapNotNull { id ->
-                difference(base.ledger.facts.facts[id], target.facts.facts[id], id)
+                difference(base.ledger.facts.facts[id], target.facts.facts[id], id, source)
             }
             if (changes.isEmpty()) return@withLock null
             prepare(base, "恢复历史版本", date, listOf(event(RevisionRestore(source, selected?.toList()))) + changes,
-                JournalAction.RESTORE, source.value)
+                JournalAction.RESTORE, source.value, target)
         }
     }
 
@@ -291,10 +291,10 @@ internal class LedgerRepository(
         }
     }
 
-    private fun difference(current: EffectiveFact?, target: EffectiveFact?, id: LedgerId): FactEvent? {
+    private fun difference(current: EffectiveFact?, target: EffectiveFact?, id: LedgerId, source: LedgerId? = null): FactEvent? {
         if (current == target || current?.payload == target?.payload && current?.active == target?.active) return null
         if (target == null || !target.active) return if (current?.active == true) event(FactVoid(id, current.version, "恢复历史状态")) else null
-        require(current != null) { "目标事实不在当前分支中，需要先合并历史" }
+        if (current == null) return event(FactRecover(id, requireNotNull(source) { "找不到恢复来源版本" }, target.version))
         return event(FactCorrect(id, current.version, LedgerEventCodec.encode(id, target.payload).data, target.eventType.takeIf { it != current.eventType }))
     }
 

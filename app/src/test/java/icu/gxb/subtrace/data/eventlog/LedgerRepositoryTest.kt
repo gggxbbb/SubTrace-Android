@@ -288,6 +288,12 @@ class LedgerRepositoryTest {
         assertEquals("备份名称", profile.name)
         assertEquals("续费套餐", profile.note)
         assertEquals(listOf(2, 1), profile.remindDays)
+        val remoteHead = requireNotNull(source.compiled.facts.head)
+        val remoteProfile = source.compiled.subscriptions.getValue(subscription).profile
+        local.commit(requireNotNull(local.previewRestore(remoteHead, day)))
+        assertEquals(remoteProfile, ready(local).ledger.subscriptions.getValue(subscription).profile)
+        local.open()
+        assertEquals(remoteProfile, ready(local).ledger.subscriptions.getValue(subscription).profile)
         directory.deleteRecursively()
         Unit
     }

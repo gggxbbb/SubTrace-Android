@@ -286,17 +286,18 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         } else {
             historyRecords = repository.historyRevisions { inspection, revisions ->
                 val states = mutableMapOf<String, Pair<CompiledFacts, LedgerState>>()
-                val remaining = inspection.revisions.flatMap { it.header.parents }.groupingBy { it }.eachCount().toMutableMap()
+                val remaining = inspection.revisions.flatMap { it.header.replayDependencies() }.groupingBy { it }.eachCount().toMutableMap()
                 val result = mutableListOf<Revision>()
                 for (entry in revisions) {
                     val parent = entry.header.parents.firstOrNull()?.let(states::getValue)
                     val secondary = entry.header.parents.getOrNull(1)?.let(states::getValue)
-                    val facts = FactCompiler.apply(parent?.first ?: CompiledFacts(current.ledger.facts.ledgerId), entry, secondary?.first)
+                    val historical = entry.header.source?.takeIf { entry.header.action == JournalAction.RESTORE }?.let(states::getValue)
+                    val facts = FactCompiler.apply(parent?.first ?: CompiledFacts(current.ledger.facts.ledgerId), entry, secondary?.first, historical?.first)
                     val compiled = LedgerCompiler.compile(facts)
                     val projected = screen(compiled)
                     result.add(revision(entry.header, parent?.second ?: LedgerState(), projected))
                     if (remaining.getOrDefault(entry.header.id, 0) > 0) states[entry.header.id] = facts to projected
-                    for (id in entry.header.parents) {
+                    for (id in entry.header.replayDependencies()) {
                         val count = remaining.getValue(id) - 1
                         if (count == 0) { remaining.remove(id); states.remove(id) } else remaining[id] = count
                     }

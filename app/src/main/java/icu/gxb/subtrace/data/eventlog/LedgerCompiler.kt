@@ -8,8 +8,8 @@ import icu.gxb.subtrace.domain.currencyFractionDigits
 internal object LedgerCompiler {
     fun compile(facts: CompiledFacts): CompiledLedger = LedgerCostCompiler(LedgerProjection(facts)).compile()
 
-    fun apply(parent: CompiledLedger, revision: JournalRevision, secondary: CompiledLedger? = null): CompiledLedger =
-        compile(FactCompiler.apply(parent.facts, revision, secondary?.facts))
+    fun apply(parent: CompiledLedger, revision: JournalRevision, secondary: CompiledLedger? = null, historical: CompiledLedger? = null): CompiledLedger =
+        compile(FactCompiler.apply(parent.facts, revision, secondary?.facts, historical?.facts))
 }
 
 private class LedgerCostCompiler(private val projection: LedgerProjection) {

@@ -36,6 +36,8 @@ internal data class RevisionHeader(
     val source: String? = null,
 )
 
+internal fun RevisionHeader.replayDependencies(): List<String> = (parents + listOfNotNull(source.takeIf { action == JournalAction.RESTORE })).distinct()
+
 @Serializable
 internal data class JournalRevision(val header: RevisionHeader, val events: List<FactEvent>)
 

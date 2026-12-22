@@ -36,7 +36,7 @@ internal class FactCompileException(val revision: String, val event: String?, me
 
 /** 根据指定版本归约不可变事实。业务计算从有效事实构建独立的权益和金额索引。 */
 internal object FactCompiler {
-    fun apply(parent: CompiledFacts, revision: JournalRevision, secondary: CompiledFacts? = null): CompiledFacts {
+    fun apply(parent: CompiledFacts, revision: JournalRevision, secondary: CompiledFacts? = null, historical: CompiledFacts? = null): CompiledFacts {
         val header = revision.header
         require(header.parents.size == if (parent.head == null) 0 else if (secondary == null) 1 else 2) { "修改版本的父版本数量无效" }
         require(header.parents.firstOrNull() == parent.head?.value) { "修改版本与主父版本不一致" }
@@ -82,6 +82,14 @@ internal object FactCompiler {
                         val previous = facts[target.id]
                         facts[target.id] = if (previous == null) target else target.copy(previousVersions =
                             target.previousVersions.add(previous.version).addAll(previous.previousVersions).remove(target.version))
+                    }
+                    is FactRecover -> {
+                        val source = requireNotNull(historical) { "找不到恢复来源版本" }
+                        require(header.action == JournalAction.RESTORE && header.source == payload.from.value &&
+                            source.head == payload.from && source.ledgerId == parent.ledgerId) { "事实恢复来源不一致" }
+                        val target = requireNotNull(source.facts[payload.target]) { "来源版本缺少待恢复事实" }
+                        require(target.active && target.version == payload.expected && target.id !in facts && target.id != initializer) { "待恢复事实已改变" }
+                        facts[target.id] = target.copy(version = eventId, position = position, previousVersions = target.previousVersions.add(target.version))
                     }
                     is RevisionRestore -> {
                         require(header.action == JournalAction.RESTORE && header.source == payload.source.value) { "恢复来源与修改版本不一致" }
@@ -132,7 +140,7 @@ internal object FactCompiler {
             require(headers.isEmpty()) { "非空账本缺少活动版本头" }
             return CompiledFacts(ledgerId)
         }
-        val remaining = headers.flatMap(RevisionHeader::parents).groupingBy { it }.eachCount().toMutableMap()
+        val remaining = headers.flatMap(RevisionHeader::replayDependencies).groupingBy { it }.eachCount().toMutableMap()
         val states = mutableMapOf<String, CompiledFacts>()
         var selected: CompiledFacts? = null
         val input = revisions.iterator()
@@ -142,10 +150,11 @@ internal object FactCompiler {
             require(revision.header == header) { "修改版本元数据与索引不一致" }
             val parent = header.parents.firstOrNull()?.let(states::getValue) ?: CompiledFacts(ledgerId)
             val second = header.parents.getOrNull(1)?.let(states::getValue)
-            val compiled = apply(parent, revision, second)
+            val historical = header.source?.takeIf { header.action == JournalAction.RESTORE }?.let(states::getValue)
+            val compiled = apply(parent, revision, second, historical)
             if (compiled.head == head) selected = compiled
             if (remaining.getOrDefault(header.id, 0) > 0) states[header.id] = compiled
-            for (parentId in header.parents) {
+            for (parentId in header.replayDependencies()) {
                 val count = remaining.getValue(parentId) - 1
                 if (count == 0) {
                     remaining.remove(parentId)

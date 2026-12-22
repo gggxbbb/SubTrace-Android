@@ -35,6 +35,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
+import icu.gxb.subtrace.data.eventlog.LedgerId
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.DirectoryPreferences
 import icu.gxb.subtrace.domain.Money
@@ -589,6 +590,52 @@ class SubscriptionFlowTest {
             } finally {
                 runBlocking { store.update("清理升级验收订阅") { it.copy(subscriptions = it.subscriptions - id,
                     payments = it.payments.filterValues { entry -> entry.subscriptionId != id }) } }
+            }
+        }
+    }
+
+    @Test
+    fun specifiesTwoSourceTransfersAndRetainsThePreparedReview() {
+        val day = BeijingCalendar.today()
+        val id = newId()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            val state = runBlocking { store.awaitState() }
+            val currency = state.fx.baseCurrency
+            val subscription = Subscription(id, "双权益验收 ${id.takeLast(8)}", startDay = day - 10)
+            val first = Payment(newId(), id, day - 10, day - 10, day + 10, state.money("100", currency, null), planName = "当前权益")
+            val next = Payment(newId(), id, day - 1, day + 10, day + 30, state.money("100", currency, null), planName = "预购权益")
+            runBlocking { store.update("登记双权益验收订阅") { it.copy(subscriptions = it.subscriptions + (id to subscription), payments = it.payments + listOf(first, next).associateBy(Payment::id)) } }
+            try {
+                waitForDirectory()
+                val row = hasText(subscription.name) and hasClickAction()
+                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                compose.onNode(row).performClick()
+                clickText("记一笔")
+                clickText("折算升级")
+                clickText("折算哪一笔权益")
+                clickText("当前权益 · ${dateText(first.startDay)} 至 ${dateText(first.endDay!!)}")
+                clickText("预购权益 · ${dateText(next.startDay)} 至 ${dateText(next.endDay!!)}")
+                enterText("新套餐名称", "新套餐")
+                clickText("一个月")
+                enterText("本次实付（可留空）", "200")
+                clickText("折算补偿方式")
+                clickText("金额抵扣")
+                enterText("商户抵扣金额", "130")
+                clickText("旧权益转入分配")
+                clickText("分别指定转入金额")
+                enterText("当前权益 · ${dateText(first.startDay)} 转入金额（$currency）", "30")
+                enterText("预购权益 · ${dateText(next.startDay)} 转入金额（$currency）", "100")
+                clickText("保存")
+                waitFor("核对服务变更")
+                compose.activityRule.scenario.recreate()
+                clickText("确认保存")
+                compose.waitUntil(15_000) { runBlocking { store.awaitCompiled() }.upgrades.any { it.sources.any { part -> part.entitlement.value == first.id } } }
+                val result = runBlocking { store.awaitCompiled() }.upgrades.single { it.sources.any { part -> part.entitlement == LedgerId(first.id) } }
+                assertEquals(0, result.sources.single { it.entitlement.value == first.id }.transferred.known.compareTo(first.amount!!.base.toBigDecimal() * "0.3".toBigDecimal()))
+                assertEquals(0, result.sources.single { it.entitlement.value == next.id }.loss.known.signum())
+            } finally {
+                runBlocking { store.update("清理双权益验收订阅") { it.copy(subscriptions = it.subscriptions - id, payments = it.payments.filterValues { record -> record.subscriptionId != id }) } }
             }
         }
     }

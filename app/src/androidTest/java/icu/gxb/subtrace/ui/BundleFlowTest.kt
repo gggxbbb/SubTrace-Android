@@ -302,6 +302,7 @@ class BundleFlowTest {
         find(hasText(zero)).assertIsDisplayed()
         checkLedger(name, "100", "0")
         click("保存")
+        compose.activityRule.scenario.recreate()
         click("确认分摊")
         find(hasText("修改历史") and hasClickAction()).assertIsDisplayed()
         checkLedger(name, "0", "100")

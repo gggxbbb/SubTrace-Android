@@ -91,6 +91,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -194,6 +195,7 @@ internal class LedgerActions(
         private set
     var reminderPermissionRequested by mutableStateOf(false)
         private set
+    val formReviews = mutableStateMapOf<String, Pair<PreparedScreenChange, String>>()
     private var feedback: Job? = null
 
     class BackRequest(val tab: Page, val screen: Screen)
@@ -290,6 +292,12 @@ internal class LedgerActions(
     suspend fun savePreparedWithUndo(prepared: PreparedScreenChange, message: String, done: () -> Unit, warningsConfirmed: Boolean = false) {
         val receipt = store.commitPrepared(prepared, warningsConfirmed) { confirmCredentials(it) }
         finishWithUndo(receipt, message, done)
+    }
+
+    suspend fun savePrepared(prepared: PreparedScreenChange, warningsConfirmed: Boolean = false, done: () -> Unit) {
+        store.commitPrepared(prepared, warningsConfirmed) { confirmCredentials(it) }
+        changed()
+        done()
     }
 
     private fun finishWithUndo(receipt: RevisionReceipt, message: String, done: () -> Unit) {

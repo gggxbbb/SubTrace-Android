@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -51,7 +52,7 @@ import icu.gxb.subtrace.data.eventlog.RemainingDaily
 import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.data.eventlog.RefundPurpose
 import icu.gxb.subtrace.data.eventlog.totalValue
-import icu.gxb.subtrace.data.PlanChangePreview
+import icu.gxb.subtrace.data.PreparedScreenChange
 import icu.gxb.subtrace.data.previewPlanChange
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.ServiceTerm
@@ -352,17 +353,21 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     GuardFormBack(id, actions.busy, back, name, category, linkedPackage, chosenIcon, standard, standardCurrency, standardBase,
         reminderDays, paidDay, startOverride, endOverride, termUnit, amount, currency, base, firstSource, plan, templateId, fieldValues, lifetime,
         cashMode, pendingReminder)
-    var confirmation by remember(id) { mutableStateOf<Pair<PlanChangePreview, String>?>(null) }
-    suspend fun commit(preview: PlanChangePreview) {
-        val description = if (existing == null) "新建订阅 ${name.trim()}" else "编辑订阅 ${name.trim()}"
-        actions.commit(description) { current -> preview.applyTo(current) }
-        actions.changed()
-        val saved = preview.after.subscriptions.getValue(subscriptionId)
-        val rows = preview.after.payments.values.filter { it.subscriptionId == subscriptionId }
-        if (pendingReminder != null || saved.status == SubscriptionStatus.ACTIVE && saved.remindDays.isNotEmpty() && renewalSchedule(saved, rows, today) != null) {
-            actions.requestReminderPermission()
+    val confirmation = actions.formReviews[entryId]
+    var awaitingReview by rememberSaveable(id) { mutableStateOf(false) }
+    LaunchedEffect(awaitingReview, confirmation) {
+        if (awaitingReview && confirmation == null) { awaitingReview = false; actions.tell("请重新预览订阅变更") }
+    }
+    suspend fun commit(prepared: PreparedScreenChange, confirmed: Boolean = false) {
+        val ledger = prepared.preview.result
+        val owner = LedgerId(subscriptionId)
+        val saved = ledger.subscriptions.getValue(owner)
+        actions.savePrepared(prepared, confirmed) {
+            if (pendingReminder != null || !saved.archived && saved.profile.remindDays.isNotEmpty() && LedgerQueries(ledger).renewalDate(owner, today) != null) {
+                actions.requestReminderPermission()
+            }
+            back()
         }
-        back()
     }
     ScrollPage {
         FormGroup {
@@ -484,15 +489,25 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                         saved.copy(payments = migrated + (entry.id to entry))
                     } else saved
                 }
-                val message = preview.describeEntries(preview.affectedPaymentIds).takeIf { preview.requiresReview }.orEmpty()
-                if (message.isBlank()) commit(preview) else confirmation = preview to message
+                val description = if (existing == null) "新建订阅 ${name.trim()}" else "编辑订阅 ${name.trim()}"
+                val prepared = actions.store.prepareScreen(description, transform = preview::applyTo)
+                if (prepared == null) { back(); return@run }
+                val message = buildList {
+                    if (preview.requiresReview) add(prepared.describeEntries(preview.affectedPaymentIds))
+                    addAll(prepared.preview.warnings.map { it.message })
+                }.filter(String::isNotBlank).joinToString("\n")
+                if (message.isBlank()) commit(prepared) else {
+                    actions.formReviews[entryId] = prepared to message
+                    awaitingReview = true
+                }
             }
         }
     }
     confirmation?.let { (preview, detail) ->
-        ConfirmDialog("核对服务变更", detail, "确认保存", { confirmation = null }) {
-            confirmation = null
-            actions.run { commit(preview) }
+        ConfirmDialog("核对服务变更", detail, "确认保存", { awaitingReview = false; actions.formReviews.remove(entryId) }) {
+            awaitingReview = false
+            actions.formReviews.remove(entryId)
+            actions.run { commit(preview, true) }
         }
     }
 }

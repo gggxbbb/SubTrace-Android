@@ -73,6 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.PlanChangePreview
+import icu.gxb.subtrace.data.PreparedScreenChange
 import icu.gxb.subtrace.data.previewBundleChange
 import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
@@ -398,7 +399,11 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             add("移除 · ${state.subscriptions.getValue(removed).name}")
         }
     }
-    var reviewStamp by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    val review = actions.formReviews[purchaseId]
+    var awaitingReview by rememberSaveable(id) { mutableStateOf(false) }
+    LaunchedEffect(awaitingReview, review) {
+        if (awaitingReview && review == null) { awaitingReview = false; actions.tell("请重新预览联合会员变更") }
+    }
     fun prepare(): PlanChangePreview {
         val bundle = Bundle(purchaseId, name.trim(), state.money(amount, currency, base, existing?.total),
             paid, start, end.takeUnless { allLifetime }, existing?.archived ?: false, rule)
@@ -423,10 +428,8 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             Billing.saveBundle(current.applyFormCategories(state, choices.values), bundle, currentParts, refundExcesses)
         }
     }
-    fun save(preview: PlanChangePreview) {
-        val description = if (existing == null) "新建联合会员" else "编辑联合会员"
-        actions.update("$description ${name.trim()}", done = back, transform = preview::applyTo)
-    }
+    suspend fun save(prepared: PreparedScreenChange, confirmed: Boolean = false) =
+        actions.savePrepared(prepared, confirmed, back)
 
     ScrollPage {
         FormGroup {
@@ -495,35 +498,34 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             }
             var preview: PlanChangePreview? = null
             val failure = inputError { preview = prepare() }
-            if (failure != null) actions.tell(failure) else {
+            if (failure != null) actions.tell(failure) else actions.run {
                 val draft = requireNotNull(preview)
-                if (changes.isEmpty() && !draft.requiresReview) save(draft)
-                else reviewStamp = fingerprint(Json.encodeToString(state))
+                val description = if (existing == null) "新建联合会员" else "编辑联合会员"
+                val prepared = actions.store.prepareScreen("$description ${name.trim()}", transform = draft::applyTo)
+                if (prepared == null) { back(); return@run }
+                if (changes.isEmpty() && !draft.requiresReview && prepared.preview.warnings.isEmpty()) save(prepared)
+                else {
+                    val details = buildList {
+                        addAll(changes)
+                        for (paymentId in draft.affectedPaymentIds) {
+                            val old = draft.before.payments[paymentId] ?: continue
+                            val updated = draft.after.payments[paymentId] ?: continue
+                            if (old.upgrade != null && updated.upgrade == null) add("「${old.planName}」保留为独立服务记录，原套餐抵扣转入修改历史。")
+                        }
+                        if (draft.requiresReview) add(prepared.describeEntries(draft.affectedPaymentIds))
+                        addAll(prepared.preview.warnings.map { it.message })
+                    }.filter(String::isNotBlank).joinToString("\n")
+                    actions.formReviews[purchaseId] = prepared to details
+                    awaitingReview = true
+                }
             }
         }
     }
-    if (reviewStamp != null) {
-        val preview = remember(state, reviewStamp) {
-            if (fingerprint(Json.encodeToString(state)) == reviewStamp) prepare() else null
-        }
-        if (preview == null) {
-            LaunchedEffect(reviewStamp) { reviewStamp = null; actions.tell("账本已更新，请重新预览") }
-        } else {
-            val details = buildList {
-                addAll(changes)
-                for (id in preview.affectedPaymentIds) {
-                    val old = preview.before.payments[id] ?: continue
-                    val entry = preview.after.payments[id] ?: continue
-                    if (old.upgrade != null && entry.upgrade == null) {
-                        add("「${old.planName}」保留为独立服务记录，原套餐抵扣转入修改历史。")
-                    }
-                }
-                if (preview.requiresReview) add(preview.describeEntries(preview.effects.mapTo(mutableSetOf()) { it.paymentId }))
-            }
-            ConfirmDialog("确认调整分摊", details.filter(String::isNotBlank).joinToString("\n"), "确认分摊", { reviewStamp = null }) {
-                reviewStamp = null
-                save(preview)
-            }
+    review?.let { (prepared, details) ->
+        ConfirmDialog("确认调整分摊", details, "确认分摊", { awaitingReview = false; actions.formReviews.remove(purchaseId) }) {
+            awaitingReview = false
+            actions.formReviews.remove(purchaseId)
+            actions.run { save(prepared, true) }
         }
     }
     if (choosing) {

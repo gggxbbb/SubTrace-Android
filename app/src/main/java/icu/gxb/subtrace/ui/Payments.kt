@@ -414,7 +414,11 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         paidDay, startOverride, endOverride, termUnit, termCount, upgradeRequested, sourceKey, previousPlanOverride, nextPlan,
         credit, creditCurrency, creditBase, invoice, lifetime, refundDay, compensationMethod, compensatedDays, referencePrice, referenceCurrency,
         referenceBase, resetRenewalAnchor, onlyCompensatedDuration, additionalSourceKeys, cashMode, pendingReminder, specifyTransfers, transferInputs)
-    var review by remember(id) { mutableStateOf<Pair<PreparedScreenChange, String>?>(null) }
+    val review = actions.formReviews[entryId]
+    var awaitingReview by rememberSaveable(id) { mutableStateOf(false) }
+    LaunchedEffect(awaitingReview, review) {
+        if (awaitingReview && review == null) { awaitingReview = false; actions.tell("请重新预览服务变更") }
+    }
     val operation = when {
         payment != null -> "编辑服务记录"
         lifetime -> "终身买断"
@@ -678,8 +682,11 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                 val shown = livePrepared?.takeIf { row == liveRow }
                 val prepared = shown ?: prepare(draft)
                 if (prepared == null) { back(); return@run }
-                if (draft.requiresReview || (payment?.amount != null && row.amount == null) || (upgrading && shown == null)) {
-                    review = prepared to prepared.describeEntries(draft.affectedPaymentIds + row.id)
+                if (draft.requiresReview || prepared.preview.warnings.isNotEmpty() || manualTransfers || (payment?.amount != null && row.amount == null) || (upgrading && shown == null)) {
+                    val details = (listOf(prepared.describeEntries(draft.affectedPaymentIds + row.id)) + prepared.preview.warnings.map { it.message })
+                        .filter(String::isNotBlank).joinToString("\n")
+                    actions.formReviews[entryId] = prepared to details
+                    awaitingReview = true
                 } else actions.savePreparedWithUndo(prepared, "已保存服务记录", {
                     if (pendingReminder != null) actions.requestReminderPermission()
                     back()
@@ -688,8 +695,9 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         }
     }
     review?.let { (preview, detail) ->
-        ConfirmDialog("核对服务变更", detail, "确认保存", { review = null }) {
-            review = null
+        ConfirmDialog("核对服务变更", detail, "确认保存", { awaitingReview = false; actions.formReviews.remove(entryId) }) {
+            awaitingReview = false
+            actions.formReviews.remove(entryId)
             actions.run { actions.savePreparedWithUndo(preview, "已保存服务记录", {
                 if (pendingReminder != null) actions.requestReminderPermission()
                 back()

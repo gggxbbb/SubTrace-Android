@@ -3,6 +3,8 @@ package icu.gxb.subtrace.data.eventlog
 import icu.gxb.subtrace.domain.FieldDefinition
 import icu.gxb.subtrace.domain.FieldTemplate
 import icu.gxb.subtrace.domain.FieldType
+import icu.gxb.subtrace.data.RecordKind
+import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.platform.newId
 import java.io.File
 import java.time.LocalDate
@@ -57,6 +59,133 @@ class LedgerRepositoryTest {
         assertEquals(1, ready(store).inspection.revisions.size)
         assertNotNull(store.commit(prepared, credentialsConfirmed = true))
         assertEquals(2, ready(store).inspection.revisions.size)
+        directory.deleteRecursively()
+        Unit
+    }
+
+    @Test fun historicalRestoreReactivatesEntireMetadataChain() = runBlocking {
+        val directory = File("build/journal-repository-tests/${newId()}")
+        val path = directory.resolve("ledger.jsonl")
+        val writer = LedgerId(newId())
+        val repository = LedgerRepository(path, writer)
+        repository.open()
+        val initial = requireNotNull(ready(repository).ledger.facts.head)
+        val subscription = LedgerId(newId())
+        repository.commit(requireNotNull(repository.preview("登记", day, listOf(event(SubscriptionCreate(subscription,
+            SubscriptionProfile("初始名称", BusinessDate(day.toString()))))))))
+        val created = ready(repository).ledger.subscriptions.getValue(subscription)
+        val edited = repository.commit(requireNotNull(repository.preview("改名", day, listOf(event(SubscriptionEdit(subscription,
+            created.profileVersion, created.profile.copy(name = "新名称")))))))
+        repository.commit(requireNotNull(repository.previewRestore(initial, day)))
+        assertTrue(ready(repository).ledger.subscriptions.isEmpty())
+        repository.commit(requireNotNull(repository.previewRestore(edited, day)))
+        val reopened = LedgerRepository(path, writer)
+        reopened.open()
+        assertEquals("新名称", ready(reopened).ledger.subscriptions.getValue(subscription).profile.name)
+        directory.deleteRecursively()
+        Unit
+    }
+
+    @Test fun selectiveRevertRetainsAFieldEditedAgainEvenWhenReturnedToTheSameValue() = runBlocking {
+        val directory = File("build/journal-repository-tests/${newId()}")
+        val repository = LedgerRepository(directory.resolve("ledger.jsonl"), LedgerId(newId()))
+        repository.open()
+        val subscription = LedgerId(newId())
+        repository.commit(requireNotNull(repository.preview("登记", day, listOf(event(SubscriptionCreate(subscription,
+            SubscriptionProfile("影音", BusinessDate(day.toString()))))))))
+        suspend fun edit(change: (SubscriptionProfile) -> SubscriptionProfile): LedgerId {
+            val record = ready(repository).ledger.subscriptions.getValue(subscription)
+            return repository.commit(requireNotNull(repository.preview("修改资料", day,
+                listOf(event(SubscriptionEdit(subscription, record.profileVersion, change(record.profile)))))))
+        }
+        val target = edit { it.copy(name = "视频", remindDays = listOf(1)) }
+        edit { it.copy(name = "其他名称", note = "后续备注") }
+        edit { it.copy(name = "视频") }
+        val reverted = requireNotNull(repository.previewRevert(target, day))
+        assertTrue(reverted.preserved.any { it.contains("名称") })
+        repository.commit(reverted)
+        val profile = ready(repository).ledger.subscriptions.getValue(subscription).profile
+        assertEquals("视频", profile.name)
+        assertEquals("后续备注", profile.note)
+        assertEquals(listOf(7, 3, 0), profile.remindDays)
+        directory.deleteRecursively()
+        Unit
+    }
+
+    @Test fun singlePaymentRestoreRestoresUpgradeChainAndKeepsIndependentPurchase() = runBlocking {
+        val directory = File("build/journal-repository-tests/${newId()}")
+        val repository = LedgerRepository(directory.resolve("ledger.jsonl"), LedgerId(newId()))
+        repository.open()
+        val subscription = LedgerId(newId())
+        val standard = LedgerId(newId())
+        val next = LedgerId(newId())
+        fun date(offset: Long) = BusinessDate(day.plusDays(offset).toString())
+        fun known(value: String) = RecordedAmount.Known(DecimalValue(value), CurrencyCode("CNY"))
+        fun purchase(plan: LedgerId, start: Long, end: Long, value: String): Pair<LedgerId, List<FactEvent>> {
+            val entitlement = LedgerId(newId())
+            val cash = event(LedgerEventPayload.CashPay(subscription = subscription, on = date(start), amount = known(value), source = CashSource.MANUAL))
+            return entitlement to listOf(cash, LedgerEventCodec.encode(entitlement, LedgerEventPayload.EntitlementGrant(subscription, plan,
+                EntitlementKind.FINITE, date(start), date(end))), event(LedgerEventPayload.AllocationAssign(LedgerId(cash.id),
+                AllocationDestination(AllocationTargetKind.ENTITLEMENT, entitlement), AllocationAmount.Full)))
+        }
+        val (first, opening) = purchase(standard, 0, 30, "100")
+        val initial = repository.commit(requireNotNull(repository.preview("首次购买", day, listOf(
+            event(SubscriptionCreate(subscription, SubscriptionProfile("影音", date(0)))),
+            event(LedgerEventPayload.PlanDefine(subscription, standard, "标准")), event(LedgerEventPayload.PlanDefine(subscription, next, "升级"))) + opening)))
+        val (upgraded, upgradeEvents) = purchase(next, 10, 40, "150")
+        val upgrade = repository.commit(requireNotNull(repository.preview("升级", day, upgradeEvents +
+            event(LedgerEventPayload.EntitlementChange(listOf(first), upgraded, date(10), UpgradeCompensation.None)))))
+        val (independent, independentEvents) = purchase(next, 50, 80, "200")
+        repository.commit(requireNotNull(repository.preview("独立购买", day, independentEvents)))
+        val past = repository.snapshotAt(initial)
+        val firstSelection = LedgerRestoreSelection(ready(repository).ledger, past).select(RecordRef(RecordKind.PAYMENT, first.value))
+        repository.commit(requireNotNull(repository.previewRestore(initial, day, firstSelection)))
+        assertEquals(setOf(first, independent), ready(repository).ledger.entitlements.keys)
+        val upgradedPast = repository.snapshotAt(upgrade)
+        val upgradedSelection = LedgerRestoreSelection(ready(repository).ledger, upgradedPast).select(RecordRef(RecordKind.PAYMENT, upgraded.value))
+        repository.commit(requireNotNull(repository.previewRestore(upgrade, day, upgradedSelection)))
+        assertEquals(setOf(first, upgraded, independent), ready(repository).ledger.entitlements.keys)
+        assertEquals(3, ready(repository).ledger.cash.size)
+        directory.deleteRecursively()
+        Unit
+    }
+
+    @Test fun selectiveRevertOffersChoicesForALaterUpgradeDependingOnTheReversedPurchase() = runBlocking {
+        val directory = File("build/journal-repository-tests/${newId()}")
+        val repository = LedgerRepository(directory.resolve("ledger.jsonl"), LedgerId(newId()))
+        repository.open()
+        val subscription = LedgerId(newId())
+        val plan = LedgerId(newId())
+        val next = LedgerId(newId())
+        fun date(offset: Long) = BusinessDate(day.plusDays(offset).toString())
+        fun purchase(targetPlan: LedgerId, start: Long, end: Long): Pair<LedgerId, List<FactEvent>> {
+            val cash = event(LedgerEventPayload.CashPay(subscription = subscription, on = date(start),
+                amount = RecordedAmount.Known(DecimalValue("100"), CurrencyCode("CNY")), source = CashSource.MANUAL))
+            val entitlement = event(LedgerEventPayload.EntitlementGrant(subscription, targetPlan, EntitlementKind.FINITE, date(start), date(end)))
+            val id = LedgerId(entitlement.id)
+            return id to listOf(cash, entitlement, event(LedgerEventPayload.AllocationAssign(LedgerId(cash.id),
+                AllocationDestination(AllocationTargetKind.ENTITLEMENT, id), AllocationAmount.Full)))
+        }
+        val (alternative, first) = purchase(plan, 0, 30)
+        repository.commit(requireNotNull(repository.preview("首次购买", day, listOf(event(SubscriptionCreate(subscription,
+            SubscriptionProfile("影音", date(0)))), event(LedgerEventPayload.PlanDefine(subscription, plan, "标准")),
+            event(LedgerEventPayload.PlanDefine(subscription, next, "升级"))) + first)))
+        val (source, sourceEvents) = purchase(plan, 0, 30)
+        val reversed = repository.commit(requireNotNull(repository.preview("另一次购买", day, sourceEvents)), warningsConfirmed = true)
+        val (target, targetEvents) = purchase(next, 10, 40)
+        repository.commit(requireNotNull(repository.preview("随后升级", day, targetEvents + event(LedgerEventPayload.EntitlementChange(
+            listOf(source), target, date(10), UpgradeCompensation.None)))), warningsConfirmed = true)
+        val keep = requireNotNull(repository.previewRevert(reversed, day))
+        assertEquals(listOf(alternative), keep.revertDependencies.single().sources)
+        assertEquals(setOf(alternative, target), keep.result.entitlements.keys)
+        assertTrue(keep.result.upgrades.isEmpty())
+        val remove = requireNotNull(repository.previewRevert(reversed, day, mapOf(target to ReversalChoice.RemovePayment)))
+        assertEquals(setOf(alternative), remove.result.entitlements.keys)
+        val reassign = requireNotNull(repository.previewRevert(reversed, day, mapOf(target to ReversalChoice.UseSource(alternative))))
+        assertEquals(target, reassign.result.upgrades.single().target)
+        repository.commit(reassign, warningsConfirmed = true)
+        assertEquals(setOf(alternative, target), ready(repository).ledger.entitlements.keys)
+        assertEquals(2, ready(repository).ledger.cash.size)
         directory.deleteRecursively()
         Unit
     }

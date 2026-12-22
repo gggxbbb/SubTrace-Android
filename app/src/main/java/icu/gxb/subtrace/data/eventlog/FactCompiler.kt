@@ -2,6 +2,8 @@ package icu.gxb.subtrace.data.eventlog
 
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.PersistentSet
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.serialization.SerializationException
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -17,6 +19,7 @@ internal data class EffectiveFact(
     val payload: LedgerEventPayload,
     val position: FactPosition,
     val active: Boolean = true,
+    val previousVersions: PersistentSet<LedgerId> = persistentSetOf(),
 )
 
 internal data class CompiledFacts(
@@ -60,13 +63,15 @@ internal object FactCompiler {
                             "事实类型不能这样更正"
                         }
                         val replacement = LedgerEventCodec.decode(FactEvent(target.id.value, replacementType, 1, payload.replacement))
-                        facts[target.id] = target.copy(version = eventId, eventType = replacementType, payload = replacement, position = position, active = true)
+                        facts[target.id] = target.copy(version = eventId, eventType = replacementType, payload = replacement, position = position,
+                            active = true, previousVersions = target.previousVersions.add(target.version))
                     }
                     is FactVoid -> {
                         val target = requireNotNull(facts[payload.target]) { "找不到被冲销的事实" }
                         require(target.active && target.version == payload.expected) { "被冲销的事实版本已改变" }
                         require(target.id != initializer) { "账本初始化事实不能冲销" }
-                        facts[target.id] = target.copy(version = eventId, position = position, active = false)
+                        facts[target.id] = target.copy(version = eventId, position = position, active = false,
+                            previousVersions = target.previousVersions.add(target.version))
                     }
                     is FactAdopt -> {
                         val from = requireNotNull(secondary) { "采纳事实必须指定第二父版本" }
@@ -74,7 +79,9 @@ internal object FactCompiler {
                         val target = requireNotNull(from.facts[payload.target]) { "第二父版本缺少被采纳的事实" }
                         require(target.version == payload.expected && facts[payload.target]?.version == payload.base) { "待合并的事实版本已改变" }
                         require(target.id != initializer) { "账本初始化事实不能被合并替换" }
-                        facts[target.id] = target
+                        val previous = facts[target.id]
+                        facts[target.id] = if (previous == null) target else target.copy(previousVersions =
+                            target.previousVersions.add(previous.version).addAll(previous.previousVersions).remove(target.version))
                     }
                     is RevisionRestore -> {
                         require(header.action == JournalAction.RESTORE && header.source == payload.source.value) { "恢复来源与修改版本不一致" }
@@ -87,6 +94,10 @@ internal object FactCompiler {
                     }
                     else -> {
                         require(eventId !in facts) { "事实标识重复" }
+                        expectedReference(payload)?.let { expected ->
+                            require(facts[expected]?.let { it.version == expected && it.active } == true ||
+                                facts.values.any { it.version == expected && it.active }) { "被引用事实的版本已改变" }
+                        }
                         if (payload is LedgerEventPayload.LedgerInit) {
                             require(initializer == null && parent.head == null && facts.isEmpty()) { "账本初始化事实必须位于根版本开头" }
                             initializer = eventId
@@ -102,6 +113,18 @@ internal object FactCompiler {
         }
         require(initializer != null) { "账本必须包含有效的初始化事实" }
         return CompiledFacts(parent.ledgerId, LedgerId(header.id), facts.build(), initializer)
+    }
+
+    private fun expectedReference(payload: LedgerEventPayload): LedgerId? = when (payload) {
+        is SubscriptionEdit -> payload.expected
+        is CategoryRename -> payload.expected
+        is CategoryRemove -> payload.expected
+        is TemplateEdit -> payload.expected
+        is LedgerEventPayload.PlanRename -> payload.expected
+        is LedgerEventPayload.EntitlementEnd -> payload.expected
+        is LedgerEventPayload.EntitlementResume -> payload.expected
+        is LedgerEventPayload.AllocationAdjust -> payload.expected
+        else -> null
     }
 
     fun compile(ledgerId: LedgerId, head: LedgerId?, headers: List<RevisionHeader>, revisions: Sequence<JournalRevision>): CompiledFacts {

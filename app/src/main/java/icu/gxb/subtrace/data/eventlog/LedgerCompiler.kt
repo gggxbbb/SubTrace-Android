@@ -116,7 +116,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
             var destination = assignment.destination
             var amount = assignment.amount
             for ((_, adjustment) in adjustments[id].orEmpty()) {
-                require(projection.state.facts[id]?.version == adjustment.expected) { "分配依据已改变" }
+                require(projection.matchesVersion(projection.state.facts[id]?.version, adjustment.expected)) { "分配依据已改变" }
                 destination = adjustment.destination
                 amount = adjustment.amount
             }

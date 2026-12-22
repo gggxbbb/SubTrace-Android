@@ -37,6 +37,8 @@ internal data class LedgerPreview(
     val result: CompiledLedger,
     val credentials: Set<String>,
     val warnings: List<LedgerDiagnostic>,
+    val preserved: List<String> = emptyList(),
+    val revertDependencies: List<ReversalDependency> = emptyList(),
 )
 
 /** 预览与提交共享编译器，确认绑定同一版本头及同一事件内容。 */
@@ -268,20 +270,24 @@ internal class LedgerRepository(
         }
     }
 
-    suspend fun previewRevert(source: LedgerId, date: LocalDate): LedgerPreview? = withContext(Dispatchers.IO) {
+    suspend fun previewRevert(source: LedgerId, date: LocalDate, choices: Map<LedgerId, ReversalChoice> = emptyMap()): LedgerPreview? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val base = ready()
             val header = requireNotNull(base.inspection.revisions.firstOrNull { it.header.id == source.value }) { "找不到目标修改版本" }.header
             val parent = requireNotNull(header.parents.firstOrNull()) { "初始化版本不能撤销" }
-            val before = compile(base.inspection, parent).facts.facts
-            val after = compile(base.inspection, source.value).facts.facts
+            val beforeLedger = compile(base.inspection, parent)
+            val afterLedger = compile(base.inspection, source.value)
+            val metadata = reverseMetadata(beforeLedger, afterLedger, base.ledger)
+            val before = beforeLedger.facts.facts
+            val after = afterLedger.facts.facts
             val current = base.ledger.facts.facts
             val changes = (before.keys + after.keys).mapNotNull { id ->
-                if (before[id] == after[id] || current[id] != after[id]) null else difference(current[id], before[id], id)
-            }
+                if (id in metadata.handled || before[id] == after[id] || current[id] != after[id]) null else difference(current[id], before[id], id)
+            } + metadata.edits.map(::event)
             if (changes.isEmpty()) return@withLock null
-            prepare(base, "撤销历史操作", date, listOf(event(RevisionRevert(source))) + changes,
-                JournalAction.REVERT, source.value)
+            val resolution = resolveReversalDependencies(base.ledger, changes, choices)
+            prepare(base, "撤销历史操作", date, listOf(event(RevisionRevert(source))) + resolution.events,
+                JournalAction.REVERT, source.value)?.copy(preserved = metadata.preserved, revertDependencies = resolution.dependencies)
         }
     }
 

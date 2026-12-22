@@ -76,6 +76,15 @@ internal data class LedgerDiagnostic(val fact: LedgerId, val message: String)
 
 internal class LedgerProjection(val state: CompiledFacts) {
     val facts = state.activeFacts.toList()
+    private val versions = buildMap {
+        for (fact in facts) {
+            put(fact.version, fact.id)
+            for (version in fact.previousVersions) put(version, fact.id)
+        }
+    }
+
+    fun matchesVersion(actual: LedgerId?, expected: LedgerId): Boolean =
+        actual != null && versions[actual] != null && versions[actual] == versions[expected]
     val subscriptions = linkedMapOf<LedgerId, LedgerSubscription>()
     val categories = linkedMapOf<LedgerId, LedgerCategory>()
     val plans = linkedMapOf<LedgerId, LedgerPlan>()
@@ -123,7 +132,7 @@ internal class LedgerProjection(val state: CompiledFacts) {
             when (val payload = fact.payload) {
                 is SubscriptionEdit -> {
                     val record = subscription(payload.subscription)
-                    require(record.profileVersion == payload.expected) { "订阅资料已变更" }
+                    require(matchesVersion(record.profileVersion, payload.expected)) { "订阅资料已变更" }
                     subscriptions[record.id] = record.copy(profileVersion = fact.version, profile = payload.profile)
                 }
                 is SubscriptionArchive -> updateSubscription(payload.subscription) {
@@ -138,7 +147,7 @@ internal class LedgerProjection(val state: CompiledFacts) {
                 is SubscriptionSplit -> moveOwnership(payload.from, payload.into, payload.entitlements, payload.cash)
                 is CategoryRename -> {
                     val category = requireNotNull(categories[payload.category]) { "找不到分类" }
-                    require(category.version == payload.expected) { "分类版本已变更" }
+                    require(matchesVersion(category.version, payload.expected)) { "分类版本已变更" }
                     categories[payload.category] = category.copy(version = fact.version, name = payload.name)
                 }
                 is CategoryMove -> {
@@ -150,17 +159,17 @@ internal class LedgerProjection(val state: CompiledFacts) {
                     removeCategory(payload.from, payload.into)
                 }
                 is CategoryRemove -> {
-                    require(categories[payload.category]?.version == payload.expected) { "分类不存在或版本已变更" }
+                    require(matchesVersion(categories[payload.category]?.version, payload.expected)) { "分类不存在或版本已变更" }
                     removeCategory(payload.category, null)
                 }
                 is LedgerEventPayload.PlanRename -> {
                     val plan = requireNotNull(plans[payload.plan]) { "找不到套餐" }
-                    require(plan.version == payload.expected) { "套餐版本已变更" }
+                    require(matchesVersion(plan.version, payload.expected)) { "套餐版本已变更" }
                     plans[plan.id] = plan.copy(name = payload.name, version = fact.version)
                 }
                 is TemplateEdit -> {
                     val previous = requireNotNull(templates[payload.template.id]) { "找不到字段模板" }
-                    require(templateVersions[payload.template.id] == payload.expected) { "字段模板版本已变更" }
+                    require(matchesVersion(templateVersions[payload.template.id], payload.expected)) { "字段模板版本已变更" }
                     val newFields = payload.template.fields.associateBy { it.id }
                     require(previous.fields.all { old -> newFields[old.id]?.type == old.type }) { "已定义字段须保留原身份与类型" }
                     templates[payload.template.id] = payload.template
@@ -242,7 +251,7 @@ internal class LedgerProjection(val state: CompiledFacts) {
         for (fact in facts) {
             when (val payload = fact.payload) {
                 is LedgerEventPayload.EntitlementEnd -> {
-                    require(state.facts[payload.entitlement]?.version == payload.expected && payload.entitlement in definitions) { "结束权益的版本已改变" }
+                    require(matchesVersion(state.facts[payload.entitlement]?.version, payload.expected) && payload.entitlement in definitions) { "结束权益的版本已改变" }
                     require(ends.put(payload.entitlement, payload.on.day.toEpochDay()) == null) { "同一权益重复结束" }
                 }
                 is LedgerEventPayload.EntitlementChange -> {
@@ -261,7 +270,7 @@ internal class LedgerProjection(val state: CompiledFacts) {
                     pauses[fact.id] = payload.entitlement to EntitlementPauseWindow(DayRange(payload.start.day.toEpochDay(), payload.end.day.toEpochDay()), payload.mode)
                 }
                 is LedgerEventPayload.EntitlementResume -> {
-                    require(state.facts[payload.pause]?.version == payload.expected) { "暂停版本已改变" }
+                    require(matchesVersion(state.facts[payload.pause]?.version, payload.expected)) { "暂停版本已改变" }
                     val (entitlement, pause) = requireNotNull(pauses[payload.pause]) { "找不到暂停记录" }
                     val end = payload.on.day.toEpochDay()
                     require(end in pause.range.start..pause.range.end) { "恢复日期超出暂停区间" }

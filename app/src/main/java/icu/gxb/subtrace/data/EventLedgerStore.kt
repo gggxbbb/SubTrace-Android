@@ -8,6 +8,7 @@ import android.system.OsConstants
 import android.util.AtomicFile
 import icu.gxb.subtrace.data.eventlog.*
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.UpgradeSource
 import icu.gxb.subtrace.platform.newId
 import java.io.File
 import java.io.InputStream
@@ -133,7 +134,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         val target = if (record != null && selected.changes.any { it.record == record && it.kind == ChangeKind.DELETED })
             history().first { it.id == selected.parents.first() } else selected
         val historical = repository.snapshotAt(LedgerId(target.id))
-        val facts = record?.let { relevantFacts(it, current.ledger, historical) }
+        val facts = record?.let { LedgerRestoreSelection(current.ledger, historical).select(it) }
         val preview = repository.previewRestore(LedgerId(target.id), today(current.ledger), facts)
         val before = screen(current.ledger)
         val after = preview?.result?.let(::screen) ?: before
@@ -152,14 +153,28 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         val before = screen(current.ledger)
         val preview: LedgerPreview?
         try {
-            preview = repository.previewRevert(LedgerId(revisionId), today(current.ledger))
+            val choices = resolutions.mapKeys { LedgerId(it.key) }.mapValues { (_, choice) -> when (choice) {
+                UpgradeRevertChoice.KeepPayment -> ReversalChoice.KeepPayment
+                UpgradeRevertChoice.RemovePayment -> ReversalChoice.RemovePayment
+                is UpgradeRevertChoice.UseSource -> ReversalChoice.UseSource(LedgerId(requireNotNull(choice.paymentId) { "请选择已有权益" }))
+            } }
+            preview = repository.previewRevert(LedgerId(revisionId), today(current.ledger), choices)
         } catch (error: IllegalArgumentException) {
             return RevertPreview(revisionId, selected.description, current.inspection.head, current.inspection.header.ledgerId, emptyList(), emptyList(),
                 emptyList(), emptyList(), error.message, emptyList())
         }
         val after = preview?.result?.let(::screen) ?: before
+        val dependencies = preview?.revertDependencies.orEmpty().mapNotNull { dependency ->
+            before.payments[dependency.target.value]?.let { payment ->
+                RevertUpgradeDependency(payment, dependency.sources.map { id ->
+                    val timeline = current.ledger.entitlements.getValue(id)
+                    UpgradeSource(id.value, current.ledger.plans.getValue(timeline.definition.plan).name,
+                        timeline.definition.start, requireNotNull(timeline.plannedEnd))
+                })
+            }
+        }
         return RevertPreview(revisionId, selected.description, current.inspection.head, current.inspection.header.ledgerId,
-            difference(before, after), emptyList(), emptyList(), planCostChanges(before, after), null, emptyList(),
+            difference(before, after), preview?.preserved.orEmpty(), dependencies, planCostChanges(before, after), null, emptyList(),
             credentialLocations = preview?.credentials.orEmpty(), journalPreview = preview)
     }
 
@@ -305,49 +320,6 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     private fun difference(before: LedgerState, after: LedgerState): List<RecordDiff> {
         val previous = before.toRecords()
         return recordChanges(previous, after.toRecords()).diffs(previous)
-    }
-
-    private fun relevantFacts(record: RecordRef, current: CompiledLedger, historical: CompiledLedger): Set<LedgerId> = buildSet {
-        for (ledger in listOf(current, historical)) {
-            when (record.kind) {
-                RecordKind.SUBSCRIPTION -> {
-                    val id = LedgerId(record.id)
-                    for (fact in ledger.facts.facts.values) if (when (val payload = fact.payload) {
-                            is SubscriptionCreate -> payload.subscription == id
-                            is SubscriptionEdit -> payload.subscription == id
-                            is SubscriptionArchive -> payload.subscription == id
-                            is SubscriptionUnarchive -> payload.subscription == id
-                            is SubscriptionRemove -> payload.subscription == id
-                            is TemplateSelect -> payload.subscription == id
-                            is FieldValue -> payload.subscription == id
-                            is IconSelect -> payload.subscription == id
-                            else -> false
-                        }) add(fact.id)
-                }
-                RecordKind.PAYMENT -> {
-                    val id = LedgerId(record.id)
-                    add(id)
-                    for (fact in ledger.facts.facts.values) if (when (val payload = fact.payload) {
-                            is LedgerEventPayload.AllocationAssign -> if (payload.destination.reference == id) { add(payload.cash); true } else false
-                            is LedgerEventPayload.CashRefund -> payload.entitlement == id
-                            is LedgerEventPayload.EntitlementChange -> payload.target == id || id in payload.sources
-                            else -> false
-                        }) add(fact.id)
-                }
-                RecordKind.CATEGORY -> for (fact in ledger.facts.facts.values) if (when (val payload = fact.payload) {
-                        is CategoryCreate -> payload.category.value == record.id
-                        is CategoryRename -> payload.category.value == record.id
-                        is CategoryRemove -> payload.category.value == record.id
-                        else -> false
-                    }) add(fact.id)
-                RecordKind.FIELD_TEMPLATE -> for (fact in ledger.facts.facts.values) if (when (val payload = fact.payload) {
-                        is TemplateDefine -> payload.template.id == record.id
-                        is TemplateEdit -> payload.template.id == record.id
-                        else -> false
-                    }) add(fact.id)
-                else -> Unit
-            }
-        }
     }
 
     companion object {

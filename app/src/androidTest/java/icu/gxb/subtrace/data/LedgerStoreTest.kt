@@ -19,6 +19,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.RandomAccessFile
 
 @RunWith(AndroidJUnit4::class)
 class LedgerStoreTest {
@@ -78,9 +79,44 @@ class LedgerStoreTest {
                     assertEquals(original.facts.head?.value, restored.headId)
                     assertEquals(original.facts.facts, restored.eventBackup.compiled.facts.facts)
                 } finally { ledger.discardBackup(restored) }
+                RandomAccessFile(file, "rw").use { it.setLength(it.length() - 1) }
+                assertTrue(runCatching { BackupDocuments.verify(context.contentResolver, uri, staged.version.proof) }.exceptionOrNull() is BackupVerificationException)
+                assertTrue(runCatching { ledger.readBackup(context.contentResolver, uri, password) }.isFailure)
             } finally {
                 ledger.discardBackup(staged)
                 file.delete()
+            }
+        }
+    }
+
+    @Test
+    fun encryptedSafetyBackupRestoresTheLedgerBeforeReplacingIt() = runBlocking {
+        val path = directory()
+        LedgerStore.openJournal(path, newId()).use { current ->
+            val originalSubscription = subscription("原账本订阅")
+            current.update("登记原账本订阅") { it.copy(subscriptions = mapOf(originalSubscription.id to originalSubscription)) }
+            val original = current.awaitCompiled()
+            store().use { incoming ->
+                val replacementSubscription = subscription("另一账本订阅")
+                incoming.update("登记另一账本订阅") { it.copy(subscriptions = mapOf(replacementSubscription.id to replacementSubscription)) }
+                val preview = current.previewImport(current.parseBackup(incoming.exportBackup()))
+                assertEquals(ImportKind.DIFFERENT, preview.kind)
+                val safety = File(path, "validated-safety.jsonl.age")
+                val uri = Uri.fromFile(safety)
+                val passphrase = "different ledger safety backup"
+                try {
+                    current.exportSafetyBackup(preview, context.contentResolver, uri, passphrase)
+                    val recovered = current.readBackup(context.contentResolver, uri, passphrase)
+                    try {
+                        assertEquals(original.facts.head?.value, recovered.headId)
+                        assertEquals(original.facts.facts, recovered.eventBackup.compiled.facts.facts)
+                    } finally { current.discardBackup(recovered) }
+                    current.applyImport(preview, safetyBackupSaved = true)
+                    assertEquals(setOf(replacementSubscription.id), current.awaitState().subscriptions.keys)
+                } finally {
+                    current.discardImport(preview)
+                    safety.delete()
+                }
             }
         }
     }

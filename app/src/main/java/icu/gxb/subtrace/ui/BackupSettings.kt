@@ -40,11 +40,14 @@ internal fun BackupSettings(policy: BackupPolicy, actions: LedgerActions) {
     val compiled = (repository as? RepositoryState.Ready)?.ledger
     val ledgerId = compiled?.facts?.ledgerId?.value.orEmpty()
     val authorized = androidx.compose.runtime.remember(directory, lifecycle, ledgerId) { AutomaticBackups.hasPermission(context, directory, ledgerId) }
+    val passphraseConfigured = device.passphrase?.ledgerId == ledgerId
     var enableAfterSelection by rememberSaveable { mutableStateOf(false) }
     var selectionLedger by rememberSaveable { mutableStateOf("") }
     var edit by rememberSaveable { mutableStateOf<String?>(null) }
     var entered by rememberSaveable { mutableStateOf("") }
     var revoke by rememberSaveable { mutableStateOf(false) }
+    var encryptionChoice by rememberSaveable { mutableStateOf(false) }
+    var setEncryptionPassphrase by rememberSaveable { mutableStateOf(false) }
     fun updatePolicy(description: String, change: (BackupPolicy) -> BackupPolicy) {
         actions.update(description) { it.copy(backupPolicy = change(it.backupPolicy)) }
     }
@@ -70,23 +73,27 @@ internal fun BackupSettings(policy: BackupPolicy, actions: LedgerActions) {
                 selectionLedger = ledgerId
                 pickDirectory.launch(null)
             } else updatePolicy(if (enabled) "启用定时备份" else "关闭定时备份") { it.copy(enabled = enabled) }
-        }, enabled = !actions.busy, shapes = ListItemDefaults.segmentedShapes(0, 6),
+        }, enabled = !actions.busy, shapes = ListItemDefaults.segmentedShapes(0, 7),
             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             trailingContent = { Switch(checked = policy.enabled, onCheckedChange = null) },
             supportingContent = { Text("由系统定时调度") }) { Text("定时自动备份") }
-        SettingsAction("备份目录", 1, 6, summary = directory?.name ?: "尚未选择",
+        SettingsAction("备份目录", 1, 7, summary = directory?.name ?: "尚未选择",
             value = if (directory != null && !authorized) "授权失效" else null, enabled = !actions.busy) {
             enableAfterSelection = false
             selectionLedger = ledgerId
             pickDirectory.launch(null)
         }
-        SettingsAction("备份间隔", 2, 6, value = "${policy.intervalDays} 天", enabled = !actions.busy) {
+        SettingsAction("备份间隔", 2, 7, value = "${policy.intervalDays} 天", enabled = !actions.busy) {
             edit = "备份间隔"; entered = policy.intervalDays.toString()
         }
-        SettingsAction("保留数量", 3, 6, value = "${policy.retention} 份", summary = "每个账本最近的已验证备份", enabled = !actions.busy) {
+        SettingsAction("保留数量", 3, 7, value = "${policy.retention} 份", summary = "每个账本最近的已验证备份", enabled = !actions.busy) {
             edit = "保留数量"; entered = policy.retention.toString()
         }
-        SettingsAction("立即备份", 4, 6, showChevron = false, enabled = authorized && !actions.busy) {
+        SettingsAction("备份加密", 4, 7, value = if (policy.encrypted) "age" else "明文",
+            summary = if (policy.encrypted && !passphraseConfigured) "请设置本机备份口令" else null, enabled = !actions.busy) {
+            encryptionChoice = true
+        }
+        SettingsAction("立即备份", 5, 7, showChevron = false, enabled = authorized && (!policy.encrypted || passphraseConfigured) && !actions.busy) {
             actions.run {
                 val message = when (val result = AutomaticBackups.run(context, actions.store, immediate = true)) {
                     is BackupRun.Saved -> if (result.cleanupFailed) "备份已保存，旧备份清理失败" else "已保存并验证备份"
@@ -97,7 +104,7 @@ internal fun BackupSettings(policy: BackupPolicy, actions: LedgerActions) {
                 actions.tell(message)
             }
         }
-        SettingsAction("撤销目录授权", 5, 6, enabled = directory != null && !actions.busy) { revoke = true }
+        SettingsAction("撤销目录授权", 6, 7, enabled = directory != null && !actions.busy) { revoke = true }
     }
     SettingsGroup("备份状态") {
         val last = device.lastSuccess
@@ -107,7 +114,7 @@ internal fun BackupSettings(policy: BackupPolicy, actions: LedgerActions) {
         DetailLine("当前账本", if (current) "已备份当前版本" else "有内容尚未备份")
         if (directory != null && !authorized) DetailLine("目录状态", "请重新授权目录")
         device.failure?.let { DetailLine("最近任务状态", it.message) }
-        Text("备份默认是明文文件，包含账本及修改历史。目录提供方可能根据其设置同步文件。", style = MaterialTheme.typography.bodySmall)
+        Text("备份包含账本及修改历史。目录提供方可能根据其设置同步文件。", style = MaterialTheme.typography.bodySmall)
     }
 
     edit?.let { title ->
@@ -120,6 +127,27 @@ internal fun BackupSettings(policy: BackupPolicy, actions: LedgerActions) {
                 edit = null
                 updatePolicy("修改$title") { existing -> if (title == "备份间隔") existing.copy(intervalDays = value) else existing.copy(retention = value) }
             }) { Text("保存") } }, dismissButton = { TextButton(onClick = { edit = null }) { Text("取消") } })
+    }
+    if (encryptionChoice) AlertDialog(onDismissRequest = { encryptionChoice = false }, title = { Text("自动备份加密") },
+        text = { Text("使用 age 口令保护备份。本机通过 Android Keystore 安全保存自动备份口令。") },
+        confirmButton = { TextButton(onClick = { encryptionChoice = false; setEncryptionPassphrase = true }) { Text("设置口令") } },
+        dismissButton = { TextButton(onClick = {
+            encryptionChoice = false
+            actions.run {
+                actions.commit("使用明文自动备份") { it.copy(backupPolicy = it.backupPolicy.copy(encrypted = false)) }
+                AutomaticBackups.forgetPassphrase(context)
+                actions.tell("已使用明文自动备份")
+            }
+        }) { Text("使用明文") } })
+    if (setEncryptionPassphrase) BackupPassphraseDialog("设置自动备份口令", create = true, onDismiss = { setEncryptionPassphrase = false }) { passphrase ->
+        setEncryptionPassphrase = false
+        actions.run {
+            val confirmedLedger = actions.store.awaitCompiled().facts.ledgerId.value
+            require(confirmedLedger == ledgerId) { "账本已更新，请重新设置口令" }
+            AutomaticBackups.setPassphrase(context, confirmedLedger, passphrase)
+            actions.commit("启用自动备份加密") { it.copy(backupPolicy = it.backupPolicy.copy(encrypted = true)) }
+            actions.tell("已设置自动备份口令")
+        }
     }
     if (revoke) ConfirmDialog("撤销备份目录授权", "将关闭定时备份并撤销目录的读写权限。已经保存的备份文件仍留在所选目录。", "撤销授权", { revoke = false }, destructive = true) {
         revoke = false

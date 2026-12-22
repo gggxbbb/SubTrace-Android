@@ -219,8 +219,10 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         try {
             val inspection = backup.inspection
             if (passphrase != null) content = AgeBackupFiles.encrypt(backup.file, passphrase, scratch)
-            StagedBackup(backup, BackupVersion(inspection.header.ledgerId, requireNotNull(inspection.head), inspection.lastCommittedHash,
+            val staged = StagedBackup(BackupVersion(inspection.header.ledgerId, requireNotNull(inspection.head), inspection.lastCommittedHash,
                 BackupDocuments.proof(content), encrypted = passphrase != null), content)
+            if (content != backup.file) discard(backup)
+            staged
         } catch (error: Exception) {
             if (content != backup.file) content.delete()
             discard(backup)
@@ -239,13 +241,16 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     }
 
     fun discard(staged: StagedBackup) {
-        if (staged.content != staged.snapshot.file) staged.content.delete()
-        discard(staged.snapshot)
+        staged.content.delete()
+        File(staged.content.parentFile, ".${staged.content.name}.lock").delete()
     }
 
     suspend fun readBackup(resolver: ContentResolver, uri: Uri, passphrase: String? = null): LedgerBackup = withContext(Dispatchers.IO) {
         val backup = requireNotNull(resolver.openInputStream(uri)) { "无法读取备份文件" }.buffered().use { input ->
-            if (!AgeBackupFiles.isEncrypted(input)) repository.readBackup(input, scratch)
+            if (!AgeBackupFiles.isEncrypted(input)) {
+                require(passphrase == null) { "备份文件已发生变化，请重新选择" }
+                repository.readBackup(input, scratch)
+            }
             else {
                 val decrypted = AgeBackupFiles.decrypt(input, passphrase, scratch)
                 try { LedgerBackupFiles.inspect(decrypted) }
@@ -288,15 +293,19 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         return requireNotNull(validated.safetyBackup).file.readText()
     }
 
-    suspend fun exportSafetyBackup(preview: ImportPreview, resolver: ContentResolver, uri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun exportSafetyBackup(preview: ImportPreview, resolver: ContentResolver, uri: Uri, passphrase: String? = null) = withContext(Dispatchers.IO) {
         checkPreview(preview.expectedHead, preview.expectedDataset)
         val validated = repository.safetyBackup(preview.journalPreview, File(scratch, "safety-${newId()}.jsonl"))
         val backup = requireNotNull(validated.safetyBackup)
+        var content = backup.file
         try {
-            BackupDocuments.write(resolver, uri, backup.file)
+            if (passphrase != null) content = AgeBackupFiles.encrypt(backup.file, passphrase, scratch)
+            BackupDocuments.write(resolver, uri, content)
         } catch (error: Exception) {
             discard(backup)
             throw error
+        } finally {
+            if (content != backup.file) content.delete()
         }
         preview.journalPreview.safetyBackup?.let(::discard)
         preview.journalPreview = validated

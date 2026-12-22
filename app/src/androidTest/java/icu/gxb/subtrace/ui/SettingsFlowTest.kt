@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -136,11 +137,59 @@ class SettingsFlowTest {
 
     @Test
     @SdkSuppress(minSdkVersion = 29)
+    fun encryptedBackupImportChecksPassphraseBeforeShowingPreview() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val resolver = context.contentResolver
+        val device = UiDevice.getInstance(instrumentation)
+        val password = "document picker age validation"
+        val fixture = Subscription(newId(), "加密导入验收订阅", startDay = BeijingCalendar.today())
+        val filename = "SubTrace-encrypted-import-${fixture.id.takeLast(8)}.jsonl.age"
+        val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/")
+        }))
+        try {
+            runBlocking {
+                LedgerStore.openJournal(File(context.cacheDir, "ledger-tests/${newId()}"), newId()).use { store ->
+                    store.update("登记加密导入验收订阅") { it.copy(subscriptions = mapOf(fixture.id to fixture)) }
+                    val staged = store.stageBackup(password)
+                    try { store.writeBackup(staged, resolver, uri) } finally { store.discardBackup(staged) }
+                }
+            }
+            openSettings()
+            compose.onNode(hasText("导入备份") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            val toolbar = By.res(Pattern.compile(".*\\.documentsui:id/toolbar"))
+            compose.waitUntil(15_000) { device.hasObject(toolbar) }
+            val picker = requireNotNull(device.findObject(toolbar))
+            device.openDownloadsInPicker(requireNotNull(picker.applicationPackage))
+            requireNotNull(device.wait(Until.findObject(By.text(filename)), 15_000)).click()
+            val field = hasText("备份口令") and hasSetTextAction()
+            compose.waitUntil(15_000) { compose.onAllNodes(field).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(field).performTextReplacement("incorrect")
+            compose.onNodeWithText("解密").performClick()
+            val error = hasText("无法解密备份，请检查口令与文件完整性")
+            compose.waitUntil(20_000) { compose.onAllNodes(error).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(field).performTextReplacement(password)
+            compose.onNodeWithText("解密").performClick()
+            val preview = hasText("2 个历史版本", substring = true)
+            compose.waitUntil(20_000) { compose.onAllNodes(preview).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(preview).assertIsDisplayed()
+            compose.onNodeWithText("取消").performClick()
+        } finally {
+            resolver.delete(uri, null, null)
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 29)
     fun manualBackupFilenameAndReadbackIdentifyTheVersionPreparedBeforeThePicker() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val device = UiDevice.getInstance(instrumentation)
         val subscription = Subscription(newId(), "并发备份验收", startDay = BeijingCalendar.today())
+        val previous = AutomaticBackups.state(context).value.lastSuccess
         var destination: Uri? = null
         LedgerStore.open(context).use { store ->
             val original = runBlocking { store.awaitCompiled() }
@@ -148,7 +197,11 @@ class SettingsFlowTest {
             try {
                 openSettings()
                 compose.onNode(hasText("导出备份") and hasClickAction()).performScrollTo().assertIsEnabled().performClick()
-                compose.waitUntil(30_000) { device.hasObject(By.clazz("android.widget.EditText")) }
+                val toolbar = By.res(Pattern.compile(".*\\.documentsui:id/toolbar"))
+                compose.waitUntil(30_000) { device.hasObject(toolbar) }
+                val picker = requireNotNull(device.findObject(toolbar))
+                device.openDownloadsInPicker(requireNotNull(picker.applicationPackage))
+                compose.waitUntil(15_000) { device.hasObject(By.clazz("android.widget.EditText")) }
                 val input = requireNotNull(device.findObject(By.clazz("android.widget.EditText")))
                 val filename = requireNotNull(input.text)
                 assertTrue(filename.contains(original.facts.ledgerId.value.take(8)))
@@ -156,7 +209,9 @@ class SettingsFlowTest {
                 runBlocking { store.update("登记并发备份验收订阅") { it.copy(subscriptions = it.subscriptions + (subscription.id to subscription)) } }
                 val save = By.text(Pattern.compile("(?iu)^(save|保存)$")).enabled(true).clickable(true)
                 requireNotNull(device.wait(Until.findObject(save), 10_000)).click()
-                compose.waitUntil(30_000) { AutomaticBackups.state(context).value.lastSuccess?.version?.head == head }
+                compose.waitUntil(30_000) { AutomaticBackups.state(context).value.lastSuccess?.let { receipt ->
+                    receipt != previous && receipt.tree == null && !receipt.version.encrypted && receipt.version.head == head
+                } == true }
                 val receipt = requireNotNull(AutomaticBackups.state(context).value.lastSuccess)
                 val uri = Uri.parse(receipt.uri)
                 destination = uri
@@ -169,9 +224,52 @@ class SettingsFlowTest {
                 } finally { store.discardBackup(backup) }
                 compose.onNodeWithText("有内容尚未备份").performScrollTo().assertIsDisplayed()
             } finally {
-                destination?.let { DocumentsContract.deleteDocument(context.contentResolver, it) }
-                runBlocking { store.update("清理并发备份验收订阅") { it.copy(subscriptions = it.subscriptions - subscription.id) } }
+                try { destination?.let { DocumentsContract.deleteDocument(context.contentResolver, it) } }
+                finally { runBlocking { store.update("清理并发备份验收订阅") { it.copy(subscriptions = it.subscriptions - subscription.id) } } }
             }
+        }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 29)
+    fun manuallyExportedEncryptedBackupRequiresItsPassphrase() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val device = UiDevice.getInstance(instrumentation)
+        val password = "manual document backup passphrase"
+        val original = runBlocking { LedgerStore.open(context).use { it.awaitCompiled() } }
+        val previous = AutomaticBackups.state(context).value.lastSuccess
+        var destination: Uri? = null
+        try {
+            openSettings()
+            compose.onNode(hasText("导出加密备份") and hasClickAction()).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            compose.onNode(hasText("备份口令") and hasSetTextAction()).performTextReplacement(password)
+            compose.onNode(hasText("确认口令") and hasSetTextAction()).performTextReplacement(password)
+            compose.onNodeWithText("确认").performClick()
+            val toolbar = By.res(Pattern.compile(".*\\.documentsui:id/toolbar"))
+            compose.waitUntil(30_000) { device.hasObject(toolbar) }
+            val picker = requireNotNull(device.findObject(toolbar))
+            device.openDownloadsInPicker(requireNotNull(picker.applicationPackage))
+            val filenameField = By.clazz("android.widget.EditText").pkg(Pattern.compile(".*\\.documentsui"))
+            compose.waitUntil(30_000) { device.hasObject(filenameField) }
+            val filename = requireNotNull(device.findObject(filenameField)?.text)
+            assertTrue(filename.endsWith(".jsonl.age"))
+            val save = By.text(Pattern.compile("(?iu)^(save|保存)$")).enabled(true).clickable(true)
+            requireNotNull(device.wait(Until.findObject(save), 15_000)).click()
+            compose.waitUntil(30_000) { AutomaticBackups.state(context).value.lastSuccess?.let { it != previous && it.version.encrypted && it.tree == null } == true }
+            val receipt = requireNotNull(AutomaticBackups.state(context).value.lastSuccess)
+            assertEquals(original.facts.head?.value, receipt.version.head)
+            val uri = Uri.parse(receipt.uri)
+            destination = uri
+            runBlocking {
+                LedgerStore.open(context).use { store ->
+                    val backup = store.readBackup(context.contentResolver, uri, password)
+                    try { assertEquals(original.facts.facts, backup.eventBackup.compiled.facts.facts) }
+                    finally { store.discardBackup(backup) }
+                }
+            }
+        } finally {
+            destination?.let { DocumentsContract.deleteDocument(context.contentResolver, it) }
         }
     }
 
@@ -233,7 +331,8 @@ class SettingsFlowTest {
                 openSettings()
                 compose.onNode(hasText("备份目录") and hasClickAction()).performScrollTo().performClick()
                 val selector = By.res(Pattern.compile(".*\\.documentsui:id/toolbar"))
-                val picker = requireNotNull(device.wait(Until.findObject(selector), 15_000))
+                compose.waitUntil(15_000) { device.hasObject(selector) }
+                val picker = requireNotNull(device.findObject(selector))
                 val pickerPackage = requireNotNull(picker.applicationPackage)
                 device.openPickerRoot(pickerPackage, Pattern.compile("(?iu)^(?:${Pattern.quote(Build.MODEL)}|Internal storage|内部存储空间|內部儲存空間)$"))
                 val documents = Pattern.compile("(?iu)^Documents$")
@@ -304,10 +403,47 @@ class SettingsFlowTest {
                     preserveForReboot = true
                     return
                 }
+                val encryptionRow = hasText("备份加密") and hasClickAction()
+                compose.waitUntil(15_000) { compose.onAllNodes(encryptionRow).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNode(encryptionRow).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+                compose.onNodeWithText("设置口令").performClick()
+                val passphrase = "directory encryption validation 2026"
+                compose.onNode(hasText("备份口令") and hasSetTextAction()).performTextReplacement(passphrase)
+                compose.onNode(hasText("确认口令") and hasSetTextAction()).performTextReplacement(passphrase)
+                compose.onNodeWithText("确认").performClick()
+                compose.waitUntil(15_000) { AutomaticBackups.state(context).value.passphrase?.ledgerId == ledgerId &&
+                    runBlocking { store.awaitState().backupPolicy.encrypted } }
+                val encryptedRequest = OneTimeWorkRequestBuilder<AutomaticBackupWorker>().build()
+                manager.enqueue(encryptedRequest)
+                assertEquals(WorkInfo.State.SUCCEEDED, runBlocking {
+                    withTimeout(45_000) { manager.getWorkInfoByIdFlow(encryptedRequest.id).first { it?.state?.isFinished == true } }
+                }?.state)
+                val encrypted = requireNotNull(AutomaticBackups.state(context).value.lastSuccess)
+                assertTrue(encrypted.version.encrypted)
+                assertEquals(1, documentsCount())
+                assertTrue(!runBlocking { store.exportBackup() }.contains(passphrase))
+                assertTrue(!context.getSharedPreferences("ledger-backup-device", android.content.Context.MODE_PRIVATE).getString("state", "").orEmpty().contains(passphrase))
+                val encryptedBackup = runBlocking { store.readBackup(resolver, Uri.parse(encrypted.uri), passphrase) }
+                try { assertEquals(runBlocking { store.awaitCompiled().facts.facts }, encryptedBackup.eventBackup.compiled.facts.facts) }
+                finally { store.discardBackup(encryptedBackup) }
+                val replacementPassphrase = "replacement backup encryption phrase"
+                runBlocking { AutomaticBackups.setPassphrase(context, ledgerId, replacementPassphrase) }
+                val rotation = runBlocking { AutomaticBackups.run(context, store, immediate = true) }
+                assertTrue(rotation is BackupRun.Saved || rotation == BackupRun.Unchanged)
+                val rotated = requireNotNull(AutomaticBackups.state(context).value.lastSuccess)
+                assertEquals(encrypted.version.head, rotated.version.head)
+                assertTrue(encrypted.credentialId != rotated.credentialId)
+                assertEquals(1, documentsCount())
+                val rotatedBackup = runBlocking { store.readBackup(resolver, Uri.parse(rotated.uri), replacementPassphrase) }
+                try { assertEquals(rotated.version.head, rotatedBackup.headId) }
+                finally { store.discardBackup(rotatedBackup) }
+                runBlocking { AutomaticBackups.forgetPassphrase(context) }
+                assertEquals(BackupRun.Failed(BackupFailure.CREDENTIAL), runBlocking { AutomaticBackups.run(context, store, immediate = true) })
+                assertEquals(rotated, AutomaticBackups.state(context).value.lastSuccess)
                 resolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 val failure = runBlocking { AutomaticBackups.run(context, store, immediate = true) }
                 assertEquals(BackupRun.Failed(BackupFailure.DIRECTORY), failure)
-                assertEquals(latest, AutomaticBackups.state(context).value.lastSuccess)
+                assertEquals(rotated, AutomaticBackups.state(context).value.lastSuccess)
                 runBlocking { AutomaticBackups.revokeDirectory(context) }
                 assertEquals(null, AutomaticBackups.state(context).value.directory)
             } finally {

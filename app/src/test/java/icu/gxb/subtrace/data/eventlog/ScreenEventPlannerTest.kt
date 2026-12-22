@@ -35,7 +35,7 @@ class ScreenEventPlannerTest {
         val repository = LedgerRepository(folder.root.resolve("backup-policy.jsonl"), LedgerId(newId()))
         repository.open()
         val initialHead = requireNotNull(ready(repository).facts.head)
-        val policy = BackupPolicy(enabled = true, intervalDays = 7, retention = 3)
+        val policy = BackupPolicy(enabled = true, intervalDays = 7, retention = 3, encrypted = true)
         commit(repository, state(repository).copy(backupPolicy = policy))
         val exported = repository.exportBackup(folder.root.resolve("backup-policy-export.jsonl"))
         val imported = ScreenLedgerProjection(exported.compiled, day).state()

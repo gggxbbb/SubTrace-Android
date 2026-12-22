@@ -2,7 +2,6 @@ package icu.gxb.subtrace.data
 
 import android.content.ContentResolver
 import android.net.Uri
-import icu.gxb.subtrace.data.eventlog.EventBackup
 import icu.gxb.subtrace.platform.newId
 import java.io.File
 import java.io.IOException
@@ -24,7 +23,7 @@ internal data class BackupVersion(val ledgerId: String, val head: String, val co
     }
 }
 
-internal data class StagedBackup(val snapshot: EventBackup, val version: BackupVersion, val content: File = snapshot.file)
+internal data class StagedBackup(val version: BackupVersion, val content: File)
 
 internal class BackupVerificationException : IOException("备份文件读回校验失败")
 

@@ -22,7 +22,7 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
             RecordKind.FX_SETTINGS -> {
                 selectFacts { it is LedgerEventPayload.FxSwitch || it is SettingSet && it.key.startsWith("fx.") }
             }
-            RecordKind.BACKUP_SETTINGS -> settings(setOf(BACKUP_ENABLED, BACKUP_INTERVAL, BACKUP_RETENTION))
+            RecordKind.BACKUP_SETTINGS -> settings(setOf(BACKUP_ENABLED, BACKUP_INTERVAL, BACKUP_RETENTION, BACKUP_ENCRYPTED))
         }
         financialFacts()
         dependencies()

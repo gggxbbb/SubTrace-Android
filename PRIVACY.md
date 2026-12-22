@@ -55,7 +55,7 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
 - **疑似凭据检查**　应用未对账本额外加密。请勿保存密码、私钥、API 密钥或恢复码。应用在本机检查手工输入、导入的备份和将要写回的历史记录，发现疑似凭据时要求再次确认。已经保存的内容可能保留在账本历史和导出的备份中。
 - **禁用自动云备份与自动迁移**：本应用显式禁用了 Android 系统自动云备份（`allowBackup="false"`）及设备间自动数据提取规则（`data_extraction_rules.xml`），防止您的账本数据在未经您主动操作的情况下被自动同步至云端。
 - **传输加密**：可选的汇率获取功能强制要求使用 HTTPS（TLS）加密传输，应用会拒绝非 HTTPS 的接口地址。
-- **备份与导出文件的安全提示**：JSONL 账本备份与 CSV 报表为明文文件。备份包含已提交的账本历史。手动导出和定时备份均写入您授权的位置。如果您选择由云盘提供方管理的目录，提供方可能按其设置同步备份文件。请妥善保管备份和导出文件。
+- **备份与导出文件的安全提示**：默认 JSONL 账本备份与 CSV 报表为明文文件。备份包含已提交的账本历史。您可选择使用 age 口令加密账本备份。加密和解密均在本机执行。定时加密备份的口令通过 Android Keystore 密钥加密后保存在本机私有存储中，账本与导出文件仅保存备份加密设置。请妥善保管口令。手动导出和定时备份均写入您授权的位置。如果您选择由云盘提供方管理的目录，提供方可能按其设置同步备份文件。
 
 ### 6. 数据保留与删除政策
 
@@ -139,7 +139,7 @@ SubTrace follows the principle of least privilege and uses the following Android
 - **Suspected credentials.** SubTrace adds no encryption to the local ledger. Please avoid saving passwords, private keys, API keys, or recovery codes. The app checks manual input, imported backups, and data being written back from history on your device. It asks you to confirm any suspected credentials. Saved content may remain in ledger history and exported backups.
 - **Cloud Backup & Auto-Transfer Disabled:** Android Auto Backup (`allowBackup="false"`) and automatic device-to-device data extraction (`data_extraction_rules.xml`) are explicitly disabled so your ledger data is not automatically synced to cloud storage without your action.
 - **Encryption in Transit:** Optional exchange rate requests strictly enforce HTTPS (TLS); non-HTTPS URLs are rejected by the app.
-- **Backup and Export Files:** JSONL ledger backups and CSV reports are plain-text files. Backups contain the committed ledger history. Manual exports and scheduled backups are written to locations you authorize. If you choose a directory managed by a cloud storage provider, that provider may synchronize the backup files according to its settings. Please store backup and export files securely.
+- **Backup and Export Files:** Default JSONL ledger backups and CSV reports are plain-text files. Backups contain the committed ledger history. You can choose age passphrase encryption for ledger backups. Encryption and decryption take place on your device. The passphrase for scheduled encrypted backups is encrypted with an Android Keystore key and stored in the app's private local storage. The ledger and backup files store the encryption preference. Please keep your passphrase secure. Manual exports and scheduled backups are written to locations you authorize. If you choose a directory managed by a cloud storage provider, that provider may synchronize the backup files according to its settings.
 
 ### 6. Data Retention & Deletion Policy
 

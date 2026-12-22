@@ -9,6 +9,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import icu.gxb.subtrace.data.AgeBackupFiles
 import icu.gxb.subtrace.data.BackupDocuments
 import icu.gxb.subtrace.data.BackupVerificationException
 import icu.gxb.subtrace.data.BackupVersion
@@ -19,6 +20,8 @@ import icu.gxb.subtrace.data.eventlog.backupPolicy
 import icu.gxb.subtrace.domain.BackupPolicy
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.ProviderException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -35,7 +38,7 @@ import kotlinx.serialization.json.Json
 internal data class BackupDirectory(val uri: String, val name: String, val ledgerId: String)
 
 @Serializable
-internal data class BackupReceipt(val version: BackupVersion, val uri: String, val tree: String?, val savedAt: Long)
+internal data class BackupReceipt(val version: BackupVersion, val uri: String, val tree: String?, val savedAt: Long, val credentialId: String? = null)
 
 @Serializable
 internal enum class BackupFailure(val message: String) {
@@ -43,6 +46,7 @@ internal enum class BackupFailure(val message: String) {
     LEDGER("账本尚未加载或需要恢复"),
     WRITE("无法写入备份，请检查目录可用空间和权限"),
     VERIFY("备份读回校验失败"),
+    CREDENTIAL("请为当前账本重新设置自动备份口令"),
     RETENTION("备份已保存，部分旧备份未能清理"),
 }
 
@@ -53,6 +57,7 @@ internal data class BackupDeviceState(
     val managed: List<BackupReceipt> = emptyList(),
     val lastAttemptAt: Long? = null,
     val failure: BackupFailure? = null,
+    val passphrase: ProtectedBackupPassphrase? = null,
 )
 
 internal sealed interface BackupRun {
@@ -88,10 +93,33 @@ internal object AutomaticBackups {
     }
 
     fun hasPermission(context: Context, directory: BackupDirectory?, ledgerId: String): Boolean {
-        if (directory?.ledgerId != ledgerId) return false
-        if (directory == null) return false
+        if (directory == null || directory.ledgerId != ledgerId) return false
         val uri = Uri.parse(directory.uri)
         return context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission && it.isWritePermission }
+    }
+
+    suspend fun setPassphrase(context: Context, ledgerId: String, passphrase: String) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        lock.withLock {
+            val previous = flow(app).value
+            val protected = try { BackupPassphrases.protect(ledgerId, passphrase) }
+            catch (error: GeneralSecurityException) { throw IOException("无法在本机安全保存备份口令", error) }
+            catch (error: ProviderException) { throw IOException("无法在本机安全保存备份口令", error) }
+            try { save(app, previous.copy(passphrase = protected, failure = null)) }
+            catch (error: Exception) { forgetKey(protected); throw error }
+            previous.passphrase?.let(::forgetKey)
+        }
+    }
+
+    suspend fun forgetPassphrase(context: Context) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        lock.withLock {
+            val current = flow(app).value
+            if (current.passphrase != null) {
+                save(app, current.copy(passphrase = null))
+                forgetKey(current.passphrase)
+            }
+        }
     }
 
     suspend fun selectDirectory(context: Context, uri: Uri, ledgerId: String) = withContext(Dispatchers.IO) {
@@ -124,9 +152,16 @@ internal object AutomaticBackups {
         lock.withLock {
             val previous = flow(app).value
             previous.directory?.let { release(app, it) }
-            save(app, previous.copy(directory = null, failure = null))
+            save(app, previous.copy(directory = null, failure = null, passphrase = null))
+            previous.passphrase?.let(::forgetKey)
             WorkManager.getInstance(app).cancelUniqueWork(WORK)
         }
+    }
+
+    private fun forgetKey(protected: ProtectedBackupPassphrase) {
+        try { BackupPassphrases.forget(protected) }
+        catch (error: GeneralSecurityException) { throw IOException("无法移除本机备份口令密钥", error) }
+        catch (error: ProviderException) { throw IOException("无法移除本机备份口令密钥", error) }
     }
 
     private fun release(context: Context, directory: BackupDirectory) {
@@ -139,7 +174,9 @@ internal object AutomaticBackups {
 
     fun schedule(context: Context, policy: BackupPolicy, ledgerId: String) {
         val manager = WorkManager.getInstance(context.applicationContext)
-        if (!policy.enabled || !hasPermission(context, state(context).value.directory, ledgerId)) {
+        val device = state(context).value
+        if (!policy.enabled || !hasPermission(context, device.directory, ledgerId) ||
+            (policy.encrypted && device.passphrase?.ledgerId != ledgerId)) {
             manager.cancelUniqueWork(WORK)
             return
         }
@@ -156,6 +193,11 @@ internal object AutomaticBackups {
         }
     }
 
+    suspend fun recordManualFailure(context: Context, failure: BackupFailure) = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        lock.withLock { fail(app, failure, System.currentTimeMillis()) }
+    }
+
     suspend fun run(context: Context, store: LedgerStore, immediate: Boolean = false): BackupRun = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         lock.withLock {
@@ -168,8 +210,17 @@ internal object AutomaticBackups {
             if (!policy.enabled && !immediate) return@withLock BackupRun.Disabled
             val directory = state.directory
             if (directory == null || !hasPermission(app, directory, compiled.facts.ledgerId.value)) return@withLock fail(app, BackupFailure.DIRECTORY, at)
+            val credential = if (policy.encrypted) state.passphrase?.takeIf { it.ledgerId == directory.ledgerId }
+                ?: return@withLock fail(app, BackupFailure.CREDENTIAL, at) else null
+            val passphrase = if (credential == null) null else try { BackupPassphrases.reveal(credential, directory.ledgerId) }
+            catch (_: GeneralSecurityException) { return@withLock fail(app, BackupFailure.CREDENTIAL, at) }
+            catch (_: IOException) { return@withLock fail(app, BackupFailure.CREDENTIAL, at) }
+            catch (_: IllegalStateException) { return@withLock fail(app, BackupFailure.CREDENTIAL, at) }
+            catch (_: IllegalArgumentException) { return@withLock fail(app, BackupFailure.CREDENTIAL, at) }
+            catch (_: ProviderException) { return@withLock fail(app, BackupFailure.CREDENTIAL, at) }
             val matching = state.managed.filter { it.tree == directory.uri && it.version.ledgerId == compiled.facts.ledgerId.value &&
-                it.version.head == compiled.facts.head?.value }.maxByOrNull { it.savedAt }
+                it.version.head == compiled.facts.head?.value && it.version.encrypted == policy.encrypted &&
+                it.credentialId == credential?.id }.maxByOrNull { it.savedAt }
             try {
                 if (matching != null && isReadable(app, matching)) {
                     val last = state.lastSuccess?.takeIf { it.version.ledgerId == matching.version.ledgerId &&
@@ -178,14 +229,14 @@ internal object AutomaticBackups {
                     return@withLock BackupRun.Unchanged
                 }
                 currentCoroutineContext().ensureActive()
-                val staged = try { store.stageBackup() }
+                val staged = try { store.stageBackup(passphrase) }
                 catch (_: IOException) { return@withLock fail(app, BackupFailure.LEDGER, at) }
                 catch (_: IllegalArgumentException) { return@withLock fail(app, BackupFailure.LEDGER, at) }
                 catch (_: IllegalStateException) { return@withLock fail(app, BackupFailure.LEDGER, at) }
                 try {
                     if (staged.version.ledgerId != directory.ledgerId) return@withLock fail(app, BackupFailure.DIRECTORY, at)
                     currentCoroutineContext().ensureActive()
-                    val receipt = writeDirectory(app, store, directory, staged)
+                    val receipt = writeDirectory(app, store, directory, staged, credential?.id)
                     val previous = flow(app).value
                     val verified = previous.copy(lastSuccess = receipt, managed = previous.managed + receipt, lastAttemptAt = at, failure = null)
                     save(app, verified)
@@ -205,14 +256,15 @@ internal object AutomaticBackups {
         }
     }
 
-    private suspend fun writeDirectory(app: Context, store: LedgerStore, directory: BackupDirectory, staged: StagedBackup): BackupReceipt {
+    private suspend fun writeDirectory(app: Context, store: LedgerStore, directory: BackupDirectory, staged: StagedBackup, credentialId: String?): BackupReceipt {
         val resolver = app.contentResolver
         val tree = Uri.parse(directory.uri)
         val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         val filename = staged.version.filename(automatic = true)
         // Android 的本机存储提供方采用同目录文件重命名。
         val local = tree.authority == "com.android.externalstorage.documents"
-        var uri = DocumentsContract.createDocument(resolver, root, MIME, if (local) "$filename.pending" else filename)
+        val mime = if (staged.version.encrypted) AgeBackupFiles.MEDIA_TYPE else MIME
+        var uri = DocumentsContract.createDocument(resolver, root, mime, if (local) "$filename.pending" else filename)
             ?: throw IOException("无法创建备份文件")
         var verified = false
         try {
@@ -227,7 +279,7 @@ internal object AutomaticBackups {
                 BackupDocuments.verify(resolver, uri, version.proof)
             }
             verified = true
-            return BackupReceipt(version, uri.toString(), directory.uri, System.currentTimeMillis())
+            return BackupReceipt(version, uri.toString(), directory.uri, System.currentTimeMillis(), credentialId)
         } finally {
             if (!verified) try { DocumentsContract.deleteDocument(resolver, uri) }
             catch (_: FileNotFoundException) { }
@@ -268,7 +320,7 @@ internal object AutomaticBackups {
 class AutomaticBackupWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = LedgerStore.open(applicationContext).use { store ->
         when (val outcome = AutomaticBackups.run(applicationContext, store)) {
-            is BackupRun.Failed -> if (outcome.failure != BackupFailure.DIRECTORY && runAttemptCount < 3) Result.retry() else Result.failure()
+            is BackupRun.Failed -> if (outcome.failure !in setOf(BackupFailure.DIRECTORY, BackupFailure.CREDENTIAL) && runAttemptCount < 3) Result.retry() else Result.failure()
             else -> Result.success()
         }
     }

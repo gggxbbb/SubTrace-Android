@@ -387,7 +387,7 @@ internal fun SubTraceApp(
     val backupPermission = remember(backupDirectory.directory, lifecycleState, backupLedgerId) {
         AutomaticBackups.hasPermission(context, backupDirectory.directory, backupLedgerId)
     }
-    LaunchedEffect(currentBackupPolicy, backupDirectory.directory, backupPermission, backupLedgerId) {
+    LaunchedEffect(currentBackupPolicy, backupDirectory.directory, backupDirectory.passphrase?.id, backupPermission, backupLedgerId) {
         AutomaticBackups.schedule(context, currentBackupPolicy, backupLedgerId)
     }
     val privacyPreferences = remember(context) { context.getSharedPreferences("privacy_notices", 0) }

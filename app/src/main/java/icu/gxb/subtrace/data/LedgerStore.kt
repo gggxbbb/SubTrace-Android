@@ -85,7 +85,7 @@ class LedgerStore private constructor(private val eventStore: EventLedgerStore) 
     internal suspend fun resolveImport(preview: ImportPreview, choices: Map<LedgerId, MergeChoice>): ImportPreview =
         eventStore.previewImport(preview.backup, choices, preview)
     suspend fun exportSafetyBackup(preview: ImportPreview): String = eventStore.exportSafetyBackup(preview)
-    internal suspend fun exportSafetyBackup(preview: ImportPreview, resolver: ContentResolver, uri: Uri) = eventStore.exportSafetyBackup(preview, resolver, uri)
+    internal suspend fun exportSafetyBackup(preview: ImportPreview, resolver: ContentResolver, uri: Uri, passphrase: String? = null) = eventStore.exportSafetyBackup(preview, resolver, uri, passphrase)
     suspend fun applyImport(preview: ImportPreview, safetyBackupSaved: Boolean = false, credentialsConfirmed: Boolean = false) =
         eventStore.applyImport(preview, safetyBackupSaved, credentialsConfirmed)
     internal fun discardImport(preview: ImportPreview) = eventStore.discard(preview)

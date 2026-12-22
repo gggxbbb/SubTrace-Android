@@ -91,7 +91,11 @@ import icu.gxb.subtrace.data.relatedPlanPayments
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BackupPolicy
 import icu.gxb.subtrace.data.StagedBackup
+import icu.gxb.subtrace.data.AgeBackupFiles
+import icu.gxb.subtrace.data.BackupPassphraseRequired
+import icu.gxb.subtrace.data.BackupVerificationException
 import icu.gxb.subtrace.platform.AutomaticBackups
+import icu.gxb.subtrace.platform.BackupFailure
 import icu.gxb.subtrace.domain.FieldTemplate
 import icu.gxb.subtrace.domain.availableFieldTemplates
 import icu.gxb.subtrace.platform.BeijingCalendar
@@ -380,6 +384,9 @@ internal class PendingImport {
     var safetySaved by mutableStateOf(false)
     var manualExport by mutableStateOf<StagedBackup?>(null)
     var manualExportLaunched by mutableStateOf(false)
+    var encryptedUri by mutableStateOf<Uri?>(null)
+    var encryptionError by mutableStateOf<String?>(null)
+    var safetyPassphrase: String? = null
 
     fun show(value: ImportPreview?) {
         preview = value
@@ -397,6 +404,9 @@ internal fun SettingsScreen(
     val incoming = pendingImport.preview
     val safetySaved = pendingImport.safetySaved
     var about by rememberSaveable { mutableStateOf<String?>(null) }
+    var manualPassphraseDialog by rememberSaveable { mutableStateOf(false) }
+    var safetyMode by rememberSaveable { mutableStateOf(false) }
+    var safetyPassphraseDialog by rememberSaveable { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     val applicationName = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
     val packageInfo = remember(context) {
@@ -409,7 +419,7 @@ internal fun SettingsScreen(
         }
     }
 
-    val exportDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSONL_MEDIA_TYPE)) { uri ->
+    fun completeExport(uri: Uri?) {
         val staged = pendingImport.manualExport
         pendingImport.manualExport = null
         pendingImport.manualExportLaunched = false
@@ -420,40 +430,92 @@ internal fun SettingsScreen(
                 val version = actions.store.writeBackup(staged, resolver, uri)
                 AutomaticBackups.recordManualBackup(context, version, uri)
                 actions.tell("已导出备份")
+            } catch (error: BackupVerificationException) {
+                AutomaticBackups.recordManualFailure(context, BackupFailure.VERIFY)
+                throw error
+            } catch (error: SecurityException) {
+                AutomaticBackups.recordManualFailure(context, BackupFailure.DIRECTORY)
+                throw error
+            } catch (error: IOException) {
+                AutomaticBackups.recordManualFailure(context, BackupFailure.WRITE)
+                throw error
             } finally { actions.store.discardBackup(staged) }
+        }
+    }
+    val exportDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSONL_MEDIA_TYPE), ::completeExport)
+    val exportEncrypted = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(AgeBackupFiles.MEDIA_TYPE), ::completeExport)
+    fun prepareExport(passphrase: String? = null) = actions.run {
+        pendingImport.manualExport?.let(actions.store::discardBackup)
+        pendingImport.manualExport = null
+        pendingImport.manualExportLaunched = false
+        try { pendingImport.manualExport = actions.store.stageBackup(passphrase) }
+        catch (error: BackupVerificationException) {
+            AutomaticBackups.recordManualFailure(context, BackupFailure.VERIFY)
+            throw error
+        } catch (error: IOException) {
+            AutomaticBackups.recordManualFailure(context, if (passphrase == null) BackupFailure.LEDGER else BackupFailure.WRITE)
+            throw error
         }
     }
     LaunchedEffect(pendingImport.manualExport) {
         val staged = pendingImport.manualExport
         if (staged != null && !pendingImport.manualExportLaunched) {
             pendingImport.manualExportLaunched = true
-            exportDocument.launch(staged.version.filename())
+            if (staged.version.encrypted) exportEncrypted.launch(staged.version.filename()) else exportDocument.launch(staged.version.filename())
+        }
+    }
+    fun readImport(uri: Uri, passphrase: String? = null) = actions.run {
+        val backup = try { actions.store.readBackup(resolver, uri, passphrase) }
+        catch (_: BackupPassphraseRequired) {
+            pendingImport.encryptedUri = uri
+            pendingImport.encryptionError = null
+            return@run
+        } catch (error: IOException) {
+            if (passphrase == null) throw error
+            pendingImport.encryptionError = "无法解密备份，请检查口令与文件完整性"
+            return@run
+        } catch (error: IllegalArgumentException) {
+            if (passphrase == null) throw error
+            pendingImport.encryptionError = "备份无效，请检查文件完整性"
+            return@run
+        }
+        pendingImport.encryptedUri = null
+        pendingImport.encryptionError = null
+        try {
+            val preview = actions.store.previewImport(backup)
+            if (preview.kind == ImportKind.CURRENT) {
+                actions.store.discardBackup(backup)
+                actions.tell("当前账本已包含此备份")
+            } else {
+                pendingImport.preview?.let(actions.store::discardImport)
+                pendingImport.show(preview)
+            }
+        } catch (error: Exception) {
+            actions.store.discardBackup(backup)
+            throw error
         }
     }
     val importDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) actions.run {
-            val backup = actions.store.readBackup(resolver, uri)
-            try {
-                val preview = actions.store.previewImport(backup)
-                if (preview.kind == ImportKind.CURRENT) {
-                    actions.store.discardBackup(backup)
-                    actions.tell("当前账本已包含此备份")
-                } else {
-                    pendingImport.preview?.let(actions.store::discardImport)
-                    pendingImport.show(preview)
-                }
-            } catch (error: Exception) {
-                actions.store.discardBackup(backup)
-                throw error
-            }
-        }
+        if (uri != null) readImport(uri)
     }
-    val safetyDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSONL_MEDIA_TYPE)) { uri ->
+    fun completeSafety(uri: Uri?, encrypted: Boolean) {
         val preview = incoming
+        val passphrase = pendingImport.safetyPassphrase
+        pendingImport.safetyPassphrase = null
         if (uri != null && preview != null) actions.run {
-            actions.store.exportSafetyBackup(preview, resolver, uri)
+            require(!encrypted || passphrase != null) { "安全备份会话已结束，请重新导出" }
+            actions.store.exportSafetyBackup(preview, resolver, uri, passphrase)
             pendingImport.safetySaved = true
         }
+    }
+    val safetyDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSONL_MEDIA_TYPE)) { completeSafety(it, false) }
+    val safetyEncrypted = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(AgeBackupFiles.MEDIA_TYPE)) { completeSafety(it, true) }
+    fun launchSafety(passphrase: String?) {
+        val preview = pendingImport.preview ?: return
+        val time = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+        val name = "SubTrace-safety-$time-${preview.expectedDataset?.take(8)}-${preview.expectedHead?.take(8)}-${icu.gxb.subtrace.platform.newId().takeLast(8)}.jsonl"
+        pendingImport.safetyPassphrase = passphrase
+        if (passphrase == null) safetyDocument.launch(name) else safetyEncrypted.launch("$name.age")
     }
 
     ScrollPage {
@@ -461,18 +523,16 @@ internal fun SettingsScreen(
         ReminderSettings()
         ExchangeSettings(state, actions)
         PreferenceSection("账本与备份") {
-            SettingsAction("分类管理", 0, 5, icon = R.drawable.ic_filter_list, enabled = !actions.busy, onClick = showCategories)
-            SettingsAction("字段模板", 1, 5, icon = R.drawable.ic_layers, enabled = !actions.busy, onClick = showFieldTemplates)
-            SettingsAction("修改历史", 2, 5, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
-            SettingsAction("导出备份", 3, 5, icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
-                actions.run {
-                    pendingImport.manualExport?.let(actions.store::discardBackup)
-                    pendingImport.manualExport = null
-                    pendingImport.manualExportLaunched = false
-                    pendingImport.manualExport = actions.store.stageBackup()
-                }
+            SettingsAction("分类管理", 0, 6, icon = R.drawable.ic_filter_list, enabled = !actions.busy, onClick = showCategories)
+            SettingsAction("字段模板", 1, 6, icon = R.drawable.ic_layers, enabled = !actions.busy, onClick = showFieldTemplates)
+            SettingsAction("修改历史", 2, 6, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
+            SettingsAction("导出备份", 3, 6, summary = "明文 JSONL，包含账本与修改历史", icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
+                prepareExport()
             }
-            SettingsAction("导入备份", 4, 5, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
+            SettingsAction("导出加密备份", 4, 6, icon = R.drawable.ic_file_download, enabled = !actions.busy) {
+                manualPassphraseDialog = true
+            }
+            SettingsAction("导入备份", 5, 6, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
                 importDocument.launch(arrayOf(JSONL_MEDIA_TYPE, "application/json", "text/plain", "application/octet-stream"))
             }
         }
@@ -486,6 +546,22 @@ internal fun SettingsScreen(
             SettingsAction("隐私协议", 3, 4) {
                 actions.run { uriHandler.openUri("$PROJECT_URL/blob/main/PRIVACY.md") }
             }
+        }
+    }
+
+    if (manualPassphraseDialog) BackupPassphraseDialog("导出加密备份", create = true, onDismiss = { manualPassphraseDialog = false }) { passphrase ->
+        manualPassphraseDialog = false
+        prepareExport(passphrase)
+    }
+    pendingImport.encryptedUri?.let { uri ->
+        BackupPassphraseDialog("解密备份", create = false, onDismiss = {
+            if (!actions.busy) {
+                pendingImport.encryptedUri = null
+                pendingImport.encryptionError = null
+            }
+        }, busy = actions.busy, error = pendingImport.encryptionError) { passphrase ->
+            pendingImport.encryptionError = null
+            readImport(uri, passphrase)
         }
     }
 
@@ -527,7 +603,7 @@ internal fun SettingsScreen(
             actions.store.discardImport(preview)
             pendingImport.show(null)
         },
-            exportSafety = { safetyDocument.launch("SubTrace-安全备份-${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.jsonl") },
+            exportSafety = { safetyMode = true },
             resolve = { choices -> actions.run { pendingImport.show(actions.store.resolveImport(preview, choices)) } },
             apply = {
                 actions.run {
@@ -540,6 +616,14 @@ internal fun SettingsScreen(
                 }
             },
         )
+    }
+    if (safetyMode) AlertDialog(onDismissRequest = { safetyMode = false }, title = { Text("导出安全备份") },
+        text = { Text("请选择当前账本安全备份的文件格式。") },
+        confirmButton = { TextButton(onClick = { safetyMode = false; safetyPassphraseDialog = true }) { Text("加密备份") } },
+        dismissButton = { TextButton(onClick = { safetyMode = false; launchSafety(null) }) { Text("明文备份") } })
+    if (safetyPassphraseDialog) BackupPassphraseDialog("加密安全备份", create = true, onDismiss = { safetyPassphraseDialog = false }) { passphrase ->
+        safetyPassphraseDialog = false
+        launchSafety(passphrase)
     }
 }
 
@@ -903,7 +987,8 @@ private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef
         mapOf("主币种" to it.baseCurrency, "按建账时的人民币折算" to it.anchorPerUnit, "汇率接口" to it.apiTemplate)
     }
     RecordKind.BACKUP_SETTINGS -> Json.decodeFromString<BackupPolicy>(payload).let {
-        mapOf("自动备份" to if (it.enabled) "已启用" else "已关闭", "备份间隔" to "${it.intervalDays} 天", "保留数量" to "${it.retention} 份")
+        mapOf("自动备份" to if (it.enabled) "已启用" else "已关闭", "备份间隔" to "${it.intervalDays} 天", "保留数量" to "${it.retention} 份",
+            "备份加密" to if (it.encrypted) "age 口令加密" else "明文")
     }
     RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).let {
         mapOf("名称" to it.bundle.name, "付款日" to dateText(it.bundle.paidDay), "总金额" to historyMoney(it.bundle.total),

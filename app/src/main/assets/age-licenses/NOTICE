@@ -1,0 +1,17 @@
+The age backup component includes the following third-party code.
+
+filippo.io/age v1.4.0
+https://github.com/FiloSottile/age
+License: age-LICENSE
+
+Go runtime and standard library (Go 1.26.5)
+https://go.dev/
+filippo.io/hpke v0.4.0
+https://filippo.io/hpke
+golang.org/x/crypto v0.55.0
+https://go.googlesource.com/crypto
+golang.org/x/sys v0.51.0
+https://go.googlesource.com/sys
+golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca
+https://go.googlesource.com/mobile
+License: go-LICENSE

@@ -61,6 +61,7 @@ internal object AgeBackupFiles {
             try {
                 Backupage.decryptFile(encrypted.absolutePath, output.absolutePath, passphrase, JournalLimits.FILE_BYTES)
             } catch (error: Exception) {
+                output.delete()
                 throw IOException("无法解密备份，请检查口令与文件完整性", error)
             }
             return output

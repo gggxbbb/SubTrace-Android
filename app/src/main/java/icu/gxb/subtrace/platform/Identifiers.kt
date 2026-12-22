@@ -1,5 +1,5 @@
 package icu.gxb.subtrace.platform
 
-import java.util.UUID
+import com.github.f4b6a3.uuid.UuidCreator
 
-internal fun newId(): String = UUID.randomUUID().toString()
+internal fun newId(): String = UuidCreator.getTimeOrderedEpoch().toString()

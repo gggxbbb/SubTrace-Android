@@ -18,7 +18,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.isDialog
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -135,6 +135,38 @@ class SubscriptionFlowTest {
             } finally {
                 runBlocking { store.update("移除终身权益验证记录") {
                     it.copy(subscriptions = it.subscriptions - subscription.id, payments = it.payments - payment.id)
+                } }
+            }
+        }
+    }
+
+    @Test
+    fun credentialConfirmationAndSaveContinueAfterActivityRecreation() {
+        val name = "保存验证 ${newId().take(8)}"
+        val sampleLink = "https://example.com/control?access_token=sample-test-value"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            try {
+                waitForDirectory()
+                compose.onNodeWithContentDescription("新建订阅").performClick()
+                enterText("订阅名称", name)
+                clickText("终身订阅")
+                clickText("字段模板")
+                clickText("域名")
+                enterText("管理链接", sampleLink)
+                clickText("保存")
+                waitFor("发现疑似敏感信息")
+                compose.activityRule.scenario.recreate()
+                waitFor("发现疑似敏感信息")
+                clickText("仍然保存")
+                waitForDirectory()
+                val saved = runBlocking { store.state.first() }.subscriptions.values.single { it.name == name }
+                assertEquals(sampleLink, saved.fieldValues.getValue("builtin:domain").getValue("management-url"))
+                assertEquals(1, runBlocking { store.state.first() }.payments.values.count { it.subscriptionId == saved.id })
+            } finally {
+                runBlocking { store.update("移除保存验证记录") { state ->
+                    val ids = state.subscriptions.values.filter { it.name == name }.mapTo(mutableSetOf()) { it.id }
+                    state.copy(subscriptions = state.subscriptions - ids, payments = state.payments.filterValues { it.subscriptionId !in ids })
                 } }
             }
         }

@@ -4,6 +4,8 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.CompiledLedger
+import icu.gxb.subtrace.data.eventlog.LedgerPreview
 import icu.gxb.subtrace.data.eventlog.MergeChoice
 import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
@@ -22,6 +24,8 @@ internal data class CurrencyRequest(
 )
 
 internal data class RevisionReceipt(val appliedHead: String, val datasetId: String)
+
+internal data class PreparedScreenChange(val before: CompiledLedger, val preview: LedgerPreview)
 
 /** 应用使用的单一账本入口。 */
 class LedgerStore private constructor(private val eventStore: EventLedgerStore) : AutoCloseable {
@@ -46,6 +50,12 @@ class LedgerStore private constructor(private val eventStore: EventLedgerStore) 
 
     internal suspend fun updateWithReceipt(description: String, reviewCredentials: (suspend (Set<String>) -> Boolean)?,
         transform: (LedgerState) -> LedgerState): RevisionReceipt? = eventStore.updateWithReceipt(description, reviewCredentials, transform)
+
+    internal suspend fun prepareScreen(description: String, transform: (LedgerState) -> LedgerState): PreparedScreenChange? =
+        eventStore.prepareScreen(description, transform)
+
+    internal suspend fun commitPrepared(prepared: PreparedScreenChange, reviewCredentials: (suspend (Set<String>) -> Boolean)?): RevisionReceipt =
+        eventStore.commitPrepared(prepared, reviewCredentials)
 
     internal suspend fun undoRevision(receipt: RevisionReceipt, reviewCredentials: (suspend (Set<String>) -> Boolean)? = null): Boolean =
         eventStore.undoRevision(receipt, reviewCredentials)

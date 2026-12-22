@@ -23,6 +23,19 @@ internal enum class LedgerNoticeKind { RENEWAL, EXPIRY, TRIAL_END, FIRST_CHARGE,
 internal data class LedgerNotice(val subscription: LedgerId, val fact: LedgerId, val day: Long, val kind: LedgerNoticeKind)
 
 internal class LedgerQueries(private val ledger: CompiledLedger) {
+    fun entitlementCost(id: LedgerId): LedgerValue {
+        val timeline = ledger.entitlements.getValue(id)
+        val value = if (timeline.lifetime) {
+            ledger.entries.filter { it.entitlement == id && it.kind == AllocationTargetKind.LIFETIME }.map { it.value }.totalValue()
+        } else {
+            ledger.costs.filter { it.entitlement == id }.map { it.between(Long.MIN_VALUE, Long.MAX_VALUE) }.totalValue()
+        }
+        return ledger.exchange.displayValue(value)
+    }
+
+    fun remainingCost(id: LedgerId, on: Long): LedgerValue = ledger.exchange.displayValue(
+        ledger.costs.filter { it.entitlement == id }.map { it.remaining(on) }.totalValue())
+
     fun activeOn(subscription: LedgerId, day: Long): Boolean = ledger.entitlements.values.any {
         it.subscription == subscription && it.activeOn(day)
     }

@@ -120,6 +120,8 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
@@ -129,12 +131,13 @@ import androidx.navigationevent.NavigationEvent
 import icu.gxb.subtrace.R
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
+import icu.gxb.subtrace.data.PreparedScreenChange
+import icu.gxb.subtrace.data.RevisionReceipt
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.isInProgress
-import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.ReminderDestination
 import icu.gxb.subtrace.platform.rememberReminderPermission
 import icu.gxb.subtrace.platform.matchesReminder
@@ -168,14 +171,30 @@ internal val LocalLedgerBottomInset = compositionLocalOf { 0.dp }
 internal class LedgerActions(
     val store: LedgerStore,
     private val scope: CoroutineScope,
-    private val snackbar: SnackbarHostState,
+    val snackbar: SnackbarHostState,
     private val onLedgerChanged: () -> Unit,
 ) {
     var busy by mutableStateOf(false)
         private set
     var credentialReview by mutableStateOf<CredentialReview?>(null)
         private set
+    var backRequest by mutableStateOf<BackRequest?>(null)
+        private set
+    var reminderPermissionRequested by mutableStateOf(false)
+        private set
     private var feedback: Job? = null
+
+    class BackRequest(val tab: Page, val screen: Screen)
+
+    fun requestBack(tab: Page, screen: Screen) { backRequest = BackRequest(tab, screen) }
+
+    fun consumeBack(request: BackRequest) {
+        if (backRequest === request) backRequest = null
+    }
+
+    fun requestReminderPermission() { reminderPermissionRequested = true }
+
+    fun consumeReminderPermission() { reminderPermissionRequested = false }
 
     enum class CredentialAction(val confirm: String, val cancel: String) {
         SAVE("仍然保存", "返回修改"), IMPORT("仍然导入", "取消导入"), HISTORY("继续写入", "取消"),
@@ -237,6 +256,15 @@ internal class LedgerActions(
         transform: (LedgerState) -> LedgerState,
     ) = run {
         val receipt = store.updateWithReceipt(description, { confirmCredentials(it) }, transform) ?: return@run
+        finishWithUndo(receipt, message, done)
+    }
+
+    suspend fun savePreparedWithUndo(prepared: PreparedScreenChange, message: String, done: () -> Unit) {
+        val receipt = store.commitPrepared(prepared) { confirmCredentials(it) }
+        finishWithUndo(receipt, message, done)
+    }
+
+    private fun finishWithUndo(receipt: RevisionReceipt, message: String, done: () -> Unit) {
         changed()
         done()
         showFeedback {
@@ -313,7 +341,7 @@ private fun LedgerLoadProblem(problem: RepositoryState, actions: LedgerActions) 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 internal fun SubTraceApp(
-    store: LedgerStore,
+    actions: LedgerActions,
     ledgerState: StateFlow<LedgerState?>,
     requestedSubscription: ReminderDestination?,
     pages: LedgerPageCache,
@@ -321,7 +349,9 @@ internal fun SubTraceApp(
     requestHandled: () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
+    val store = actions.store
     val reminderPermission = rememberReminderPermission()
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val state by ledgerState.collectAsStateWithLifecycle()
     val today = rememberBusinessDay()
     val subscriptions = rememberNavBackStack(Screen(Page.SUBSCRIPTIONS))
@@ -337,11 +367,8 @@ internal fun SubTraceApp(
     val tabStates = rememberSaveableStateHolder()
     val screen = stack.last() as Screen
     LaunchedEffect(state?.fx, state?.rates) { state?.let { ExchangeUpdates.schedule(context, it) } }
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = actions.snackbar
     val scope = rememberCoroutineScope()
-    val actions = remember(store, scope, snackbar, context) {
-        LedgerActions(store, scope, snackbar) { RenewalReminders.scanSoon(context) }
-    }
     val repositoryState = store.repositoryStatus.collectAsStateWithLifecycle().value
     if (repositoryState !is RepositoryState.Ready) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
@@ -373,7 +400,22 @@ internal fun SubTraceApp(
     val navigate: (Screen) -> Unit = { destination ->
         if (stack.last() != destination) stack.add(destination)
     }
-    val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
+    val activeTab = home
+    val back: () -> Unit = { actions.requestBack(activeTab, screen) }
+    val backRequest = actions.backRequest
+    LaunchedEffect(backRequest, lifecycleState) {
+        if (backRequest != null && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+            val target = stackFor(backRequest.tab)
+            if (target.size > 1 && target.last() == backRequest.screen) target.removeAt(target.lastIndex)
+            actions.consumeBack(backRequest)
+        }
+    }
+    LaunchedEffect(actions.reminderPermissionRequested, lifecycleState) {
+        if (actions.reminderPermissionRequested && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+            reminderPermission.requestFirst()
+            actions.consumeReminderPermission()
+        }
+    }
     val formBack = remember(home, screen) { FormActions() }
     val activeForm by rememberUpdatedState(Triple(home, screen, formBack))
     val requestBack: () -> Unit = { if (formBack.intercept?.invoke() != true) back() }

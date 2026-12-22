@@ -320,7 +320,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         val saved = preview.after.subscriptions.getValue(subscriptionId)
         val rows = preview.after.payments.values.filter { it.subscriptionId == subscriptionId }
         if (saved.status == SubscriptionStatus.ACTIVE && saved.remindDays.isNotEmpty() && renewalSchedule(saved, rows, today) != null) {
-            permission.requestFirst()
+            actions.requestReminderPermission()
         }
         back()
     }

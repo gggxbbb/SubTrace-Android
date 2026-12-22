@@ -74,12 +74,30 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
 
     private suspend fun updateScreen(current: RepositoryState.Ready, description: String,
         review: (suspend (Set<String>) -> Boolean)?, transform: (LedgerState) -> LedgerState): RevisionReceipt? {
+        val prepared = prepareScreen(current, description, transform) ?: return null
+        return commitScreen(prepared, review)
+    }
+
+    suspend fun prepareScreen(description: String, transform: (LedgerState) -> LedgerState): PreparedScreenChange? =
+        prepareScreen(ready(), description, transform)
+
+    private suspend fun prepareScreen(current: RepositoryState.Ready, description: String,
+        transform: (LedgerState) -> LedgerState): PreparedScreenChange? {
+        val date = today(current.ledger)
         val events = withContext(Dispatchers.Default) {
-            val before = screen(current.ledger)
+            val before = ScreenLedgerProjection(current.ledger, date.toEpochDay()).state()
             val next = transform(before)
-            ScreenEventPlanner(current.ledger, today(current.ledger), OffsetDateTime.now()).plan(next)
+            ScreenEventPlanner(current.ledger, date, OffsetDateTime.now()).plan(next)
         }
-        val preview = repository.preview(description, today(current.ledger), events, current.ledger.facts.head) ?: return null
+        val preview = repository.preview(description, date, events, current.ledger.facts.head) ?: return null
+        return PreparedScreenChange(current.ledger, preview)
+    }
+
+    suspend fun commitPrepared(prepared: PreparedScreenChange, review: (suspend (Set<String>) -> Boolean)?): RevisionReceipt =
+        updateLock.withLock { commitScreen(prepared, review) }
+
+    private suspend fun commitScreen(prepared: PreparedScreenChange, review: (suspend (Set<String>) -> Boolean)?): RevisionReceipt {
+        val preview = prepared.preview
         if (preview.credentials.isNotEmpty() && !(review ?: error("请确认疑似敏感信息"))(preview.credentials)) throw CancellationException("用户取消保存")
         require(preview.warnings.isEmpty()) { preview.warnings.joinToString("\n") { it.message } }
         val head = repository.commit(preview, credentialsConfirmed = true)

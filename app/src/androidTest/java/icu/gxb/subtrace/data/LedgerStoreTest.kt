@@ -72,6 +72,26 @@ class LedgerStoreTest {
     }
 
     @Test
+    fun savingPreparedScreenUsesItsExactRevisionAndRejectsAChangedHead() = runBlocking {
+        store().use { ledger ->
+            val subscription = subscription("音乐")
+            ledger.update("登记订阅") { it.copy(subscriptions = mapOf(subscription.id to subscription)) }
+            val first = payment(subscription)
+            val prepared = requireNotNull(ledger.prepareScreen("登记付款") { it.copy(payments = mapOf(first.id to first)) })
+            val receipt = ledger.commitPrepared(prepared, null)
+            assertEquals(prepared.preview.transaction.newHead, receipt.appliedHead)
+            val saved = (ledger.repositoryStatus.value as icu.gxb.subtrace.data.eventlog.RepositoryState.Ready).ledger
+            assertEquals(prepared.preview.result, saved)
+            val second = payment(subscription, day + 30)
+            val stale = requireNotNull(ledger.prepareScreen("登记另一笔付款") { it.copy(payments = it.payments + (second.id to second)) })
+            ledger.update("修改订阅名称") { it.copy(subscriptions = mapOf(subscription.id to subscription.copy(name = "影音"))) }
+            val error = runCatching { ledger.commitPrepared(stale, null) }.exceptionOrNull()
+            assertTrue(error is IllegalArgumentException && error.message.orEmpty().contains("版本已更新"))
+            assertEquals(setOf(first.id), ledger.state.first().payments.keys)
+        }
+    }
+
+    @Test
     fun singleSubscriptionRestoreKeepsUnrelatedExistingPayments() = runBlocking {
         store().use { ledger ->
             val subscription = subscription("音乐")

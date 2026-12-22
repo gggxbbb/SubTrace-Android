@@ -28,6 +28,7 @@ jobs:
           go-version: "1.26.5"
           cache-dependency-path: agebridge/go.sum
       - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v4
       - name: Install Android platform and NDK
         run: sdkmanager "platforms;android-37.0" "ndk;29.0.14206865"
       - name: Verify age bridge
@@ -58,6 +59,7 @@ jobs:
           go-version: "1.26.5"
           cache-dependency-path: agebridge/go.sum
       - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v4
       - name: Install Android platform and NDK
         run: sdkmanager "platforms;android-37.0" "ndk;29.0.14206865"
       - name: Enable KVM

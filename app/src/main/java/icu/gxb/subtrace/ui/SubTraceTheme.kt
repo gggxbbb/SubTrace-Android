@@ -96,9 +96,9 @@ internal fun ledgerColorScheme(context: Context, darkTheme: Boolean, dynamic: Bo
 }
 
 @Composable
-internal fun SubTraceTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
+internal fun SubTraceTheme(darkTheme: Boolean, dynamicColors: Boolean = true, content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val scheme = ledgerColorScheme(context, darkTheme, dynamicColorsEnabled())
+    val scheme = ledgerColorScheme(context, darkTheme, dynamicColors)
     MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(),
         shapes = ledgerShapes, typography = ledgerTypography, content = content)
 }

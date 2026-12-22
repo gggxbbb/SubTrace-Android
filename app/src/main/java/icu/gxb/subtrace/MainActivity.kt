@@ -13,17 +13,19 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import icu.gxb.subtrace.domain.LedgerTheme
+import icu.gxb.subtrace.domain.PresentationPreferences
 import icu.gxb.subtrace.platform.ObserveInstalledApps
 import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.ReminderDestination
 import icu.gxb.subtrace.platform.ReminderProof
 import icu.gxb.subtrace.ui.SubTraceApp
 import icu.gxb.subtrace.ui.SubTraceTheme
-import icu.gxb.subtrace.ui.ThemeChoice
-import icu.gxb.subtrace.ui.themeChoice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
@@ -60,10 +62,12 @@ class MainActivity : ComponentActivity() {
             requestedSubscription.value = subscriptionFrom(intent)
         }
         setContent {
-            val dark = when (themeChoice()) {
-                ThemeChoice.SYSTEM -> isSystemInDarkTheme()
-                ThemeChoice.LIGHT -> false
-                ThemeChoice.DARK -> true
+            val state by ledger.state.collectAsStateWithLifecycle()
+            val appearance = state?.presentation ?: PresentationPreferences()
+            val dark = when (appearance.theme) {
+                LedgerTheme.SYSTEM -> isSystemInDarkTheme()
+                LedgerTheme.LIGHT -> false
+                LedgerTheme.DARK -> true
             }
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -71,7 +75,7 @@ class MainActivity : ComponentActivity() {
                     isAppearanceLightNavigationBars = !dark
                 }
             }
-            SubTraceTheme(dark) {
+            SubTraceTheme(dark, appearance.dynamicColors) {
                 ObserveInstalledApps {
                     SubTraceApp(ledger.actions, ledger.state, requestedSubscription.value, ledger.pages, ledger.pendingImport) {
                         requestedSubscription.value = null

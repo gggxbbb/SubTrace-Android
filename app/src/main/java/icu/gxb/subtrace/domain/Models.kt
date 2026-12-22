@@ -158,4 +158,5 @@ data class LedgerState(
     val backupPolicy: BackupPolicy = BackupPolicy(),
     val reminderPolicy: ReminderPolicy = ReminderPolicy(),
     val businessSettings: BusinessSettings = BusinessSettings(),
+    val presentation: PresentationPreferences = PresentationPreferences(),
 )

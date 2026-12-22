@@ -55,7 +55,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -73,6 +72,8 @@ import icu.gxb.subtrace.data.eventlog.LedgerId
 import icu.gxb.subtrace.data.eventlog.LedgerQueries
 import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
 import icu.gxb.subtrace.data.eventlog.compiledOverview
+import icu.gxb.subtrace.data.eventlog.presentationPreferences
+import icu.gxb.subtrace.domain.DirectoryPreferences
 import icu.gxb.subtrace.domain.Overview
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
@@ -152,7 +153,7 @@ internal fun directoryContent(compiled: CompiledLedger, today: Long): DirectoryC
     val timelinesBySubscription = compiled.entitlements.values.groupBy { it.subscription }
     val rows = state.subscriptions.values.map { subscription ->
         val id = LedgerId(subscription.id)
-        val daily = queries.costOn(id, today)
+        val daily = if (subscription.includedInReports) queries.costOn(id, today) else null
         val expiry = queries.coverageEnd(id, today)
         val renewal = queries.renewalDate(id, today)
         val timelines = timelinesBySubscription[id].orEmpty()
@@ -202,33 +203,33 @@ internal fun SubscriptionList(
     pages: LedgerPageCache = remember { LedgerPageCache() },
     create: (() -> Unit)? = null,
     compactOverview: Boolean = false,
+    onPreferencesChanged: (DirectoryPreferences) -> Unit = {},
     open: (String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val preferences = remember(context) { context.getSharedPreferences("subscription-list", Context.MODE_PRIVATE) }
-    var cards by remember { mutableStateOf(preferences.getBoolean("cards", false)) }
+    val persisted = remember(compiled.settings) { presentationPreferences(compiled.settings).directory }
+    var cards by rememberSaveable(persisted.cards) { mutableStateOf(persisted.cards) }
     var query by rememberSaveable { mutableStateOf("") }
-    var category by rememberSaveable { mutableStateOf("") }
-    var savedFilter by rememberSaveable { mutableStateOf(SubscriptionFilter.ALL) }
-    var sort by rememberSaveable { mutableStateOf(SubscriptionSort.ATTENTION) }
-    var ascending by rememberSaveable { mutableStateOf(true) }
+    var categoryId by rememberSaveable(persisted.categoryId) { mutableStateOf(persisted.categoryId) }
+    var savedFilter by rememberSaveable(persisted.filter) { mutableStateOf(SubscriptionFilter.valueOf(persisted.filter)) }
+    var sort by rememberSaveable(persisted.sort) { mutableStateOf(SubscriptionSort.valueOf(persisted.sort)) }
+    var ascending by rememberSaveable(persisted.ascending) { mutableStateOf(persisted.ascending) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
     val filter = savedFilter.current
     if (savedFilter != filter) SideEffect { savedFilter = filter }
+    fun preferencesChanged() = onPreferencesChanged(DirectoryPreferences(cards, savedFilter.current.name, categoryId, sort.name, ascending))
     LaunchedEffect(pages, compiled, today) {
         pages.directory.refresh(compiled to today) { directoryContent(compiled, today) }
         pages.warmCurrentMonth(compiled, today)
     }
     val directory = pages.directory.current ?: return LoadingLedger()
     val rows = directory.rows
-    val categories = remember(rows) { rows.map { it.subscription.category }.filter(String::isNotBlank).distinct().sorted() }
-    LaunchedEffect(category, categories) {
-        if (category.isNotEmpty() && category !in categories) category = ""
-    }
+    val categories = remember(rows) { rows.mapNotNull { row -> row.subscription.categoryId?.let { it to row.subscription.category } }
+        .distinctBy { it.first }.sortedBy { it.second }.toMap() }
+    val category = categories[categoryId].orEmpty()
     val dueCount = rows.count { it.matches(SubscriptionFilter.DUE, today) }
-    val filtered = remember(rows, category, query, filter, sort, ascending, today) {
+    val filtered = remember(rows, categoryId, category, query, filter, sort, ascending, today) {
         rows.filter {
-            it.matches(filter, today) && (category.isEmpty() || it.subscription.category == category) &&
+            it.matches(filter, today) && (category.isEmpty() || it.subscription.categoryId == categoryId) &&
                 (it.subscription.name.contains(query.trim(), true) || it.subscription.category.contains(query.trim(), true))
         }.sortedWith(subscriptionOrder(sort, ascending, today))
     }
@@ -266,7 +267,7 @@ internal fun SubscriptionList(
                     }
                     IconToggleButton(checked = cards, onCheckedChange = {
                         cards = it
-                        preferences.edit().putBoolean("cards", it).apply()
+                        preferencesChanged()
                     }) {
                         if (cards) Icon(Icons.AutoMirrored.Rounded.List, "切换为清单")
                         else Icon(painterResource(R.drawable.ic_grid_view), "切换为卡片")
@@ -274,20 +275,22 @@ internal fun SubscriptionList(
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (advancedState) ActiveFilterChip("状态 · ${filter.label}") { savedFilter = SubscriptionFilter.ALL }
-                if (category.isNotEmpty()) ActiveFilterChip("分类 · $category") { category = "" }
+                if (advancedState) ActiveFilterChip("状态 · ${filter.label}") { savedFilter = SubscriptionFilter.ALL; preferencesChanged() }
+                if (category.isNotEmpty()) ActiveFilterChip("分类 · $category") { categoryId = ""; preferencesChanged() }
                 if (customSort) {
                     val direction = if (ascending) "升序" else "降序"
                     ActiveFilterChip("排序 · ${sort.label} $direction") {
                         sort = SubscriptionSort.ATTENTION
                         ascending = true
+                        preferencesChanged()
                     }
                 }
                 if (dueCount > 0 || filter == SubscriptionFilter.DUE) {
                     FilterChip(filter == SubscriptionFilter.DUE, {
                         savedFilter = if (filter == SubscriptionFilter.DUE) SubscriptionFilter.ALL else SubscriptionFilter.DUE
                         query = ""
-                        category = ""
+                        categoryId = ""
+                        preferencesChanged()
                     }, label = { Text("14 天内到期 $dueCount") })
                 }
             }
@@ -297,11 +300,12 @@ internal fun SubscriptionList(
             Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("没有符合条件的订阅", style = MaterialTheme.typography.titleMedium)
                 TextButton(onClick = {
-                    category = ""
+                    categoryId = ""
                     query = ""
                     savedFilter = SubscriptionFilter.ALL
                     sort = SubscriptionSort.ATTENTION
                     ascending = true
+                    preferencesChanged()
                 }) { Text("清除筛选") }
             }
         }
@@ -378,18 +382,20 @@ internal fun SubscriptionList(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("筛选与排序", style = MaterialTheme.typography.headlineSmall)
-            SelectField("状态", filter, SubscriptionFilter.options, SubscriptionFilter::label) { savedFilter = it }
-            if (categories.isNotEmpty()) SelectField("分类", category, listOf("") + categories, { it.ifEmpty { "全部" } }) { category = it }
+            SelectField("状态", filter, SubscriptionFilter.options, SubscriptionFilter::label) { savedFilter = it; preferencesChanged() }
+            if (categories.isNotEmpty()) SelectField("分类", categoryId.takeIf { it in categories }.orEmpty(), listOf("") + categories.keys,
+                { categories[it] ?: "全部" }) { categoryId = it; preferencesChanged() }
             Section("排序")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (option in SubscriptionSort.entries) {
                     FilterChip(selected = sort == option, onClick = {
                         sort = option
                         if (option == SubscriptionSort.ATTENTION) ascending = true
+                        preferencesChanged()
                     }, label = { Text(option.label) })
                 }
             }
-            if (customSort) ConnectedChoices(listOf(true, false), ascending, { if (it) "升序" else "降序" }) { ascending = it }
+            if (customSort) ConnectedChoices(listOf(true, false), ascending, { if (it) "升序" else "降序" }) { ascending = it; preferencesChanged() }
             Button(onClick = { close { showFilters = false } }, shapes = ButtonDefaults.shapes(), modifier = Modifier.align(Alignment.End)) { Text("完成") }
         }
     }

@@ -46,6 +46,7 @@ import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.ReportPreferences
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.data.eventlog.compiledOverview
@@ -62,11 +63,27 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import org.apache.commons.csv.CSVFormat
 import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 
 class ReportFlowTest {
     @get:Rule val compose = createEmptyComposeRule()
+    private var previousReports = ReportPreferences()
+
+    @Before fun resetReportPreferences() = runBlocking {
+        LedgerStore.open(InstrumentationRegistry.getInstrumentation().targetContext).use { store ->
+            previousReports = store.awaitState().presentation.reports
+            store.update("初始化报表验收偏好") { it.copy(presentation = it.presentation.copy(reports = ReportPreferences())) }
+        }
+    }
+
+    @After fun restoreReportPreferences() = runBlocking {
+        LedgerStore.open(InstrumentationRegistry.getInstrumentation().targetContext).use { store ->
+            store.update("恢复报表验收偏好") { it.copy(presentation = it.presentation.copy(reports = previousReports)) }
+        }
+    }
 
     @Test
     fun opensDatedRefundsFromAReportContainingTheirOriginalPurchases() {

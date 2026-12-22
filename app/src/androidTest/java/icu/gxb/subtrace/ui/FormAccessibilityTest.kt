@@ -1,6 +1,5 @@
 package icu.gxb.subtrace.ui
 
-import android.content.Context
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
@@ -126,9 +125,6 @@ class FormAccessibilityTest {
     @Test
     fun subscriptionListFitsLargeCurrencyAndKeepsSelectedStatusContrast() {
         val context = compose.activity
-        val preferences = context.getSharedPreferences("subscription-list", Context.MODE_PRIVATE)
-        val wasCards = preferences.getBoolean("cards", false)
-        preferences.edit().putBoolean("cards", false).apply()
         val day = BeijingCalendar.today()
         val expired = Subscription(newId(), "到期订阅", startDay = day - 7)
         val active = Subscription(newId(), "外币订阅", startDay = day)
@@ -147,7 +143,7 @@ class FormAccessibilityTest {
         var scheme by mutableStateOf(schemes.first())
         val selected = hasText(expired.name) and hasClickAction()
         val statusText = "已到期 · ${dateText(day - 1)}"
-        try {
+        run {
             compose.setContent {
                 CompactLargeText {
                     MaterialExpressiveTheme(colorScheme = scheme) {
@@ -178,8 +174,6 @@ class FormAccessibilityTest {
                 assertEquals(colors.onSecondaryContainer, color)
                 assertTrue(ColorUtils.calculateContrast(color.toArgb(), colors.secondaryContainer.toArgb()) >= 4.5)
             }
-        } finally {
-            preferences.edit().putBoolean("cards", wasCards).apply()
         }
     }
 

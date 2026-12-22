@@ -1,6 +1,5 @@
 package icu.gxb.subtrace.ui
 
-import android.content.Context
 import android.os.Build
 import android.view.View
 import androidx.compose.foundation.layout.Row
@@ -36,6 +35,11 @@ import androidx.compose.ui.unit.dp
 import androidx.activity.ComponentActivity
 import androidx.test.filters.SdkSuppress
 import icu.gxb.subtrace.MainActivity
+import icu.gxb.subtrace.data.LedgerStore
+import icu.gxb.subtrace.domain.LedgerTheme
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import icu.gxb.subtrace.platform.LinkedAppAvatar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -69,10 +73,10 @@ class WallpaperPreferenceTest {
 
     @Test
     fun themeDialogReadsTheSavedChoiceAndAppliesEachSelectionImmediately() {
-        val prefs = compose.activity.getSharedPreferences("appearance", Context.MODE_PRIVATE)
-        val previous = prefs.getString("theme", null)
+        val store = LedgerStore.open(compose.activity)
+        val previous = runBlocking { store.awaitState().presentation.theme }
         try {
-            assertTrue(prefs.edit().putString("theme", "DARK").commit())
+            runBlocking { store.update("测试主题") { it.copy(presentation = it.presentation.copy(theme = LedgerTheme.DARK)) } }
             openSettings()
             val theme = compose.onNode(hasText("主题") and hasClickAction())
             theme.performScrollTo().assert(hasText("深色")).assertHeightIsAtLeast(48.dp)
@@ -92,8 +96,9 @@ class WallpaperPreferenceTest {
                 compose.onNode(radio and hasText(current)).assertIsSelected()
                 compose.onNode(radio and hasText(next)).performClick()
                 compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+                runBlocking { withTimeout(10_000) { store.state.first { it.presentation.theme.name == stored } } }
+                compose.waitUntil(10_000) { compose.onAllNodes(hasText("主题") and hasText(next) and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
                 theme.assert(hasText(next))
-                assertEquals(stored, prefs.getString("theme", null))
             }
             choose("深色", "浅色", "LIGHT")
             compose.activityRule.scenario.recreate()
@@ -101,17 +106,18 @@ class WallpaperPreferenceTest {
             theme.performScrollTo().assert(hasText("浅色"))
             choose("浅色", "跟随系统", "SYSTEM")
         } finally {
-            assertTrue(prefs.edit().putString("theme", previous).commit())
+            runBlocking { store.update("恢复测试主题") { it.copy(presentation = it.presentation.copy(theme = previous)) } }
+            store.close()
         }
     }
 
     @Test
     @SdkSuppress(minSdkVersion = Build.VERSION_CODES.S)
     fun wallpaperChoiceSurvivesActivityRecreation() {
-        val prefs = compose.activity.getSharedPreferences("appearance", Context.MODE_PRIVATE)
-        val previous = prefs.getBoolean("dynamic_colors", true).takeIf { prefs.contains("dynamic_colors") }
+        val store = LedgerStore.open(compose.activity)
+        val previous = runBlocking { store.awaitState().presentation.dynamicColors }
         try {
-            assertTrue(prefs.edit().putBoolean("dynamic_colors", false).commit())
+            runBlocking { store.update("测试动态取色") { it.copy(presentation = it.presentation.copy(dynamicColors = false)) } }
             openSettings()
             val match = hasText("跟随壁纸动态取色") and hasClickAction()
             val control = compose.onNode(match)
@@ -127,8 +133,8 @@ class WallpaperPreferenceTest {
             assertEquals(2f, (bounds.top - theme.bottom).value, 1f)
 
             control.performTouchInput { click(Offset(centerX, height - 4.dp.toPx())) }
+            runBlocking { withTimeout(10_000) { store.state.first { it.presentation.dynamicColors } } }
             control.assertIsOn()
-            assertTrue(prefs.getBoolean("dynamic_colors", false))
             compose.activityRule.scenario.recreate()
             awaitAppearance()
             control.performScrollTo().assertIsOn()
@@ -138,12 +144,11 @@ class WallpaperPreferenceTest {
                 val distance = 42.dp.toPx()
                 click(Offset(if (rtl) distance else width - distance, centerY))
             }
+            runBlocking { withTimeout(10_000) { store.state.first { !it.presentation.dynamicColors } } }
             control.assertIsOff()
-            assertEquals(false, prefs.getBoolean("dynamic_colors", true))
         } finally {
-            val edit = prefs.edit()
-            if (previous == null) edit.remove("dynamic_colors") else edit.putBoolean("dynamic_colors", previous)
-            assertTrue(edit.commit())
+            runBlocking { store.update("恢复测试动态取色") { it.copy(presentation = it.presentation.copy(dynamicColors = previous)) } }
+            store.close()
         }
     }
 

@@ -96,6 +96,7 @@ import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BackupPolicy
 import icu.gxb.subtrace.domain.ReminderPolicy
 import icu.gxb.subtrace.domain.BusinessSettings
+import icu.gxb.subtrace.domain.PresentationPreferences
 import icu.gxb.subtrace.data.StagedBackup
 import icu.gxb.subtrace.data.AgeBackupFiles
 import icu.gxb.subtrace.data.BackupPassphraseRequired
@@ -526,7 +527,7 @@ internal fun SettingsScreen(
     }
 
     ScrollPage {
-        ThemeSetting()
+        ThemeSetting(state, actions)
         BusinessTimezoneSetting(state, actions)
         ReminderSettings(state, actions)
         ExchangeSettings(state, actions)
@@ -856,6 +857,7 @@ internal fun RecordKind.title(): String = when (this) {
     RecordKind.BACKUP_SETTINGS -> "自动备份设置"
     RecordKind.REMINDER_SETTINGS -> "提醒设置"
     RecordKind.BUSINESS_SETTINGS -> "业务时区"
+    RecordKind.PRESENTATION_SETTINGS -> "界面偏好"
     RecordKind.PLAN_PRICE -> "套餐标准价"
     RecordKind.BUNDLE_RECEIPT -> "联合会员付款凭证"
 }
@@ -874,7 +876,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
-            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.PLAN_PRICE, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS -> Unit
+            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.PLAN_PRICE, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS, RecordKind.PRESENTATION_SETTINGS -> Unit
         }
     }
 }
@@ -898,6 +900,7 @@ internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): 
         RecordKind.BACKUP_SETTINGS -> "自动备份"
         RecordKind.REMINDER_SETTINGS -> "提醒设置"
         RecordKind.BUSINESS_SETTINGS -> "业务时区"
+        RecordKind.PRESENTATION_SETTINGS -> "界面偏好"
         RecordKind.PLAN_PRICE -> Json.decodeFromString<PriceHistoryRecord>(payload).let { "${it.planName} · ${dateText(it.price.from.day.toEpochDay())}" }
         RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).bundle.name
     }
@@ -910,7 +913,7 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>,
         RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE -> setOf("名称")
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
         RecordKind.RATE -> setOf("币种")
-        RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS -> emptySet()
+        RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS, RecordKind.PRESENTATION_SETTINGS -> emptySet()
         RecordKind.PLAN_PRICE -> setOf("套餐", "生效日")
         RecordKind.BUNDLE_RECEIPT -> setOf("名称")
     }
@@ -1036,6 +1039,15 @@ private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef
         mapOf("提醒时间" to LocalTime.ofSecondOfDay(it.secondsOfDay.toLong()).toString(), "到期后提醒" to if (it.afterExpiry) "已启用" else "已关闭")
     }
     RecordKind.BUSINESS_SETTINGS -> mapOf("业务时区" to Json.decodeFromString<BusinessSettings>(payload).timezone)
+    RecordKind.PRESENTATION_SETTINGS -> Json.decodeFromString<PresentationPreferences>(payload).let {
+        mapOf("主题" to it.theme.title, "动态取色" to if (it.dynamicColors) "开启" else "关闭",
+            "订阅布局" to if (it.directory.cards) "卡片" else "清单", "订阅筛选" to SubscriptionFilter.valueOf(it.directory.filter).label,
+            "分类" to (names[RecordRef(RecordKind.CATEGORY, it.directory.categoryId)] ?: "全部"),
+            "订阅排序" to SubscriptionSort.valueOf(it.directory.sort).label, "排序方向" to if (it.directory.ascending) "升序" else "降序",
+            "导航" to Page.valueOf(it.defaultPage).title, "报表期间" to ReportPeriod.valueOf(it.reports.period).label,
+            "报表范围" to if (it.reports.wholePeriod) "完整期间" else "截至今天", "自定义开始日期" to it.reports.customStartDay?.let(::dateText).orEmpty(),
+            "自定义结束日期" to it.reports.customEndDay?.let(::dateText).orEmpty())
+    }
     RecordKind.PLAN_PRICE -> Json.decodeFromString<PriceHistoryRecord>(payload).let { record ->
         val price = record.price
         val original = when (val amount = price.amount) {

@@ -58,6 +58,8 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         if (reminder.secondsOfDay != previousReminder.secondsOfDay) add(SettingSet(REMINDER_TIME, SettingValue.IntegerValue(reminder.secondsOfDay)))
         if (reminder.afterExpiry != previousReminder.afterExpiry) add(SettingSet(REMINDER_AFTER_EXPIRY, SettingValue.BooleanValue(reminder.afterExpiry)))
         if (target.businessSettings != screen.businessSettings) add(SettingSet("business.timezone", SettingValue.TextValue(target.businessSettings.timezone)))
+        val previousPresentation = screen.presentation.settings()
+        for ((key, value) in target.presentation.settings()) if (previousPresentation[key] != value) add(SettingSet(key, value))
         applyMetadata(target)
         for ((id, subscription) in target.subscriptions) {
             val old = screen.subscriptions[id]
@@ -110,7 +112,7 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         val profile = SubscriptionProfile(subscription.name, date(subscription.startDay), subscription.categoryId?.let(::LedgerId),
             subscription.mode, merchant = recorded?.profile?.merchant, account = recorded?.profile?.account, url = recorded?.profile?.url,
             note = recorded?.profile?.note.orEmpty(), linkedPackage = subscription.linkedPackage, remindDays = subscription.remindDays,
-            reportIncluded = subscription.reportIncluded)
+            reportIncluded = subscription.reportIncluded ?: false.takeIf { old == null && subscription.status == SubscriptionStatus.ARCHIVED })
         if (recorded == null) add(SubscriptionCreate(id, profile))
         else if (profile != recorded.profile) add(SubscriptionEdit(id, recorded.profileVersion, profile))
         if (old?.status != subscription.status) {

@@ -4,6 +4,10 @@ import icu.gxb.subtrace.data.removePaymentWithUpgrades
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BackupPolicy
 import icu.gxb.subtrace.domain.BusinessSettings
+import icu.gxb.subtrace.domain.DirectoryPreferences
+import icu.gxb.subtrace.domain.LedgerTheme
+import icu.gxb.subtrace.domain.PresentationPreferences
+import icu.gxb.subtrace.domain.ReportPreferences
 import icu.gxb.subtrace.domain.ReminderPolicy
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BundlePart
@@ -13,6 +17,8 @@ import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.SubscriptionStatus
+import icu.gxb.subtrace.domain.includedInReports
 import icu.gxb.subtrace.domain.ServiceTerm
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.domain.UpgradeCompensationMethod
@@ -36,6 +42,36 @@ import org.junit.rules.TemporaryFolder
 
 class ScreenEventPlannerTest {
     @get:Rule val folder = TemporaryFolder(File("build/screen-event-planner-tests").apply { mkdirs() })
+
+    @Test fun archivedCreationAndExistingSubscriptionArchivePreserveTheirReportChoice() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("archive-report-choice.jsonl"), LedgerId(newId()))
+        repository.open()
+        val archived = Subscription(newId(), "已归档", startDay = day, status = SubscriptionStatus.ARCHIVED)
+        val active = Subscription(newId(), "使用中", startDay = day)
+        commit(repository, state(repository).copy(subscriptions = listOf(archived, active).associateBy { it.id }))
+        commit(repository, state(repository).let { current ->
+            current.copy(subscriptions = current.subscriptions + (active.id to current.subscriptions.getValue(active.id).copy(status = SubscriptionStatus.ARCHIVED)))
+        })
+        val result = state(repository).subscriptions
+        assertEquals(false, result.getValue(archived.id).includedInReports)
+        assertEquals(true, result.getValue(active.id).includedInReports)
+    }
+
+    @Test fun presentationPreferencesMergeIntoTheLedgerAndRoundTripThroughHistory() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("presentation-preferences.jsonl"), LedgerId(newId()))
+        repository.open()
+        val initialHead = requireNotNull(ready(repository).facts.head)
+        val preferences = PresentationPreferences(LedgerTheme.DARK, false,
+            DirectoryPreferences(true, "DUE", "", "EXPIRY", false), "REPORTS",
+            ReportPreferences("CUSTOM", true, day - 10, day + 5))
+        commit(repository, state(repository).copy(presentation = preferences))
+        val exported = repository.exportBackup(folder.root.resolve("presentation-preferences-export.jsonl"))
+        assertEquals(preferences, ScreenLedgerProjection(exported.compiled, day).state().presentation)
+        assertEquals(preferences, presentationPreferences(ready(repository).settings))
+        val restore = requireNotNull(repository.previewRestore(initialHead, LocalDate.ofEpochDay(day)))
+        repository.commit(restore, credentialsConfirmed = true, warningsConfirmed = true)
+        assertEquals(PresentationPreferences(), state(repository).presentation)
+    }
 
     @Test fun businessTimezoneChangesPreserveRecordedDatesAndRestoreWithTheLedger() = runBlocking {
         val repository = LedgerRepository(folder.root.resolve("business-zone.jsonl"), LedgerId(newId()))

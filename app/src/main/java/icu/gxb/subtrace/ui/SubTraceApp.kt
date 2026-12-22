@@ -139,6 +139,7 @@ import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.data.eventlog.backupPolicy
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.BusinessSettings
+import icu.gxb.subtrace.domain.PresentationPreferences
 import icu.gxb.subtrace.domain.isInProgress
 import icu.gxb.subtrace.platform.ReminderDestination
 import icu.gxb.subtrace.platform.ReminderProof
@@ -253,6 +254,22 @@ internal class LedgerActions(
         done()
     }
 
+    fun updatePresentation(description: String, transform: (PresentationPreferences) -> PresentationPreferences) {
+        scope.launch {
+            try {
+                store.update(description) { it.copy(presentation = transform(it.presentation)) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: IOException) {
+                tell(error.message ?: "无法保存界面偏好")
+            } catch (error: IllegalArgumentException) {
+                tell(error.message ?: "界面偏好无效")
+            } catch (error: IllegalStateException) {
+                tell(error.message ?: "无法保存界面偏好")
+            }
+        }
+    }
+
     fun changed() = onLedgerChanged()
 
     fun updateWithUndo(
@@ -364,6 +381,13 @@ internal fun SubTraceApp(
     val bundles = rememberNavBackStack(Screen(Page.BUNDLES))
     val reports = rememberNavBackStack(Screen(Page.REPORTS))
     var home by rememberSaveable { mutableStateOf(Page.SUBSCRIPTIONS) }
+    var homeInitialized by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state?.presentation?.defaultPage, homeInitialized) {
+        if (!homeInitialized && state != null) {
+            home = Page.valueOf(requireNotNull(state).presentation.defaultPage)
+            homeInitialized = true
+        }
+    }
     fun stackFor(tab: Page) = when (tab) {
         Page.BUNDLES -> bundles
         Page.REPORTS -> reports
@@ -449,6 +473,7 @@ internal fun SubTraceApp(
             }
             val ledger = store.state.first()
             home = Page.SUBSCRIPTIONS
+            homeInitialized = true
             val id = requestedSubscription.subscriptionId
             if (proof != null && !compiled.matchesNotice(id, proof)) actions.tell("提醒对应的权益或日期已更新")
             val subscription = ledger.subscriptions[id]
@@ -702,7 +727,8 @@ internal fun SubTraceApp(
                                         LocalCredentialNotice provides credentialNotice,
                                     ) {
                                         when (route.page) {
-                                            Page.SUBSCRIPTIONS -> SubscriptionList(repositoryState.ledger, businessDay, selectedId, pages = pages, create = create, compactOverview = compactOverview) {
+                                            Page.SUBSCRIPTIONS -> SubscriptionList(repositoryState.ledger, businessDay, selectedId, pages = pages, create = create, compactOverview = compactOverview,
+                                                onPreferencesChanged = { preferences -> actions.updatePresentation("修改订阅列表偏好") { it.copy(directory = preferences) } }) {
                                                 openDetail(Page.SUBSCRIPTION, it)
                                             }
                                             Page.SUBSCRIPTION -> LedgerDetailContent(route.id, primaryDetail && multiPane) { id ->
@@ -719,6 +745,7 @@ internal fun SubTraceApp(
                                             Page.EDIT_BUNDLE -> BundleForm(ledger, route.id, actions, back)
                                             Page.REPORTS -> ReportScreen(ledger, repositoryState.ledger, actions, businessDay, pages = pages,
                                                 onPeriodLabel = { reportPeriod = it },
+                                                onPreferencesChanged = { preferences -> actions.updatePresentation("修改报表偏好") { it.copy(reports = preferences) } },
                                                 openPayment = { if (it in ledger.payments) navigate(Screen(Page.PAYMENT, it)) else showHistory(RecordKind.PAYMENT, it) },
                                                 openBundle = {
                                                     if (it in ledger.bundles) navigate(Screen(Page.BUNDLE, it))

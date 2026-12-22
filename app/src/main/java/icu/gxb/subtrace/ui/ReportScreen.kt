@@ -86,6 +86,7 @@ import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Report
 import icu.gxb.subtrace.domain.ReportBucket
 import icu.gxb.subtrace.domain.ReportExpenseKind
+import icu.gxb.subtrace.domain.ReportPreferences
 import icu.gxb.subtrace.domain.Reports
 import icu.gxb.subtrace.data.eventlog.CompiledLedger
 import icu.gxb.subtrace.data.eventlog.CompiledReports
@@ -164,16 +165,21 @@ internal data class ReportRequest(val ledger: CompiledLedger, val period: Report
 internal fun ReportScreen(
     state: LedgerState, compiled: CompiledLedger, actions: LedgerActions, today: Long, pages: LedgerPageCache = remember { LedgerPageCache() },
     onPeriodLabel: (String) -> Unit = {},
+    onPreferencesChanged: (ReportPreferences) -> Unit = {},
     openPayment: (String) -> Unit = {},
     openBundle: (String) -> Unit = {},
     openSubscription: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var period by rememberSaveable { mutableStateOf(ReportPeriod.MONTH) }
+    val persisted = state.presentation.reports
+    var period by rememberSaveable(persisted.period) { mutableStateOf(ReportPeriod.valueOf(persisted.period)) }
     var selectedAnchor by rememberSaveable { mutableStateOf<Long?>(null) }
-    var customStart by rememberSaveable { mutableLongStateOf(LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()) }
-    var customEnd by rememberSaveable { mutableLongStateOf(today) }
-    var wholePeriod by rememberSaveable { mutableStateOf(false) }
+    var customStart by rememberSaveable(persisted.customStartDay) { mutableLongStateOf(persisted.customStartDay ?: LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()) }
+    var customEnd by rememberSaveable(persisted.customEndDay) { mutableLongStateOf(persisted.customEndDay ?: today) }
+    var wholePeriod by rememberSaveable(persisted.wholePeriod) { mutableStateOf(persisted.wholePeriod) }
+    fun preferencesChanged() = onPreferencesChanged(ReportPreferences(period.name, wholePeriod,
+        customStart.takeIf { period == ReportPeriod.CUSTOM || persisted.customStartDay != null },
+        customEnd.takeIf { period == ReportPeriod.CUSTOM || persisted.customEndDay != null }))
     val calendarRange = reportRange(period, selectedAnchor ?: today, customStart, customEnd)
     val range = if (period == ReportPeriod.CUSTOM || wholePeriod) calendarRange else calendarRange.through(today)
     val currentRange = reportRange(period, today, customStart, customEnd)
@@ -253,19 +259,20 @@ internal fun ReportScreen(
                     when (choice) {
                         ReportPeriod.MONTH -> selectedAnchor = null
                         ReportPeriod.YEAR -> if (period == ReportPeriod.CUSTOM) selectedAnchor = range.start
-                        ReportPeriod.CUSTOM -> {
+                        ReportPeriod.CUSTOM -> if (persisted.customStartDay == null || persisted.customEndDay == null) {
                             customStart = range.start
                             customEnd = range.endExclusive - 1
                         }
                     }
                     period = choice
+                    preferencesChanged()
                 }
             }
             item {
                 if (period == ReportPeriod.CUSTOM) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DateField("开始日期", customStart) { customStart = it }
-                        DateField("结束日期（含当天）", customEnd, error = customError) { customEnd = it }
+                        DateField("开始日期", customStart) { customStart = it; preferencesChanged() }
+                        DateField("结束日期（含当天）", customEnd, error = customError) { customEnd = it; preferencesChanged() }
                     }
                 } else {
                     val noun = if (period == ReportPeriod.MONTH) "月" else "年"
@@ -285,7 +292,7 @@ internal fun ReportScreen(
                         if (today in calendarRange.start until calendarRange.endExclusive - 1) {
                             ConnectedChoices(listOf(false, true), wholePeriod, { whole ->
                                 if (whole) "完整期间" else "截至今天"
-                            }) { wholePeriod = it }
+                            }) { wholePeriod = it; preferencesChanged() }
                         }
                     }
                 }

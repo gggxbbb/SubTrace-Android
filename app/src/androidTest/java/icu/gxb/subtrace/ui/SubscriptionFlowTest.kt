@@ -1,6 +1,5 @@
 package icu.gxb.subtrace.ui
 
-import android.content.Context
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -37,6 +36,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.DirectoryPreferences
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
@@ -52,12 +52,28 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import java.util.UUID
 
 class SubscriptionFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    private var previousDirectory = DirectoryPreferences()
+
+    @Before fun resetDirectoryPreferences() = runBlocking {
+        LedgerStore.open(InstrumentationRegistry.getInstrumentation().targetContext).use { store ->
+            previousDirectory = store.awaitState().presentation.directory
+            store.update("初始化订阅列表验收偏好") { it.copy(presentation = it.presentation.copy(directory = DirectoryPreferences())) }
+        }
+    }
+
+    @After fun restoreDirectoryPreferences() = runBlocking {
+        LedgerStore.open(InstrumentationRegistry.getInstrumentation().targetContext).use { store ->
+            store.update("恢复订阅列表验收偏好") { it.copy(presentation = it.presentation.copy(directory = previousDirectory)) }
+        }
+    }
 
     @Test
     fun createsAnEditableFieldTemplateFromSettings() {
@@ -180,8 +196,6 @@ class SubscriptionFlowTest {
             mode = TrackingMode.MANUAL, status = SubscriptionStatus.ARCHIVED)
         val payment = Payment(newId(), id, today, today, today + 7)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val preferences = context.getSharedPreferences("subscription-list", Context.MODE_PRIVATE)
-        val wasCards = preferences.getBoolean("cards", false)
         LedgerStore.open(context).use { store ->
             runBlocking {
                 store.update("登记仅日期的归档订阅") {
@@ -192,7 +206,6 @@ class SubscriptionFlowTest {
                 waitForDirectory()
                 val directory = compose.onNodeWithTag("subscription-directory")
                 directory.performScrollToNode(hasContentDescription("筛选与排序"))
-                if (wasCards) compose.onNodeWithContentDescription("切换为清单").performClick()
                 compose.onNodeWithContentDescription("切换为卡片").assertIsDisplayed()
                 compose.onNodeWithContentDescription("筛选与排序").performClick()
                 clickText("状态")
@@ -217,7 +230,6 @@ class SubscriptionFlowTest {
                     .assert(!hasText("金额未知"))
                     .assert(!hasText("本月未计入报表"))
             } finally {
-                preferences.edit().putBoolean("cards", wasCards).apply()
                 runBlocking {
                     store.update("移除归档摊销验收记录") {
                         it.copy(subscriptions = it.subscriptions - id, payments = it.payments - payment.id)

@@ -12,6 +12,7 @@ import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BackupPolicy
 import icu.gxb.subtrace.domain.ReminderPolicy
 import icu.gxb.subtrace.domain.BusinessSettings
+import icu.gxb.subtrace.domain.PresentationPreferences
 import icu.gxb.subtrace.domain.BundleReceipt
 import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
@@ -26,7 +27,7 @@ import kotlinx.serialization.json.jsonObject
 import java.time.OffsetDateTime
 
 @Serializable
-enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE, BACKUP_SETTINGS, PLAN_PRICE, REMINDER_SETTINGS, BUSINESS_SETTINGS }
+enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE, BACKUP_SETTINGS, PLAN_PRICE, REMINDER_SETTINGS, BUSINESS_SETTINGS, PRESENTATION_SETTINGS }
 
 @Serializable
 data class RecordRef(val kind: RecordKind, val id: String)
@@ -146,6 +147,7 @@ internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
     if (backupPolicy != BackupPolicy()) put(RecordRef(RecordKind.BACKUP_SETTINGS, "ledger-backup"), ledgerJson.encodeToJsonElement(backupPolicy).jsonObject)
     if (reminderPolicy != ReminderPolicy()) put(RecordRef(RecordKind.REMINDER_SETTINGS, "ledger-reminder"), ledgerJson.encodeToJsonElement(reminderPolicy).jsonObject)
     if (businessSettings != BusinessSettings()) put(RecordRef(RecordKind.BUSINESS_SETTINGS, "ledger-business"), ledgerJson.encodeToJsonElement(businessSettings).jsonObject)
+    if (presentation != PresentationPreferences()) put(RecordRef(RecordKind.PRESENTATION_SETTINGS, "ledger-presentation"), ledgerJson.encodeToJsonElement(presentation).jsonObject)
     bundleReceipts.forEach { (id, value) -> put(RecordRef(RecordKind.BUNDLE_RECEIPT, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
 }
 

@@ -26,6 +26,7 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
             RecordKind.PLAN_PRICE -> selectFacts { it is LedgerEventPayload.PlanPrice && it.recordKey() == record.id }
             RecordKind.REMINDER_SETTINGS -> settings(setOf(REMINDER_TIME, REMINDER_AFTER_EXPIRY))
             RecordKind.BUSINESS_SETTINGS -> settings(setOf("business.timezone"))
+            RecordKind.PRESENTATION_SETTINGS -> settings(icu.gxb.subtrace.domain.PresentationPreferences().settings().keys)
         }
         financialFacts()
         dependencies()

@@ -26,6 +26,7 @@ import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.domain.Money
+import icu.gxb.subtrace.domain.DirectoryPreferences
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Reports
 import icu.gxb.subtrace.domain.Subscription
@@ -66,9 +67,11 @@ class SubscriptionCategoryFlowTest {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         }
         LedgerStore.open(context).use { store ->
+            val previousDirectory = runBlocking { store.awaitState().presentation.directory }
             runBlocking {
                 store.update("登记分类测试订阅") {
-                    it.copy(subscriptions = it.subscriptions + fixtures, payments = it.payments + (payment.id to payment))
+                    it.copy(subscriptions = it.subscriptions + fixtures, payments = it.payments + (payment.id to payment),
+                        presentation = it.presentation.copy(directory = DirectoryPreferences()))
                 }
             }
             try {
@@ -80,6 +83,7 @@ class SubscriptionCategoryFlowTest {
                     compose.onNode(hasText("订阅名称") and hasSetTextAction()).performScrollTo().performTextReplacement(newName)
                     compose.onNodeWithText("一个月").performScrollTo().performClick()
                     compose.onNodeWithText("更多信息").performScrollTo().performClick()
+                    awaitNode(hasText("分类") and hasSetTextAction())
                     compose.onNode(hasText("分类") and hasSetTextAction()).performScrollTo().performTextReplacement("影音")
                     compose.onNode(hasText(source) and hasAnyAncestor(isPopup())).performClick()
                     compose.onNodeWithText("保存").performClick()
@@ -176,7 +180,8 @@ class SubscriptionCategoryFlowTest {
                     store.update("清理分类测试订阅") { state ->
                         val subscriptions = state.subscriptions.filterValues { it.id !in fixtures && it.name != newName }
                         state.copy(subscriptions = subscriptions, payments = state.payments.filterValues { it.subscriptionId in subscriptions },
-                            categories = state.categories.filterValues { !it.name.endsWith(suffix) })
+                            categories = state.categories.filterValues { !it.name.endsWith(suffix) },
+                            presentation = state.presentation.copy(directory = previousDirectory))
                     }
                 }
             }

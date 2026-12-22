@@ -1,7 +1,5 @@
 package icu.gxb.subtrace.ui
 
-import android.content.Context
-import android.content.SharedPreferences
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,68 +20,46 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import icu.gxb.subtrace.domain.LedgerTheme
+import icu.gxb.subtrace.domain.LedgerState
 
-internal enum class ThemeChoice(val title: String) { SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色") }
-
-private fun Context.appearance() = getSharedPreferences("appearance", Context.MODE_PRIVATE)
-private const val THEME = "theme"
-private const val DYNAMIC_COLORS = "dynamic_colors"
-
-@Composable
-private fun <T> appearanceValue(key: String, read: SharedPreferences.() -> T): T {
-    val prefs = LocalContext.current.appearance()
-    var choice by remember(prefs, key) { mutableStateOf(prefs.read()) }
-    DisposableEffect(prefs, key) {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changed ->
-            if (changed == key || changed == null) choice = prefs.read()
-        }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-    return choice
+internal val LedgerTheme.title: String get() = when (this) {
+    LedgerTheme.SYSTEM -> "跟随系统"
+    LedgerTheme.LIGHT -> "浅色"
+    LedgerTheme.DARK -> "深色"
 }
 
 @Composable
-internal fun themeChoice() = appearanceValue(THEME) {
-    ThemeChoice.valueOf(getString(THEME, ThemeChoice.SYSTEM.name)!!)
-}
-
-@Composable
-internal fun dynamicColorsEnabled() = appearanceValue(DYNAMIC_COLORS) { getBoolean(DYNAMIC_COLORS, true) }
-
-@Composable
-internal fun ThemeSetting() {
-    val prefs = LocalContext.current.appearance()
-    val selected = themeChoice()
+internal fun ThemeSetting(state: LedgerState, actions: LedgerActions) {
+    val selected = state.presentation.theme
     val supportsDynamicColors = Build.VERSION.SDK_INT >= 31
-    val itemCount = if (supportsDynamicColors) 2 else 1
+    val itemCount = if (supportsDynamicColors) 3 else 2
     var choosingTheme by rememberSaveable { mutableStateOf(false) }
+    var choosingPage by rememberSaveable { mutableStateOf(false) }
     PreferenceSection("外观") {
         SettingsAction("主题", 0, itemCount, value = selected.title) { choosingTheme = true }
         if (supportsDynamicColors) {
-            val enabled = dynamicColorsEnabled()
+            val enabled = state.presentation.dynamicColors
             SegmentedListItem(
                 checked = enabled,
-                onCheckedChange = { prefs.edit().putBoolean(DYNAMIC_COLORS, it).apply() },
+                onCheckedChange = { checked -> actions.updatePresentation("修改动态取色") { it.copy(dynamicColors = checked) } },
                 modifier = Modifier.fillMaxWidth().semantics { role = Role.Switch },
                 shapes = ListItemDefaults.segmentedShapes(1, itemCount),
                 colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 trailingContent = { Switch(checked = enabled, onCheckedChange = null) },
             ) { Text("跟随壁纸动态取色") }
         }
+        SettingsAction("启动页面", itemCount - 1, itemCount, value = Page.valueOf(state.presentation.defaultPage).title) { choosingPage = true }
     }
     if (choosingTheme) {
         AlertDialog(
@@ -91,10 +67,10 @@ internal fun ThemeSetting() {
             title = { Text("主题") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-                    for (choice in ThemeChoice.entries) {
+                    for (choice in LedgerTheme.entries) {
                         Row(
                             Modifier.fillMaxWidth().selectable(selected = choice == selected, role = Role.RadioButton) {
-                                prefs.edit().putString(THEME, choice.name).apply()
+                                actions.updatePresentation("修改应用主题") { it.copy(theme = choice) }
                                 choosingTheme = false
                             }.heightIn(min = 48.dp).padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -108,5 +84,22 @@ internal fun ThemeSetting() {
             },
             confirmButton = { TextButton(onClick = { choosingTheme = false }) { Text("取消") } },
         )
+    }
+    if (choosingPage) {
+        AlertDialog(onDismissRequest = { choosingPage = false }, title = { Text("启动页面") }, text = {
+            Column(Modifier.selectableGroup()) {
+                for (page in listOf(Page.SUBSCRIPTIONS, Page.BUNDLES, Page.REPORTS)) {
+                    val selectedPage = page.name == state.presentation.defaultPage
+                    Row(Modifier.fillMaxWidth().selectable(selected = selectedPage, role = Role.RadioButton) {
+                        actions.updatePresentation("修改启动页面") { it.copy(defaultPage = page.name) }
+                        choosingPage = false
+                    }.heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        RadioButton(selected = selectedPage, onClick = null)
+                        Text(page.title, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { choosingPage = false }) { Text("取消") } })
     }
 }

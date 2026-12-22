@@ -75,7 +75,8 @@ internal fun LedgerState.removeCategory(
     val members = subscriptions.filterValues { it.categoryId == source.id }.keys
     require(members == expectedMembers) { "分类下的订阅已变更，请重新确认" }
     val moved = if (members.isEmpty()) this else moveCategoryMembers(source, destination, members)
-    return moved.copy(categories = categories - source.id)
+    val directory = if (presentation.directory.categoryId == source.id) presentation.directory.copy(categoryId = destination?.id.orEmpty()) else presentation.directory
+    return moved.copy(categories = categories - source.id, presentation = presentation.copy(directory = directory))
 }
 
 internal fun LedgerState.saveSubscription(

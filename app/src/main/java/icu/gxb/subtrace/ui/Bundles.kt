@@ -194,6 +194,8 @@ internal fun BundleDetail(
 ) {
     val bundle = state.bundles[id] ?: return EmptyPage("找不到联合会员")
     val payments = state.payments.values.filter { it.bundleId == id }.sortedBy { state.subscriptions[it.subscriptionId]?.name }
+    val relationship = bundle.relationshipId ?: bundle.id
+    val otherPurchases = state.bundles.values.filter { it.id != id && (it.relationshipId ?: it.id) == relationship }.sortedByDescending { it.paidDay }
     var deletionStamp by rememberSaveable(id) { mutableStateOf<String?>(null) }
     ScrollPage {
         val pending = Billing.unallocated(bundle, payments)
@@ -218,11 +220,18 @@ internal fun BundleDetail(
                 Text("编辑", Modifier.padding(start = 8.dp))
             }
             FilledTonalButton(onClick = { history(RecordKind.BUNDLE, id) }, shapes = ButtonDefaults.shapes()) { Text("修改历史") }
+            FilledTonalButton(onClick = { navigate(Screen(Page.EDIT_BUNDLE, related = id)) }, shapes = ButtonDefaults.shapes()) { Text("登记续购") }
         }
         FormGroup {
             DetailLine("付款日期", dateText(bundle.paidDay))
             DetailLine("服务区间", bundlePeriodText(bundle))
             if (bundle.archived) DetailLine("状态", "已归档")
+        }
+        if (otherPurchases.isNotEmpty()) SettingsGroup("其他购买") {
+            otherPurchases.forEachIndexed { index, purchase ->
+                SegmentedListItem(onClick = { navigate(Screen(Page.BUNDLE, purchase.id)) }, shapes = ListItemDefaults.segmentedShapes(index, otherPurchases.size),
+                    supportingContent = { Text(bundlePeriodText(purchase)) }) { DetailLine(dateText(purchase.paidDay), moneyText(purchase.total)) }
+            }
         }
         SettingsGroup("子订阅分摊") {
             if (payments.isEmpty()) Text("尚未关联子订阅", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -279,7 +288,7 @@ internal fun BundleDetail(
         }
         ConfirmDialog(
             title = "删除联合会员",
-            message = "删除「${bundle.name}」后，账本保留实付、待分摊余额和子订阅的付费记录。$retained",
+            message = "删除「${bundle.name}」后，账本保留全部 ${otherPurchases.size + 1} 次购买的实付、待分摊余额和子订阅的付费记录。$retained",
             confirm = "删除",
             dismiss = { deletionStamp = null },
             destructive = true,
@@ -318,27 +327,34 @@ private val memberDraftSaver = listSaver<List<BundleMemberDraft>, String>(
 )
 
 @Composable
-internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, back: () -> Unit) {
+internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, back: () -> Unit, renewFrom: String = "", onRenewed: (String) -> Unit = {}) {
     val existing = state.bundles[id]
     if (id.isNotEmpty() && existing == null) return EmptyPage("找不到联合会员")
-    val purchaseId = rememberSaveable(id) { existing?.id ?: newId() }
+    val renewalSource = state.bundles[renewFrom]
+    val relationship = renewalSource?.relationshipId ?: renewalSource?.id
+    val renewed = latestBundlePurchase(state, relationship)
+    if (renewFrom.isNotEmpty() && renewed == null) return EmptyPage("找不到待续购的联合会员")
+    val purchaseId = rememberSaveable(id, renewFrom) { existing?.id ?: newId() }
     val today = state.businessToday()
-    var name by rememberLedgerText(id) { existing?.name.orEmpty() }
+    val renewalDrafts = remember(state.payments, renewed, today) { renewalMemberDrafts(state, renewed, today) }
+    val defaultStart = existing?.startDay ?: renewalDrafts?.minOfOrNull(BundleMemberDraft::startDay) ?: today
+    val defaultEnd = existing?.endDay ?: renewalDrafts?.mapNotNull(BundleMemberDraft::endDay)?.maxOrNull() ?: Billing.advance(defaultStart, CycleUnit.MONTH, 1)
+    var name by rememberLedgerText(id, renewFrom) { existing?.name ?: renewed?.name.orEmpty() }
     var paid by rememberSaveable(id) { mutableStateOf(existing?.paidDay ?: today) }
     val compiled = (actions.store.repositoryStatus.collectAsStateWithLifecycle().value as? RepositoryState.Ready)?.ledger
         ?: return EmptyPage("账本正在加载")
     val pricingState = remember(compiled, paid) { ScreenLedgerProjection(compiled, paid).state() }
-    var start by rememberSaveable(id) { mutableStateOf(existing?.startDay ?: today) }
-    var end by rememberSaveable(id) { mutableStateOf(existing?.endDay ?: Billing.advance(today, CycleUnit.MONTH, 1)) }
+    var start by rememberSaveable(id, renewFrom) { mutableStateOf(defaultStart) }
+    var end by rememberSaveable(id, renewFrom) { mutableStateOf(defaultEnd) }
     var amount by rememberSaveable(id) { mutableStateOf(existing?.total?.amount.orEmpty()) }
-    var currency by rememberSaveable(id) { mutableStateOf(existing?.total?.currency ?: state.fx.baseCurrency) }
+    var currency by rememberSaveable(id, renewFrom) { mutableStateOf(existing?.total?.currency ?: renewed?.total?.currency ?: state.fx.baseCurrency) }
     var base by rememberSaveable(id) {
         mutableStateOf(existing?.total?.takeIf { it.currency != state.fx.baseCurrency }?.let(state.fx::inputBase).orEmpty())
     }
     var choosing by rememberSaveable(id) { mutableStateOf(false) }
-    var rule by rememberSaveable(id) { mutableStateOf(existing?.allocationRule ?: AllocationRule.COMPLETE_PRICES) }
-    var drafts by rememberSaveable(id, stateSaver = memberDraftSaver) {
-        mutableStateOf(initialBundleDrafts(state, existing))
+    var rule by rememberSaveable(id, renewFrom) { mutableStateOf(existing?.allocationRule ?: renewed?.allocationRule ?: AllocationRule.COMPLETE_PRICES) }
+    var drafts by rememberSaveable(id, renewFrom, stateSaver = memberDraftSaver) {
+        mutableStateOf(renewalDrafts ?: initialBundleDrafts(state, existing))
     }
     val candidates = state.subscriptions.values.filter { sub ->
         sub.status != SubscriptionStatus.ARCHIVED && drafts.none { it.id == sub.id }
@@ -406,7 +422,7 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     }
     fun prepare(): PlanChangePreview {
         val bundle = Bundle(purchaseId, name.trim(), state.money(amount, currency, base, existing?.total),
-            paid, start, end.takeUnless { allLifetime }, existing?.archived ?: false, rule)
+            paid, start, end.takeUnless { allLifetime }, existing?.archived ?: false, rule, existing?.relationshipId ?: relationship)
         val draftParts = drafts.map { it.part(state, pricingState, rule) }
         val choices = draftParts.map(BundlePart::subscription).filter { it.id !in state.subscriptions && it.category.isNotBlank() }
             .associateBy(Subscription::category).mapValues { (name, _) ->
@@ -428,8 +444,11 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             Billing.saveBundle(current.applyFormCategories(state, choices.values), bundle, currentParts, refundExcesses)
         }
     }
-    suspend fun save(prepared: PreparedScreenChange, confirmed: Boolean = false) =
-        actions.savePrepared(prepared, confirmed, back)
+    suspend fun save(prepared: PreparedScreenChange, confirmed: Boolean = false) {
+        actions.savePrepared(prepared, confirmed) {
+            if (renewFrom.isNotEmpty()) onRenewed(purchaseId) else back()
+        }
+    }
 
     ScrollPage {
         FormGroup {
@@ -711,4 +730,26 @@ private fun initialBundleDrafts(state: LedgerState, bundle: Bundle?): List<Bundl
             lifetime = payment.lifetime,
         )
     }.sortedBy(BundleMemberDraft::name)
+}
+
+private fun nextBundleEnd(previousStart: Long, previousEnd: Long?, start: Long): Long {
+    val end = previousEnd ?: return Billing.advance(start, CycleUnit.MONTH, 1)
+    val term = listOf(CycleUnit.YEAR, CycleUnit.MONTH, CycleUnit.WEEK, CycleUnit.DAY)
+        .firstOrNull { Billing.advance(previousStart, it, 1) == end }
+    return if (term == null) start + (end - previousStart) else Billing.suggestedEnd(previousStart, term, 1, start)
+}
+
+private fun latestBundlePurchase(state: LedgerState, relationship: String?): Bundle? {
+    if (relationship == null) return null
+    return state.bundles.values.filter { purchase -> (purchase.relationshipId ?: purchase.id) == relationship }
+        .maxWithOrNull(compareBy(Bundle::paidDay, Bundle::startDay))
+}
+
+private fun renewalMemberDrafts(state: LedgerState, purchase: Bundle?, today: Long): List<BundleMemberDraft>? {
+    if (purchase == null) return null
+    return initialBundleDrafts(state, purchase).filterNot(BundleMemberDraft::lifetime).map { previous ->
+        val from = maxOf(today, requireNotNull(previous.endDay))
+        previous.copy(startDay = from, endDay = nextBundleEnd(previous.startDay, previous.endDay, from),
+            previousWeight = null, previousFixed = null, weight = "", fixed = "", automaticWeight = true)
+    }
 }

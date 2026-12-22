@@ -23,7 +23,7 @@ internal fun CompiledLedger.refundPrincipal(payment: LedgerCash, returned: Recor
     val original = payment.original as? RecordedAmount.Known
     val principal = explicit?.number ?: (returned as? RecordedAmount.Known)?.takeIf { it.currency == original?.currency }?.value?.number
     if (original == null || principal == null) return LedgerValue.unknown(refund, UnknownReason.PENDING)
-    val already = facts.activeFacts.mapNotNull { it.payload as? LedgerEventPayload.CashRefund }.filter { it.payment == payment.id }.mapNotNull {
+    val already = facts.activeFacts.takeWhile { it.id != refund }.mapNotNull { it.payload as? LedgerEventPayload.CashRefund }.filter { it.payment == payment.id }.mapNotNull {
         it.principalReduction?.number ?: (it.amount as? RecordedAmount.Known)?.takeIf { amount -> amount.currency == original.currency }?.value?.number
     }.fold(BigDecimal.ZERO, BigDecimal::add)
     return principalPortion(payment.value, original.value.number, already, already + principal)
@@ -73,11 +73,18 @@ internal sealed interface LedgerCommand {
 
     data class Renewal(override val subscription: LedgerId, val day: Long, val enabled: Boolean) : LedgerCommand
 
+    data class MergeSubscriptions(override val subscription: LedgerId, val target: LedgerId, val day: Long,
+        val useSourceCategory: Boolean) : LedgerCommand
+
+    data class SplitSubscription(override val subscription: LedgerId, val target: LedgerId, val name: String, val day: Long,
+        val entitlements: List<LedgerId>, val cash: List<LedgerId>, val credits: List<LedgerId>) : LedgerCommand
+
     data class CorrectCash(override val subscription: LedgerId, val cash: LedgerId, val change: CashDraft) : LedgerCommand
 
     data class Refund(override val subscription: LedgerId, val payment: LedgerId, val entitlement: LedgerId?, val refund: LedgerId,
         val returned: CashDraft, val purpose: RefundPurpose, val principalReduction: DecimalValue? = null,
-        val confirmExchangeDifference: Boolean = false, val actualEnd: Long? = null, val balanceExpiry: Long? = null) : LedgerCommand
+        val confirmExchangeDifference: Boolean = false, val actualEnd: Long? = null, val balanceExpiry: Long? = null,
+        val correcting: Boolean = false) : LedgerCommand
 
     data class AddCredit(override val subscription: LedgerId, val credit: LedgerId, val amount: CashDraft,
         val source: CreditSource, val expiry: Long?) : LedgerCommand

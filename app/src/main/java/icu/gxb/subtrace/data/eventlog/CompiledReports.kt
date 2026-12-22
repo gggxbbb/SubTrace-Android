@@ -22,7 +22,7 @@ internal fun compiledOverview(ledger: CompiledLedger, state: LedgerState, today:
     val month = date.withDayOfMonth(1)
     val earliest = (ledger.entitlements.values.asSequence().map { it.definition.start } + ledger.cash.values.asSequence().map { it.on } +
         ledger.entries.asSequence().map { it.date }).filter { it <= today }.minOrNull() ?: today
-    val reports = CompiledReports(ledger)
+    val reports = CompiledReports(ledger, today)
     val recent = reports.calculate(maxOf(today - 29, earliest), today + 1)
     val monthly = reports.calculate(month.toEpochDay(), today + 1)
     val previous = reports.calculate(month.minusMonths(1).toEpochDay(), date.minusMonths(1).toEpochDay() + 1)
@@ -40,12 +40,32 @@ internal fun compiledOverview(ledger: CompiledLedger, state: LedgerState, today:
 private data class CostGroup(val subscription: LedgerId?, val plan: LedgerId?, val kind: ReportExpenseKind)
 
 /** 报表展示数据直接由已编译的现金、摊销日期和费用调整产生。 */
-internal class CompiledReports(private val ledger: CompiledLedger) {
+internal class CompiledReports(private val ledger: CompiledLedger, private val today: Long? = null) {
     private val inputs = LedgerReportInputs(ledger)
     private val bundleNames = ledger.facts.activeFacts.mapNotNull { it.payload as? BundleDefine }.associate { it.bundle to it.name }
     private val currency = ledger.exchange.display.code.value
 
     private fun display(value: LedgerValue): LedgerValue = ledger.exchange.displayValue(value)
+
+    private fun reasons(value: LedgerValue): List<String> = value.unknown.map { it.reason }.distinct().sorted().map { reason -> when (reason) {
+        UnknownReason.USER -> "金额未知"
+        UnknownReason.PENDING -> "金额待补录"
+        UnknownReason.EXCHANGE -> "缺少汇率依据"
+        UnknownReason.ALLOCATION -> "缺少分配依据"
+        UnknownReason.COMPENSATION -> "折算补偿待确认"
+    } }
+
+    private fun coverage(interval: DayRange): DayRange? {
+        val first = (ledger.subscriptions.values.asSequence().map { it.profile.registeredOn.day.toEpochDay() } +
+            ledger.entitlements.values.asSequence().filter { !it.definition.unknownStart }.map { it.definition.start } +
+            ledger.cash.values.asSequence().map { it.on } + ledger.entries.asSequence().map { it.date }).minOrNull() ?: return null
+        val last = maxOf(today?.plus(1) ?: interval.end,
+            ledger.entitlements.values.mapNotNull { it.actualEnd }.maxOrNull() ?: first + 1,
+            ledger.cash.values.maxOfOrNull { it.on + 1 } ?: first + 1,
+            ledger.refunds.values.maxOfOrNull { it.on + 1 } ?: first + 1,
+            ledger.entries.maxOfOrNull { it.date + 1 } ?: first + 1)
+        return interval.intersection(DayRange(first, last))
+    }
 
     private fun name(subscription: LedgerId?, plan: LedgerId?): String {
         val name = subscription?.let { ledger.subscriptions.getValue(it).profile.name } ?: "未归属费用"
@@ -69,12 +89,15 @@ internal class CompiledReports(private val ledger: CompiledLedger) {
             excludedBase = display(row.excluded).known, pendingBase = display(row.pendingBalance).known,
             pendingUnknown = !row.unallocated.complete, excludedUnknown = !row.excluded.complete,
             merchantWithdrawal = row.refund?.purpose == RefundPurpose.MERCHANT_WITHDRAWAL,
-            merchantDeposit = row.refund == null && row.payment.source == CashSource.PREDEPOSIT)
+            merchantDeposit = row.refund == null && row.payment.source == CashSource.PREDEPOSIT,
+            unknownReasons = reasons(row.value))
     }
 
     fun calculate(from: Long, to: Long): Report {
         val interval = DayRange(from, to)
         val count = Math.toIntExact(interval.days)
+        val covered = coverage(interval)
+        val coveredDays = covered?.days ?: 0L
         val movements = inputs.cash(interval)
         val cashByDay = movements.groupBy(ReportCashMovement::day).mapValues { (_, values) -> values.map { it.signedValue }.totalValue() }
         val cashTotal = movements.map { it.signedValue }.totalValue()
@@ -143,10 +166,10 @@ internal class CompiledReports(private val ledger: CompiledLedger) {
                 ReportExpenseKind.LOSS -> " · 权益损失"
                 else -> " · ${group.kind.label}"
             }
-            return ReportItem(group.subscription?.value.orEmpty(), title, category?.name ?: "未分类", known, ratio(known, interval.days),
+            return ReportItem(group.subscription?.value.orEmpty(), title, category?.name ?: "未分类", known, ratio(known, coveredDays),
                 share(value).takeUnless { group.kind == ReportExpenseKind.LIFETIME }, group.plan?.let { ledger.plans.getValue(it).name },
                 group.kind == ReportExpenseKind.LOSS, category?.id?.value, value.unknown.size, serviceDays,
-                serviceDays?.takeIf { it > 0 && value.complete }?.let { ratio(known, it) }, group.kind, group.plan?.value)
+                serviceDays?.takeIf { it > 0 && value.complete }?.let { ratio(known, it) }, group.kind, group.plan?.value, reasons(value))
         }
         val order = compareByDescending<ReportItem> { it.cost }.thenBy { it.name }.thenBy { it.id }
         val items = consumption.map { item(it.key, it.value) }.sortedWith(order)
@@ -165,7 +188,8 @@ internal class CompiledReports(private val ledger: CompiledLedger) {
         val days = List(count) { index ->
             val day = from + index
             val cash = cashByDay[day] ?: LedgerValue.ZERO
-            ReportDay(day, display(daily[index]).known, display(cash).known, hasCost[index], !daily[index].complete, !cash.complete)
+            ReportDay(day, display(daily[index]).known, display(cash).known, hasCost[index], !daily[index].complete, !cash.complete,
+                covered = covered?.contains(day) == true, hasCash = day in cashByDay)
         }
         val allocatedEntitlements = serviceIds.values.flatten().toSet()
         val services = ledger.entitlements.values.filter { timeline ->
@@ -179,10 +203,11 @@ internal class CompiledReports(private val ledger: CompiledLedger) {
                 ledger.subscriptions.getValue(timeline.subscription).profile.category?.let { ledger.categories.getValue(it).name } ?: "未分类")
         }.sortedBy { it.end }
         val allUnknown = cashTotal.unknown + total.unknown + lifetimeTotal.unknown + unallocated.unknown
-        return Report(from, to, display(total).known, display(cashTotal).known, ratio(display(total).known, interval.days), Reports.trend(days), categories,
+        return Report(from, to, display(total).known, display(cashTotal).known, ratio(display(total).known, coveredDays), Reports.trend(days), categories,
             items, movements.map(::payment), days, currency, display(unallocated).known, services,
             movements.count { !it.value.complete }, unknownEntitlements.size + unknownEntries.size,
             allUnknown.count { it.reason == UnknownReason.EXCHANGE }, allUnknown.count { it.reason == UnknownReason.ALLOCATION },
-            display(lifetimeTotal).known, lifetimeItems.isNotEmpty(), lifetimeTotal.unknown.size, unallocated.unknown.size, lifetimeItems, serviceDaily)
+            display(lifetimeTotal).known, lifetimeItems.isNotEmpty(), lifetimeTotal.unknown.size, unallocated.unknown.size, lifetimeItems, serviceDaily,
+            coverageStart = covered?.start, coverageEndExclusive = covered?.end)
     }
 }

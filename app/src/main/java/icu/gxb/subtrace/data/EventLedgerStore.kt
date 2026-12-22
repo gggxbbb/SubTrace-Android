@@ -19,6 +19,9 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.collections.immutable.PersistentMap
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toPersistentMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -376,18 +379,21 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
             historyRecords = listOf(revision(newest, prior, now)) + historyRecords
         } else {
             historyRecords = repository.historyRevisions { inspection, revisions ->
-                val states = mutableMapOf<String, Pair<CompiledFacts, Map<RecordRef, JsonObject>>>()
+                val states = mutableMapOf<String, Pair<CompiledLedger, PersistentMap<RecordRef, JsonObject>>>()
                 val remaining = inspection.revisions.flatMap { it.header.replayDependencies() }.groupingBy { it }.eachCount().toMutableMap()
                 val result = mutableListOf<Revision>()
                 for (entry in revisions) {
                     val parent = entry.header.parents.firstOrNull()?.let(states::getValue)
                     val secondary = entry.header.parents.getOrNull(1)?.let(states::getValue)
                     val historical = entry.header.source?.takeIf { entry.header.action == JournalAction.RESTORE }?.let(states::getValue)
-                    val facts = FactCompiler.apply(parent?.first ?: CompiledFacts(current.ledger.facts.ledgerId), entry, secondary?.first, historical?.first)
-                    val compiled = LedgerCompiler.compile(facts)
-                    val projected = records(compiled)
-                    result.add(revision(entry.header, parent?.second.orEmpty(), projected))
-                    if (remaining.getOrDefault(entry.header.id, 0) > 0) states[entry.header.id] = facts to projected
+                    val applied = if (parent == null) LedgerCompiledRevision(LedgerCompiler.compile(FactCompiler.apply(CompiledFacts(current.ledger.facts.ledgerId), entry)))
+                        else LedgerCompiler.applyWithDelta(parent.first, entry, secondary?.first, historical?.first)
+                    val previous = parent?.second ?: persistentMapOf()
+                    val additions = applied.added?.let { records(it) }
+                    val projected = if (additions == null) records(applied.ledger).toPersistentMap() else previous.putAll(additions)
+                    val changes = if (additions == null) recordDiffs(previous, projected) else recordDiffs(emptyMap(), additions)
+                    result.add(revision(entry.header, changes))
+                    if (remaining.getOrDefault(entry.header.id, 0) > 0) states[entry.header.id] = applied.ledger to projected
                     for (id in entry.header.replayDependencies()) {
                         val count = remaining.getValue(id) - 1
                         if (count == 0) { remaining.remove(id); states.remove(id) } else remaining[id] = count
@@ -401,9 +407,11 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         historyRecords
     }
 
-    private fun revision(header: RevisionHeader, before: Map<RecordRef, JsonObject>, after: Map<RecordRef, JsonObject>) = Revision(header.id, header.description,
+    private fun revision(header: RevisionHeader, before: Map<RecordRef, JsonObject>, after: Map<RecordRef, JsonObject>) = revision(header, recordDiffs(before, after))
+
+    private fun revision(header: RevisionHeader, changes: List<RecordDiff>) = Revision(header.id, header.description,
         OffsetDateTime.parse(header.recordedAt).toInstant().toEpochMilli(), header.writerId, header.sequence, header.parents, header.source,
-        recordDiffs(before, after), when (header.action) {
+        changes, when (header.action) {
             JournalAction.UPDATE -> RevisionAction.UPDATE
             JournalAction.MERGE -> RevisionAction.MERGE
             JournalAction.RESTORE -> RevisionAction.RESTORE

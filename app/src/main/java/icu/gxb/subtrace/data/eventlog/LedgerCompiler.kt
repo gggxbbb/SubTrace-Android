@@ -9,7 +9,41 @@ internal object LedgerCompiler {
     fun compile(facts: CompiledFacts): CompiledLedger = LedgerCostCompiler(LedgerProjection(facts)).compile()
 
     fun apply(parent: CompiledLedger, revision: JournalRevision, secondary: CompiledLedger? = null, historical: CompiledLedger? = null): CompiledLedger =
-        compile(FactCompiler.apply(parent.facts, revision, secondary?.facts, historical?.facts))
+        applyWithDelta(parent, revision, secondary, historical).ledger
+
+    fun applyWithDelta(parent: CompiledLedger, revision: JournalRevision, secondary: CompiledLedger? = null, historical: CompiledLedger? = null): LedgerCompiledRevision {
+        val facts = FactCompiler.apply(parent.facts, revision, secondary?.facts, historical?.facts)
+        val added = compileIndependentSubscriptions(parent, facts, revision)
+        return if (added == null) LedgerCompiledRevision(compile(facts)) else LedgerCompiledRevision(parent.withIndependentSubscriptions(facts, added), added)
+    }
+
+    fun replay(ledgerId: LedgerId, head: LedgerId, headers: List<RevisionHeader>, revisions: Sequence<JournalRevision>): CompiledLedger {
+        val remaining = headers.flatMap(RevisionHeader::replayDependencies).groupingBy { it }.eachCount().toMutableMap()
+        val states = mutableMapOf<String, CompiledLedger>()
+        var selected: CompiledLedger? = null
+        val input = revisions.iterator()
+        for (header in headers) {
+            require(input.hasNext()) { "修改版本序列不完整" }
+            val revision = input.next()
+            require(revision.header == header) { "修改版本元数据与索引不一致" }
+            val parent = header.parents.firstOrNull()?.let(states::getValue)
+            val secondary = header.parents.getOrNull(1)?.let(states::getValue)
+            val historical = header.source?.takeIf { header.action == JournalAction.RESTORE }?.let(states::getValue)
+            val compiled = try {
+                if (parent == null) compile(FactCompiler.apply(CompiledFacts(ledgerId), revision))
+                else apply(parent, revision, secondary, historical)
+            } catch (error: FactCompileException) { throw error }
+            catch (error: IllegalArgumentException) { throw FactCompileException(header.id, null, error.message ?: "历史版本事实无效") }
+            if (compiled.facts.head == head) selected = compiled
+            if (remaining.getOrDefault(header.id, 0) > 0) states[header.id] = compiled
+            for (dependency in header.replayDependencies()) {
+                val count = remaining.getValue(dependency) - 1
+                if (count == 0) { remaining.remove(dependency); states.remove(dependency) } else remaining[dependency] = count
+            }
+        }
+        require(!input.hasNext()) { "修改版本序列包含索引之外的版本" }
+        return requireNotNull(selected) { "找不到所选账本版本" }
+    }
 }
 
 private class LedgerCostCompiler(private val projection: LedgerProjection) {
@@ -94,7 +128,8 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
     }
 
     private fun validateConservation() {
-        val declared = timelines.values.mapNotNull { timeline -> timeline.definition.declaredAmount?.let { exchange.value(timeline.id, it) } }.totalValue()
+        val declarations = timelines.values.mapNotNull { timeline -> timeline.definition.declaredAmount?.let { timeline.id to exchange.value(timeline.id, it) } }.toMap()
+        val declared = declarations.values.totalValue()
         val paid = cash.values.map { it.value }.totalValue()
         val returned = refunds.values.filter { it.purpose != RefundPurpose.MERCHANT_BALANCE }.map { it.value }.totalValue()
         val funding = paid + declared - returned
@@ -105,6 +140,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         val balances = merchantBalances.values.map { it.balance }.totalValue()
         val uses = amortized + recognized + balances
         if (funding.complete && uses.complete) require(funding.known.compareTo(uses.known) == 0) { "账本资金来源与对价分配不守恒" }
+        else validateKnownFundingComponents(facts, cash.values, refunds.values, allocations, costs, entries.filter { it.kind in expenseKinds }, merchantBalances.values, declarations)
     }
 
     private fun collectDeclaredCosts() {
@@ -165,7 +201,14 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
 
     private fun allocateBundles() {
         val defined = facts.mapNotNull { (it.payload as? BundleDefine)?.bundle }.toSet()
+        for (member in facts.mapNotNull { it.payload as? BundleMember }) {
+            require(member.bundle in defined) { "成员引用的联合会员不存在" }
+            projection.subscription(member.subscription)
+        }
         val purchases = facts.mapNotNull { fact -> (fact.payload as? BundlePurchase)?.let { fact.id to it } }
+        require(purchases.map { it.second.purchase }.distinct().size == purchases.size && purchases.map { it.second.cash }.distinct().size == purchases.size) { "联合购买身份或付款重复" }
+        val memberIds = purchases.flatMap { it.second.members }
+        require(memberIds.distinct().size == memberIds.size) { "同一权益不能属于多个联合购买" }
         val rules = facts.mapNotNull { fact -> (fact.payload as? BundleAllocate)?.let { fact.id to it } }.groupBy { it.second.purchase }
         require(rules.keys.all { id -> purchases.any { it.second.purchase == id } }) { "联合会员分配引用的购买不存在" }
         for ((id, purchase) in purchases) {
@@ -314,13 +357,13 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         val refundCredits = mutableSetOf<LedgerId>()
         for (fact in facts) {
             val credit = fact.payload as? MerchantCredit ?: continue
-            projection.subscription(credit.subscription)
+            val owner = projection.creditOwner(fact.id, credit.subscription)
             val value = exchange.value(fact.id, credit.amount, credit.booking)
             val cost = when (credit.source) {
                 CreditSource.GIFT -> LedgerValue.ZERO
                 CreditSource.PREDEPOSIT -> {
                     val payment = requireNotNull(credit.reference?.let(cash::get)) { "预存余额缺少现金付款" }
-                    require(payment.subscription == credit.subscription && payment.source == CashSource.PREDEPOSIT && payment.on <= credit.on.day.toEpochDay()) { "预存余额付款依据无效" }
+                    require(payment.subscription == owner && payment.source == CashSource.PREDEPOSIT && payment.on <= credit.on.day.toEpochDay()) { "预存余额付款依据无效" }
                     val allocated = allocations.filter { it.cash == payment.id && it.destination.kind == AllocationTargetKind.MERCHANT_BALANCE && it.destination.reference == fact.id }
                     if (allocated.isEmpty()) {
                         val available = pendingCash.getValue(payment.id)
@@ -341,7 +384,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
                     value
                 }
             }
-            merchantBalances[fact.id] = LedgerMerchantBalance(fact.id, credit.subscription, credit.on.day.toEpochDay(),
+            merchantBalances[fact.id] = LedgerMerchantBalance(fact.id, owner, credit.on.day.toEpochDay(),
                 credit.expires?.day?.toEpochDay(), credit.source, credit.amount, cost,
                 (credit.amount as? RecordedAmount.Known)?.takeIf { credit.source == CreditSource.GIFT })
         }
@@ -439,7 +482,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
     private fun completeUndeclaredEntitlements() {
         val assigned = costs.map { it.entitlement }.toSet() + entries.mapNotNull { it.entitlement }
         for (timeline in timelines.values) {
-            if (timeline.id !in assigned && timeline.plannedAmortization.isNotEmpty()) {
+            if (timeline.id !in assigned && (timeline.lifetime || timeline.plannedAmortization.isNotEmpty())) {
                 placeEntitlement(timeline.id, timeline.id, LedgerValue.unknown(timeline.id, UnknownReason.USER), false)
             }
         }
@@ -600,7 +643,9 @@ private fun apportion(amount: BigDecimal, weights: Map<LedgerId, BigDecimal>, mi
     require(total.signum() > 0) { "分配权重总和需要大于零" }
     val units = amount.movePointRight(scale).toBigIntegerExact()
     val partial = weights.mapValues { (_, weight) -> BigDecimal(units).multiply(weight).divide(total, 0, RoundingMode.DOWN).toBigIntegerExact() }
-    val remaining = (units - partial.values.fold(java.math.BigInteger.ZERO, java.math.BigInteger::add)).intValueExact()
+    val remainingUnits = units - partial.values.fold(java.math.BigInteger.ZERO, java.math.BigInteger::add)
+    require(remainingUnits.signum() >= 0 && remainingUnits <= java.math.BigInteger.valueOf(weights.size.toLong())) { "分配尾差超出有效范围" }
+    val remaining = remainingUnits.toInt()
     val winners = weights.keys.sortedWith(compareByDescending<LedgerId> { key -> BigDecimal(units).multiply(weights.getValue(key)) - BigDecimal(partial.getValue(key)).multiply(total) }.thenBy { it.value }).take(remaining).toSet()
     return partial.mapValues { (key, share) -> BigDecimal(share + if (key in winners) java.math.BigInteger.ONE else java.math.BigInteger.ZERO, scale) }
 }

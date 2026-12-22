@@ -99,6 +99,34 @@ class LedgerCommandTest {
         assertTrue(LedgerQueries(cancelled).notices(day).any { it.kind == LedgerNoticeKind.TRIAL_END })
     }
 
+    @Test fun movingATrialPreservesItsFirstChargePlanAndNotice() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("trial-ownership.jsonl"), id())
+        val owner = id()
+        val split = id()
+        val destination = id()
+        val trial = id()
+        val subscriptions = listOf(Subscription(owner.value, "试用来源", startDay = day),
+            Subscription(destination.value, "目标", startDay = day)).associateBy(Subscription::id)
+        initialize(repository, LedgerState(subscriptions = subscriptions))
+        commit(repository, LedgerCommand.RegisterService(owner, trial, ServiceRegistrationKind.TRIAL, "试用套餐",
+            day, day + 7, free = true, firstChargeDay = day + 7, convertsTo = "正式套餐"))
+        val divided = commit(repository, LedgerCommand.SplitSubscription(owner, split, "独立试用", day, listOf(trial), emptyList(), emptyList()))
+        val divisionPlan = divided.plans.getValue(requireNotNull(divided.entitlements.getValue(trial).definition.conversionPlan))
+        assertEquals(split, divisionPlan.subscription)
+        val merged = commit(repository, LedgerCommand.MergeSubscriptions(split, destination, day, false))
+        val conversion = merged.plans.getValue(requireNotNull(merged.entitlements.getValue(trial).definition.conversionPlan))
+        assertEquals(destination, conversion.subscription)
+        assertEquals("正式套餐", conversion.name)
+        assertTrue(LedgerQueries(merged).notices(day).any { it.kind == LedgerNoticeKind.FIRST_CHARGE })
+        val projected = ScreenLedgerProjection(merged, day + 7).state()
+        val payment = Payment(id().value, destination.value, day + 7, day + 7, day + 37, Money("20", "CNY"), planName = conversion.name)
+        val date = LocalDate.ofEpochDay(day + 7)
+        val events = ScreenEventPlanner(merged, date, OffsetDateTime.now()).plan(projected.copy(payments = projected.payments + (payment.id to payment)))
+        repository.commit(requireNotNull(repository.preview("登记试用首次扣款", date, events, merged.facts.head)), warningsConfirmed = true)
+        val charged = ready(repository)
+        assertFalse(LedgerQueries(charged).notices(day + 7).any { it.kind == LedgerNoticeKind.FIRST_CHARGE })
+    }
+
     @Test fun endingAFuturePurchaseRecognizesLossOnTheActualCancellationDate() = runBlocking {
         val repository = LedgerRepository(folder.root.resolve("future-cancellation.jsonl"), id())
         val owner = id()
@@ -130,8 +158,13 @@ class LedgerCommandTest {
         val corrected = commit(repository, LedgerCommand.CorrectCash(owner, cash, amount("60", day)), day + 1)
         assertEquals(setOf(cash), corrected.cash.keys)
         assertFalse(LedgerQueries(corrected).notices(day + 1).any { it.kind == LedgerNoticeKind.CASH_PENDING })
-        val first = commit(repository, LedgerCommand.Refund(owner, cash, entitlement, id(), amount("10", day + 2), RefundPurpose.PRICE_REDUCTION), day + 2)
+        val firstRefund = id()
+        val first = commit(repository, LedgerCommand.Refund(owner, cash, entitlement, firstRefund, amount("10", day + 2), RefundPurpose.PRICE_REDUCTION), day + 2)
         assertEquals(1, first.refunds.size)
+        val correctedRefund = commit(repository, LedgerCommand.Refund(owner, cash, entitlement, firstRefund, amount("10", day + 3), RefundPurpose.PRICE_REDUCTION,
+            correcting = true), day + 3)
+        assertEquals(setOf(firstRefund), correctedRefund.refunds.keys)
+        assertEquals(day + 3, correctedRefund.refunds.getValue(firstRefund).on)
         val ended = commit(repository, LedgerCommand.Refund(owner, cash, entitlement, id(), amount("20", day + 12), RefundPurpose.EARLY_END,
             actualEnd = day + 10), day + 12)
         assertEquals(2, ended.refunds.size)
@@ -194,5 +227,52 @@ class LedgerCommandTest {
         assertEquals(0, refund.exchangeDifference.known.compareTo("1".toBigDecimal()))
         assertEquals(1, refunded.refunds.size)
         assertEquals(0, refunded.entries.single { it.kind == AllocationTargetKind.EXCHANGE_ADJUSTMENT }.value.known.compareTo("-1".toBigDecimal()))
+    }
+
+    @Test fun splittingAndMergingSubscriptionsMoveAssociatedRightsWithoutCreatingCash() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("ownership.jsonl"), id())
+        val owner = id()
+        val target = id()
+        val split = id()
+        val first = id()
+        val second = id()
+        val credit = id()
+        val subscription = Subscription(owner.value, "原订阅", startDay = day, account = "原账号")
+        val destination = Subscription(target.value, "目标订阅", startDay = day)
+        initialize(repository, LedgerState(subscriptions = listOf(subscription, destination).associateBy(Subscription::id), payments = listOf(
+            Payment(first.value, owner.value, day, day, day + 30, Money("30", "CNY")),
+            Payment(second.value, owner.value, day, day + 30, day + 60, Money("60", "CNY")),
+        ).associateBy(Payment::id)))
+        fun amount(value: String) = CashDraft(day, RecordedAmount.Known(DecimalValue(value), CurrencyCode("CNY")), Money(value, "CNY"))
+        commit(repository, LedgerCommand.AddCredit(owner, credit, amount("20"), CreditSource.PREDEPOSIT, null))
+        val original = commit(repository, LedgerCommand.SpendCredit(owner, credit, first, amount("10")))
+        val originalCash = original.cash.keys
+        val isolated = commit(repository, LedgerCommand.SplitSubscription(owner, split, "拆分服务", day, listOf(first), emptyList(), emptyList()))
+        assertEquals(split, isolated.entitlements.getValue(first).subscription)
+        assertEquals(owner, isolated.entitlements.getValue(second).subscription)
+        assertEquals(split, isolated.merchantBalances.getValue(credit).subscription)
+        assertEquals(originalCash, isolated.cash.keys)
+        assertEquals(0, LedgerQueries(isolated).entitlementCost(first).known.compareTo("40".toBigDecimal()))
+        val merged = commit(repository, LedgerCommand.MergeSubscriptions(split, target, day, false))
+        assertTrue(merged.subscriptions.getValue(split).removed)
+        assertEquals(listOf("拆分服务"), merged.subscriptions.getValue(target).aliases)
+        assertEquals(target, merged.entitlements.getValue(first).subscription)
+        assertEquals(target, merged.merchantBalances.getValue(credit).subscription)
+        assertEquals(originalCash, merged.cash.keys)
+        assertEquals(0, LedgerQueries(merged).report(day, day + 60).cash.known.compareTo(LedgerQueries(original).report(day, day + 60).cash.known))
+        val projected = ScreenLedgerProjection(merged, day).state()
+        val revisedPayment = projected.payments.getValue(first.value).copy(note = "更正移交后备注", planName = "更正套餐")
+        val revisedState = projected.copy(payments = projected.payments + (first.value to revisedPayment))
+        val date = LocalDate.ofEpochDay(day)
+        val events = ScreenEventPlanner(merged, date, OffsetDateTime.now()).plan(revisedState)
+        repository.commit(requireNotNull(repository.preview("更正移交后的服务", date, events, merged.facts.head)), warningsConfirmed = true)
+        val revised = ready(repository)
+        assertEquals(target, revised.entitlements.getValue(first).subscription)
+        assertEquals("更正套餐", revised.plans.getValue(revised.entitlements.getValue(first).definition.plan).name)
+        assertEquals("更正移交后备注", ScreenLedgerProjection(revised, day).state().payments.getValue(first.value).note)
+        assertEquals(originalCash, revised.cash.keys)
+        val exported = repository.exportBackup(folder.root.resolve("ownership-export.jsonl"))
+        assertEquals(revised.entitlements, exported.compiled.entitlements)
+        assertEquals(revised.merchantBalances, exported.compiled.merchantBalances)
     }
 }

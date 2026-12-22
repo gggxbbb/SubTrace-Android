@@ -32,7 +32,12 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
     private val switches = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxSwitch)?.let { fact.id to CurrencySwitch(it.to.value, it.oldUnitsPerNew.value) } }
     private val prices = ledger.facts.effectivePlanPrices()
     private val schedules = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanSchedule)?.let { fact.position to it } }
+        .groupBy { it.second.subscription }
+    private val plans = ledger.plans.values.groupBy { it.subscription }
     private val purchases = facts.mapNotNull { (it.payload as? BundlePurchase) }
+    private val purchaseByEntitlement = purchases.flatMap { purchase -> purchase.members.map { it to purchase } }.toMap()
+    private val refundsByCash = ledger.refunds.values.groupBy { it.payment }
+    private val changesByTarget = facts.mapNotNull { it.payload as? LedgerEventPayload.EntitlementChange }.associateBy { it.target }
     private val bundleRules = facts.mapNotNull { (it.payload as? BundleAllocate) }.groupBy { it.purchase }
     private val bundleNames = facts.mapNotNull { (it.payload as? BundleDefine) }.associate { it.bundle to it.name }
     private val dissolved = facts.mapNotNull { (it.payload as? BundleDissolve)?.bundle }.toSet()
@@ -53,7 +58,8 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             val rule = bundleRules[purchase.purchase]?.lastOrNull()
             val bundle = Bundle(purchase.purchase.value, bundleNames.getValue(purchase.bundle), total, cash.on,
                 members.minOf { it.startDay }, if (members.any { it.endDay == null }) null else members.maxOf { requireNotNull(it.endDay) },
-                archived = purchase.bundle in dissolved, allocationRule = if (rule?.method == BundleAllocationMethod.EQUAL) AllocationRule.EQUAL else AllocationRule.COMPLETE_PRICES)
+                archived = purchase.archived, allocationRule = if (rule?.method == BundleAllocationMethod.EQUAL) AllocationRule.EQUAL else AllocationRule.COMPLETE_PRICES,
+                relationshipId = purchase.bundle.value.takeUnless { it == purchase.purchase.value })
             if (purchase.bundle in dissolved) {
                 receipts[bundle.id] = BundleReceipt(bundle, members.associate { member -> member.id to BundleMemberFact(
                     member.subscriptionId, member.startDay, member.endDay, member.bundleWeight, member.bundleFixed, member.refund,
@@ -76,9 +82,9 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
 
     private fun subscription(record: LedgerSubscription): Subscription {
         val profile = record.profile
-        val plan = ledger.plans.values.firstOrNull { it.subscription == record.id && it.implicit }
-            ?: ledger.plans.values.firstOrNull { it.subscription == record.id }
-        val rule = schedules.filter { it.second.subscription == record.id && it.second.from.day.toEpochDay() <= today }
+        val ownPlans = plans[record.id].orEmpty()
+        val plan = ownPlans.firstOrNull { it.implicit } ?: ownPlans.firstOrNull()
+        val rule = schedules[record.id].orEmpty().filter { it.second.from.day.toEpochDay() <= today }
             .maxWithOrNull(compareBy({ it.second.from.day }, { it.first }))?.second
         val price = plan?.let { prices.priceOn(it.id, rule?.term ?: BillingPeriod(PeriodUnit.MONTH, 1), today)?.price }
         val icon = when (val reference = record.icon) {
@@ -94,13 +100,14 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             status = if (record.archived) SubscriptionStatus.ARCHIVED else if (!queries.renewalEnabled(record.id, today)) SubscriptionStatus.CANCELLED else SubscriptionStatus.ACTIVE,
             remindDays = profile.remindDays, linkedPackage = profile.linkedPackage, icon = icon,
             estimateFirstRenewal = rule?.estimated == true, reportIncluded = profile.reportIncluded,
-            categoryId = profile.category?.value, templateId = record.template, fieldValues = record.fieldValues)
+            categoryId = profile.category?.value, templateId = record.template, fieldValues = record.fieldValues,
+            merchant = profile.merchant, account = profile.account, url = profile.url, note = profile.note, aliases = record.aliases)
     }
 
     private fun payment(timeline: EntitlementTimeline, keepBundleEvidence: Boolean = false): Payment {
         val definition = timeline.definition
         val allocations = allocationOwners[timeline.id].orEmpty()
-        val purchase = purchases.firstOrNull { timeline.id in it.members }
+        val purchase = purchaseByEntitlement[timeline.id]
         val payment = (purchase?.cash ?: allocations.firstOrNull()?.cash)?.let(ledger.cash::get)
         val member = purchase?.let { bundleRules[it.purchase]?.lastOrNull()?.members?.firstOrNull { row -> row.entitlement == timeline.id } }
         val showBundleEvidence = keepBundleEvidence || purchase?.bundle !in dissolved
@@ -116,10 +123,10 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             is RecordedAmount.Known -> CashIssue.Unconverted(original.value.value, original.currency.value)
             RecordedAmount.UserUnknown -> null
         } else null
-        val refund = ledger.refunds.values.filter { payment != null && it.payment == payment.id && (it.entitlement == null || it.entitlement == timeline.id) &&
+        val refund = refundsByCash[payment?.id].orEmpty().filter { (it.entitlement == null || it.entitlement == timeline.id) &&
             it.purpose == RefundPurpose.PRICE_REDUCTION }.maxWithOrNull(compareBy({ it.on }, { ledger.facts.facts.getValue(it.id).position }))
         val refundPayload = refund?.let { ledger.facts.facts[it.id]?.payload as? LedgerEventPayload.CashRefund }
-        val change = facts.mapNotNull { it.payload as? LedgerEventPayload.EntitlementChange }.firstOrNull { it.target == timeline.id }
+        val change = changesByTarget[timeline.id]
         val upgrade = change?.let {
             val source = ledger.entitlements.getValue(it.sources.first())
             val name = ledger.plans.getValue(source.definition.plan).name

@@ -2,6 +2,7 @@ package icu.gxb.subtrace.data.eventlog
 
 import icu.gxb.subtrace.data.removePaymentWithUpgrades
 import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.BackupPolicy
 import icu.gxb.subtrace.domain.BusinessSettings
 import icu.gxb.subtrace.domain.DirectoryPreferences
@@ -205,6 +206,39 @@ class ScreenEventPlannerTest {
         assertEquals(bundle.id, state(repository).bundles.values.single().id)
     }
 
+    @Test fun renewingSharedMembershipFreezesEveryPurchaseAndDissolutionRetainsBothReceipts() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("bundle-renewal.jsonl"), LedgerId(newId()))
+        repository.open()
+        val first = Subscription(newId(), "视频", startDay = day)
+        val second = Subscription(newId(), "音乐", startDay = day)
+        val third = Subscription(newId(), "阅读", startDay = day)
+        val bundle = Bundle(newId(), "联合关系", Money("60", "CNY"), day, day, day + 30, allocationRule = AllocationRule.EQUAL)
+        commit(repository, Billing.saveBundle(state(repository), bundle, listOf(first, second).map { BundlePart(it, day, day + 30) }))
+        val old = ready(repository)
+        val oldCash = old.cash.values.single().id
+        val oldShares = old.allocations.associate { it.destination.reference to it.amount }
+        val renewal = Bundle(newId(), bundle.name, Money("80", "CNY"), day, day + 30, day + 60,
+            allocationRule = AllocationRule.EQUAL, relationshipId = bundle.id)
+        commit(repository, Billing.saveBundle(state(repository), renewal, listOf(first, third).map { BundlePart(it, day + 30, day + 60) }))
+        val compiled = ready(repository)
+        val purchases = compiled.facts.activeFacts.mapNotNull { it.payload as? BundlePurchase }.toList()
+        assertEquals(2, purchases.size)
+        assertEquals(setOf(LedgerId(bundle.id)), purchases.map { it.bundle }.toSet())
+        assertEquals(setOf(LedgerId(bundle.id), LedgerId(renewal.id)), purchases.map { it.purchase }.toSet())
+        assertEquals(oldShares, compiled.allocations.filter { it.cash == oldCash }.associate { it.destination.reference to it.amount })
+        val membership = compiled.facts.activeFacts.mapNotNull { it.payload as? BundleMember }.toList()
+        assertTrue(membership.any { it.subscription.value == second.id && it.action == BundleMembershipAction.LEAVE })
+        assertTrue(membership.any { it.subscription.value == third.id && it.action == BundleMembershipAction.JOIN })
+        commit(repository, state(repository).let { it.copy(bundles = it.bundles + (bundle.id to it.bundles.getValue(bundle.id).copy(archived = true))) })
+        assertTrue(state(repository).bundles.getValue(bundle.id).archived)
+        commit(repository, Billing.removeBundle(state(repository), renewal.id))
+        val dissolved = state(repository)
+        assertTrue(dissolved.bundles.isEmpty())
+        assertEquals(setOf(bundle.id, renewal.id), dissolved.bundleReceipts.keys)
+        assertEquals(2, ready(repository).cash.size)
+        assertEquals(4, ready(repository).entitlements.size)
+    }
+
     @Test fun removingAllPurchaseRecordsVoidsItsCashMembersAndAllocationsTogether() = runBlocking {
         val repository = LedgerRepository(folder.root.resolve("remove-purchase.jsonl"), LedgerId(newId()))
         repository.open()
@@ -318,6 +352,24 @@ class ScreenEventPlannerTest {
         commit(repository, state(repository).copy(rates = state(repository).rates - "JPY"))
         assertTrue("JPY" !in state(repository).rates)
         assertEquals(amount.base, state(repository).payments.getValue(payment.id).amount?.base)
+    }
+
+    @Test fun upgradeWithoutRecordedCashKeepsUnknownNewCostUntilActualPaymentIsAdded() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("unknown-upgrade-cash.jsonl"), LedgerId(newId()))
+        repository.open()
+        val owner = Subscription(newId(), "升级会员", startDay = day - 10, mode = TrackingMode.MANUAL)
+        val original = Payment(newId(), owner.id, day - 10, day - 10, day + 10, Money("100", "CNY"), planName = "原套餐")
+        commit(repository, state(repository).copy(subscriptions = mapOf(owner.id to owner), payments = mapOf(original.id to original)))
+        val changed = Payment(newId(), owner.id, null, day, day + 30, planName = "新套餐", upgrade = PlanUpgrade(original.id, "原套餐", Money("30", "CNY")))
+        commit(repository, state(repository).savePayment(changed, null))
+        val unknown = LedgerQueries(ready(repository)).entitlementCost(LedgerId(changed.id))
+        assertEquals(0, unknown.known.compareTo("30".toBigDecimal()))
+        assertTrue(!unknown.complete)
+        val paid = changed.copy(paidDay = day, amount = Money("20", "CNY"))
+        commit(repository, state(repository).savePayment(paid, changed))
+        val confirmed = LedgerQueries(ready(repository)).entitlementCost(LedgerId(changed.id))
+        assertTrue(confirmed.complete)
+        assertEquals(0, confirmed.known.compareTo("50".toBigDecimal()))
     }
 
     private suspend fun commit(repository: LedgerRepository, target: icu.gxb.subtrace.domain.LedgerState) {

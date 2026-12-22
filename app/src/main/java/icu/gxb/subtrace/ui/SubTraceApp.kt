@@ -169,6 +169,7 @@ internal enum class Page(val title: String) {
     SUBSCRIPTIONS("订阅"), SUBSCRIPTION("订阅详情"), EDIT_SUBSCRIPTION("编辑订阅"),
     ENTITLEMENTS("权益管理"),
     FUNDS("资金明细"),
+    TRANSFER_SUBSCRIPTION("合并或拆分订阅"),
     PAYMENT("付费详情"), EDIT_PAYMENT("编辑付费"), BUNDLES("联合会员"),
     BUNDLE("联合会员详情"), EDIT_BUNDLE("编辑联合会员"), REPORTS("报表"),
     SETTINGS("设置"), HISTORY("修改历史"), HISTORICAL_LEDGER("历史账本"), CATEGORIES("分类管理"),
@@ -761,6 +762,10 @@ internal fun SubTraceApp(
                                             Page.EDIT_SUBSCRIPTION -> SubscriptionForm(ledger, route.id, actions, back, reminderPermission)
                                             Page.ENTITLEMENTS -> ServiceLifecycleScreen(ledger, route.id, actions)
                                             Page.FUNDS -> FundsScreen(ledger, route.id, route.related, actions)
+                                            Page.TRANSFER_SUBSCRIPTION -> SubscriptionTransferScreen(ledger, route.id, actions) { target ->
+                                                while (tabStack.size > 1) tabStack.removeAt(tabStack.lastIndex)
+                                                navigate(Screen(Page.SUBSCRIPTION, target))
+                                            }
                                             Page.PAYMENT -> PaymentDetail(ledger, route.id, actions, navigate, back, showHistory)
                                             Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back,
                                                 route.renewalDay, route.renewalProof)
@@ -768,7 +773,9 @@ internal fun SubTraceApp(
                                             Page.BUNDLE -> LedgerDetailContent(route.id, primaryDetail && multiPane) { id ->
                                                 BundleDetail(ledger, id, actions, navigate, back, showHistory, closeDetail)
                                             }
-                                            Page.EDIT_BUNDLE -> BundleForm(ledger, route.id, actions, back)
+                                            Page.EDIT_BUNDLE -> BundleForm(ledger, route.id, actions, back, route.related) { purchase ->
+                                                tabStack[tabStack.lastIndex] = Screen(Page.BUNDLE, purchase)
+                                            }
                                             Page.REPORTS -> ReportScreen(ledger, currentCompiled, actions, businessDay, pages = pages,
                                                 onPeriodLabel = { reportPeriod = it },
                                                 openCashFact = { fact ->

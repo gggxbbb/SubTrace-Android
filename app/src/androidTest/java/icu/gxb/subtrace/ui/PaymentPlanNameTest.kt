@@ -81,7 +81,7 @@ class PaymentPlanNameTest {
         val today = BeijingCalendar.today()
         val id = newId()
         val sub = Subscription(id, "历史套餐 ${id.take(8)}", startDay = today - 20, mode = TrackingMode.MANUAL)
-        val source = Payment(newId(), sub.id, today - 20, today - 20, today + 10, onlyExpiry = true)
+        val source = Payment(newId(), sub.id, null, today - 20, today + 10, onlyExpiry = true)
         val upgrade = Payment(newId(), sub.id, today, today, today + 365, Money("150", "CNY"), planName = "Standard",
             upgrade = PlanUpgrade(source.id, "Lite"))
         val entries = listOf(source, upgrade).associateBy(Payment::id)

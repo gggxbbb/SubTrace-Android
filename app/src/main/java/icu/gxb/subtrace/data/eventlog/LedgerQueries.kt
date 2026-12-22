@@ -163,9 +163,9 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
                 val paid = allocationsBySubscription[timeline.subscription].orEmpty().any { allocation ->
                     val target = allocation.destination.reference?.let { ledger.entitlements[it] }
                     val cash = ledger.cash.getValue(allocation.cash)
-                    target?.subscription == timeline.subscription && target.definition.plan == (trial.convertsTo ?: trial.plan) &&
+                    target?.subscription == timeline.subscription && target.definition.plan == (timeline.definition.conversionPlan ?: timeline.definition.plan) &&
                         target.definition.source == EntitlementSource.GRANT && target.definition.start >= requireNotNull(timeline.actualEnd) &&
-                        cash.on >= timeline.definition.start && cash.original is RecordedAmount.Known
+                        cash.on >= timeline.definition.start
                 }
                 if (!paid) trial.firstChargeDate?.takeIf { it.day.toEpochDay() >= today - 7 }
                     ?.let { add(notice(timeline.subscription, timeline.id, it.day.toEpochDay(), LedgerNoticeKind.FIRST_CHARGE)) }

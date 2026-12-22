@@ -18,6 +18,7 @@ internal data class LedgerSubscription(
     val template: String? = null,
     val fieldValues: Map<String, Map<String, String>> = emptyMap(),
     val icon: IconReference? = null,
+    val aliases: List<String> = emptyList(),
 )
 
 internal data class LedgerPlan(val id: LedgerId, val subscription: LedgerId, val version: LedgerId, val name: String, val implicit: Boolean)
@@ -98,6 +99,14 @@ internal class LedgerProjection(val state: CompiledFacts) {
     val diagnostics = mutableListOf<LedgerDiagnostic>()
     private val reassignedEntitlements = mutableMapOf<LedgerId, LedgerId>()
     private val reassignedCash = mutableMapOf<LedgerId, LedgerId>()
+    private val reassignedCredits = mutableMapOf<LedgerId, LedgerId>()
+    private val reassignedPlans = mutableMapOf<LedgerId, LedgerId>()
+    private val reassignedConversionPlans = mutableMapOf<LedgerId, LedgerId>()
+    private val transferDestinations = facts.flatMap { fact -> when (val change = fact.payload) {
+        is SubscriptionMerge -> (change.entitlements + change.cash + change.credits).map { it to change.into }
+        is SubscriptionSplit -> (change.entitlements + change.cash + change.credits).map { it to change.into }
+        else -> emptyList()
+    } }.groupBy({ it.first }, { it.second })
     val exchange: LedgerExchange
     val timezone: ZoneId
 
@@ -144,10 +153,11 @@ internal class LedgerProjection(val state: CompiledFacts) {
                 is SubscriptionUnarchive -> updateSubscription(payload.subscription) { it.copy(archived = false) }
                 is SubscriptionRemove -> updateSubscription(payload.subscription) { it.copy(removed = true, retainCash = payload.retainCash) }
                 is SubscriptionMerge -> {
-                    moveOwnership(payload.from, payload.into, payload.entitlements, payload.cash)
+                    moveOwnership(payload.from, payload.into, payload.entitlements, payload.cash, payload.credits, payload.plans)
+                    updateSubscription(payload.into) { it.copy(aliases = (it.aliases + payload.aliases).distinct()) }
                     updateSubscription(payload.from) { it.copy(removed = true, retainCash = false) }
                 }
-                is SubscriptionSplit -> moveOwnership(payload.from, payload.into, payload.entitlements, payload.cash)
+                is SubscriptionSplit -> moveOwnership(payload.from, payload.into, payload.entitlements, payload.cash, payload.credits, payload.plans)
                 is CategoryRename -> {
                     val category = requireNotNull(categories[payload.category]) { "找不到分类" }
                     require(matchesVersion(category.version, payload.expected)) { "分类版本已变更" }
@@ -205,11 +215,45 @@ internal class LedgerProjection(val state: CompiledFacts) {
         timezone = icu.gxb.subtrace.domain.BusinessSettings((businessZone as? SettingValue.TextValue)?.value ?: root.timezone).zone
     }
 
-    private fun moveOwnership(from: LedgerId, into: LedgerId, entitlements: List<LedgerId>, cash: List<LedgerId>) {
+    private fun moveOwnership(from: LedgerId, into: LedgerId, entitlements: List<LedgerId>, cash: List<LedgerId>, credits: List<LedgerId>, mappings: Map<LedgerId, LedgerId>) {
         subscription(from)
         subscription(into)
-        entitlements.forEach { reassignedEntitlements[it] = into }
-        cash.forEach { reassignedCash[it] = into }
+        fun payload(id: LedgerId) = requireNotNull(state.facts[id]) { "移交的事实不存在" }.takeIf { it.active }?.payload
+        fun originalOwnerAllowed(id: LedgerId, raw: LedgerId?) = raw in setOf(from, into) ||
+            state.facts.getValue(id).previousVersions.isNotEmpty() && raw in transferDestinations[id].orEmpty()
+        for (id in entitlements) {
+            val item = payload(id) ?: continue
+            val (originalOwner, originalPlan) = when (item) {
+                is LedgerEventPayload.EntitlementGrant -> item.subscription to item.plan
+                is LedgerEventPayload.EntitlementHold -> item.subscription to item.plan
+                is LedgerEventPayload.EntitlementTrial -> item.subscription to item.plan
+                is LedgerEventPayload.EntitlementGrace -> item.subscription to item.plan
+                else -> throw IllegalArgumentException("移交的事实不是服务权益")
+            }
+            require(reassignedEntitlements[id]?.let { it in setOf(from, into) } ?: originalOwnerAllowed(id, originalOwner)) { "权益属于其他订阅" }
+            val previousPlan = reassignedPlans[id] ?: originalPlan
+            val plan = mappings[previousPlan] ?: previousPlan
+            val planOwner = plans[plan]?.subscription
+            require(planOwner == into || state.facts.getValue(id).previousVersions.isNotEmpty() && planOwner in transferDestinations[id].orEmpty()) { "移交权益须指定目标套餐" }
+            reassignedEntitlements[id] = into
+            reassignedPlans[id] = plan
+            val previousConversion = reassignedConversionPlans[id] ?: (item as? LedgerEventPayload.EntitlementTrial)?.convertsTo
+            if (previousConversion != null) {
+                val conversion = mappings[previousConversion] ?: previousConversion
+                require(plans[conversion]?.subscription == into) { "试用权益须指定移交后的正式套餐" }
+                reassignedConversionPlans[id] = conversion
+            }
+        }
+        for (id in cash) {
+            val payment = (payload(id) ?: continue) as? LedgerEventPayload.CashPay ?: throw IllegalArgumentException("移交的事实不是实际付款")
+            require(reassignedCash[id]?.let { it in setOf(from, into) } ?: originalOwnerAllowed(id, payment.subscription)) { "付款属于其他订阅" }
+            reassignedCash[id] = into
+        }
+        for (id in credits) {
+            val credit = (payload(id) ?: continue) as? MerchantCredit ?: throw IllegalArgumentException("移交的事实不是商户余额")
+            require(reassignedCredits[id]?.let { it in setOf(from, into) } ?: originalOwnerAllowed(id, credit.subscription)) { "余额属于其他订阅" }
+            reassignedCredits[id] = into
+        }
     }
 
     private fun removeCategory(id: LedgerId, replacement: LedgerId?) {
@@ -226,6 +270,7 @@ internal class LedgerProjection(val state: CompiledFacts) {
     fun subscription(id: LedgerId): LedgerSubscription = requireNotNull(subscriptions[id]) { "找不到订阅" }
 
     fun cashOwner(id: LedgerId, original: LedgerId?): LedgerId? = (reassignedCash[id] ?: original)?.also { subscription(it) }
+    fun creditOwner(id: LedgerId, original: LedgerId): LedgerId = (reassignedCredits[id] ?: original).also { subscription(it) }
 
     fun timelines(): Map<LedgerId, EntitlementTimeline> {
         val definitions = linkedMapOf<LedgerId, EntitlementDefinition>()
@@ -240,14 +285,19 @@ internal class LedgerProjection(val state: CompiledFacts) {
                     unknownStart = payload.start == null)
                 is LedgerEventPayload.EntitlementTrial -> EntitlementDefinition(fact.id, payload.subscription, payload.plan,
                     EntitlementSource.TRIAL, payload.start.day.toEpochDay(), payload.end.day.toEpochDay(), EntitlementKind.FINITE,
-                    CoverageKind.PRIMARY, declaredAmount = RecordedAmount.Known(DecimalValue("0"), exchange.initial.code))
+                    CoverageKind.PRIMARY, declaredAmount = RecordedAmount.Known(DecimalValue("0"), exchange.initial.code), conversionPlan = payload.convertsTo)
                 is LedgerEventPayload.EntitlementGrace -> EntitlementDefinition(fact.id, payload.subscription, payload.plan,
                     EntitlementSource.GRACE, payload.start.day.toEpochDay(), payload.end.day.toEpochDay(), EntitlementKind.FINITE,
                     CoverageKind.PRIMARY, declaredAmount = payload.amount)
                 else -> continue
             }
             require(definition.subscription in subscriptions && plans[definition.plan]?.subscription == definition.subscription) { "权益引用的订阅或套餐无效" }
-            definitions[fact.id] = definition.copy(subscription = reassignedEntitlements[fact.id] ?: definition.subscription)
+            val resolved = definition.copy(subscription = reassignedEntitlements[fact.id] ?: definition.subscription,
+                plan = reassignedPlans[fact.id] ?: definition.plan,
+                conversionPlan = reassignedConversionPlans[fact.id] ?: definition.conversionPlan)
+            require(plans[resolved.plan]?.subscription == resolved.subscription) { "移交后的权益和套餐归属不一致" }
+            require(resolved.conversionPlan == null || plans[resolved.conversionPlan]?.subscription == resolved.subscription) { "试用转入的套餐归属不一致" }
+            definitions[fact.id] = resolved
         }
         val ends = mutableMapOf<LedgerId, Long>()
         val pauses = linkedMapOf<LedgerId, Pair<LedgerId, EntitlementPauseWindow>>()

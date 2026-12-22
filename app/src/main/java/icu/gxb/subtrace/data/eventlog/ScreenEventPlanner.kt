@@ -3,6 +3,7 @@ package icu.gxb.subtrace.data.eventlog
 import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundleReceipt
+import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.CashIssue
 import icu.gxb.subtrace.domain.LedgerState
@@ -17,7 +18,6 @@ import icu.gxb.subtrace.domain.UpgradeCompensationMethod
 import icu.gxb.subtrace.domain.domainFieldTemplate
 import icu.gxb.subtrace.domain.withCategoryIdentities
 import icu.gxb.subtrace.platform.newId
-import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.OffsetDateTime
 
@@ -75,6 +75,8 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
                     else LedgerEventPayload.RenewalCancel(command.subscription, date(command.day))
                 add(change)
             }
+            is LedgerCommand.MergeSubscriptions -> mergeSubscriptions(subscription, command)
+            is LedgerCommand.SplitSubscription -> splitSubscription(subscription, command)
             is LedgerCommand.CorrectCash -> correctCash(command)
             is LedgerCommand.Refund -> registerRefund(command)
             is LedgerCommand.AddCredit -> addCredit(command)
@@ -92,6 +94,95 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
             }
         }
         return events.toList()
+    }
+
+    private fun mergeSubscriptions(source: Subscription, command: LedgerCommand.MergeSubscriptions) {
+        requireActualDay(command.day)
+        val target = requireNotNull(screen.subscriptions[command.target.value]) { "找不到目标订阅" }
+        require(source.id != target.id) { "请选择另一项订阅" }
+        val entitlements = ledger.entitlements.values.filter { it.subscription == command.subscription }.map { it.id }
+        val cash = ledger.cash.values.filter { it.subscription == command.subscription }.map { it.id }
+        val credits = ledger.merchantBalances.values.filter { it.subscription == command.subscription }.map { it.id }
+        for (purchase in facts.mapNotNull { it.payload as? BundlePurchase }) {
+            val owners = purchase.members.map { ledger.entitlements.getValue(it).subscription }
+            require(command.subscription !in owners || command.target !in owners) { "两项订阅属于同一笔联合购买，请先确认成员分摊" }
+        }
+        val mappings = transferPlans(entitlements, target, copySchedules = false)
+        if (command.useSourceCategory) {
+            val targetRecord = ledger.subscriptions.getValue(command.target)
+            val updated = targetRecord.profile.copy(category = source.categoryId?.let(::LedgerId))
+            if (updated != targetRecord.profile) add(SubscriptionEdit(command.target, targetRecord.profileVersion, updated))
+        }
+        add(SubscriptionMerge(command.subscription, command.target, date(command.day), entitlements, cash, credits, mappings, (source.aliases + source.name).distinct()))
+    }
+
+    private fun splitSubscription(source: Subscription, command: LedgerCommand.SplitSubscription) {
+        requireActualDay(command.day)
+        require(command.target !in ledger.subscriptions && command.name.isNotBlank()) { "请提供新订阅名称及身份" }
+        val entitlements = command.entitlements.toMutableSet()
+        val cash = command.cash.toMutableSet()
+        val credits = command.credits.toMutableSet()
+        require(entitlements.isNotEmpty() || cash.isNotEmpty() || credits.isNotEmpty()) { "请选择要移交的记录" }
+        val ownedCash = ledger.cash.values.filter { it.subscription == command.subscription }.mapTo(mutableSetOf()) { it.id }
+        val ownedEntitlements = ledger.entitlements.values.filter { it.subscription == command.subscription }.mapTo(mutableSetOf()) { it.id }
+        val ownedCredits = ledger.merchantBalances.values.filter { it.subscription == command.subscription }.mapTo(mutableSetOf()) { it.id }
+        require(ownedEntitlements.containsAll(entitlements) && ownedCash.containsAll(cash) && ownedCredits.containsAll(credits)) { "所选记录属于其他订阅" }
+        do {
+            val previousCount = entitlements.size + cash.size + credits.size
+            for (allocation in ledger.allocations) {
+                val destination = allocation.destination.reference
+                if (allocation.cash in ownedCash && destination in entitlements) cash.add(allocation.cash)
+                if (allocation.cash in cash && destination in ownedEntitlements) entitlements.add(requireNotNull(destination))
+            }
+            for (fact in facts) when (val payload = fact.payload) {
+                is LedgerEventPayload.EntitlementChange -> if (payload.target in entitlements || payload.sources.any { it in entitlements }) {
+                    entitlements.add(payload.target); entitlements.addAll(payload.sources)
+                }
+                is LedgerEventPayload.AllocationTransfer -> if (payload.entitlement in entitlements || payload.destination.reference in entitlements) {
+                    entitlements.add(payload.entitlement)
+                    payload.destination.reference?.takeIf { it in ownedEntitlements }?.let(entitlements::add)
+                }
+                is MerchantSpend -> if (payload.credit in credits || payload.entitlement in entitlements) {
+                    credits.add(payload.credit); entitlements.add(payload.entitlement)
+                }
+                is MerchantCredit -> {
+                    val refund = payload.reference?.let(ledger.refunds::get)
+                    val payment = if (payload.source == CreditSource.PREDEPOSIT) payload.reference else refund?.payment?.takeIf { it in ownedCash }
+                    if (payment in cash || refund?.entitlement in entitlements || fact.id in credits) {
+                        credits.add(fact.id)
+                        payment?.let(cash::add)
+                        refund?.entitlement?.let(entitlements::add)
+                    }
+                }
+                else -> Unit
+            }
+        } while (previousCount != entitlements.size + cash.size + credits.size)
+        require(ownedEntitlements.containsAll(entitlements) && ownedCash.containsAll(cash) && ownedCredits.containsAll(credits)) { "关联权益跨越其他订阅，无法同时移交" }
+        val target = source.copy(id = command.target.value, name = command.name.trim(), status = SubscriptionStatus.ACTIVE,
+            standardPrice = null, aliases = emptyList(), templateId = null, fieldValues = emptyMap(), merchant = null, account = null, url = null, note = "", icon = null, linkedPackage = null)
+        saveSubscription(target, null)
+        val mappings = transferPlans(entitlements.toList(), target, copySchedules = true)
+        add(SubscriptionSplit(command.subscription, command.target, date(command.day), entitlements.toList(), cash.toList(), credits.toList(), mappings))
+    }
+
+    private fun transferPlans(entitlements: List<LedgerId>, target: Subscription, copySchedules: Boolean): Map<LedgerId, LedgerId> {
+        val sources = entitlements.flatMap { id ->
+            val definition = ledger.entitlements.getValue(id).definition
+            listOfNotNull(definition.plan, definition.conversionPlan)
+        }.distinct()
+        return sources.associateWith { source ->
+            val original = plans.getValue(source)
+            val occupied = plans.values.filter { it.subscription.value == target.id }.mapTo(mutableSetOf()) { it.name }
+            val baseName = if (original.name !in occupied) original.name else "${original.name}（${ledger.subscriptions.getValue(original.subscription).profile.name}）"
+            var name = baseName
+            var suffix = 2
+            while (name in occupied) name = "$baseName $suffix".also { suffix++ }
+            val plan = planFor(target, name)
+            for (row in previousPrices.filter { it.price.plan == source }) add(row.price.copy(plan = plan))
+            if (copySchedules) for (schedule in facts.mapNotNull { it.payload as? LedgerEventPayload.PlanSchedule }.filter { it.plan == source })
+                add(schedule.copy(subscription = LedgerId(target.id), plan = plan))
+            plan
+        }
     }
 
     private fun ownedEntitlement(subscription: LedgerId, entitlement: LedgerId): EntitlementTimeline =
@@ -122,6 +213,10 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
 
     private fun registerRefund(command: LedgerCommand.Refund) {
         val payment = requireNotNull(ledger.cash[command.payment]) { "找不到原付款" }
+        val previousFact = ledger.facts.facts[command.refund]?.takeIf { it.active }
+        val previous = previousFact?.payload as? LedgerEventPayload.CashRefund
+        if (command.correcting) require(previous != null && previous.payment == command.payment && previous.purpose == command.purpose && previous.entitlement == command.entitlement) { "退款依据已改变，请重新打开资金明细" }
+        else require(previousFact == null) { "退款身份已经登记" }
         val entitlement = command.entitlement?.let { ownedEntitlement(command.subscription, it) }
         require(payment.subscription == command.subscription || entitlement != null && ledger.allocations.any { it.cash == payment.id && it.destination.reference == entitlement.id }) {
             "退款与原付款的订阅归属不一致"
@@ -140,10 +235,11 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
             replace(current { it is LedgerEventPayload.EntitlementEnd && it.entitlement == target.id }, LedgerEventPayload.EntitlementEnd(target.id, fact.version, date(day)))
         }
         val evidence = draft.booked?.let(::booking)
-        add(LedgerEventPayload.CashRefund(payment.id, date(draft.paidDay), draft.original, evidence,
+        replace(previousFact, LedgerEventPayload.CashRefund(payment.id, date(draft.paidDay), draft.original, evidence,
             command.principalReduction, command.purpose, entitlement?.id, confirmed), command.refund)
         if (command.purpose == RefundPurpose.MERCHANT_BALANCE) {
-            add(MerchantCredit(command.subscription, draft.original, date(draft.paidDay), command.balanceExpiry?.let(::date),
+            val oldCredit = current { it is MerchantCredit && it.reference == command.refund && it.source == CreditSource.REFUND }
+            replace(oldCredit, MerchantCredit(command.subscription, draft.original, date(draft.paidDay), command.balanceExpiry?.let(::date),
                 CreditSource.REFUND, command.refund, evidence))
         }
     }
@@ -202,7 +298,7 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
                 }
                 LedgerEventPayload.EntitlementGrant(owner, plan, EntitlementKind.FINITE, date(command.start), date(command.end),
                     command.term, command.term?.let { anchor(command.start, it) }, coverage,
-                    declaredAmount = if (command.cash != null || otherFunding) null else if (command.free) zero else RecordedAmount.UserUnknown)
+                    declaredAmount = zero.takeIf { command.cash == null && command.free && !otherFunding })
             }
         }
         if (previous != null) ownedEntitlement(owner, command.entitlement)
@@ -248,7 +344,18 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
     }
 
     fun plan(requested: LedgerState): List<FactEvent> {
-        val target = requested.withCategoryIdentities()
+        val normalizedPayments = requested.payments.toMutableMap()
+        for (payment in requested.payments.values) {
+            val upgrade = payment.upgrade ?: continue
+            val source = normalizedPayments[upgrade.sourcePaymentId] ?: continue
+            val subscription = requested.subscriptions.getValue(source.subscriptionId)
+            val previous = screen.payments[payment.id]?.upgrade
+            val sourceNameEdited = source.planName != screen.payments[source.id]?.planName
+            if (source.planName == null || previous != null && previous.previousPlan != upgrade.previousPlan && !sourceNameEdited) {
+                normalizedPayments[source.id] = source.copy(planName = upgrade.previousPlan.takeUnless { it == subscription.name })
+            }
+        }
+        val target = requested.copy(payments = normalizedPayments).withCategoryIdentities()
         if (target == screen) return emptyList()
         applyCurrency(target)
         val previousPolicy = screen.backupPolicy
@@ -314,8 +421,8 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         val id = LedgerId(subscription.id)
         val recorded = ledger.subscriptions[id]
         val profile = SubscriptionProfile(subscription.name, date(subscription.startDay), subscription.categoryId?.let(::LedgerId),
-            subscription.mode, merchant = recorded?.profile?.merchant, account = recorded?.profile?.account, url = recorded?.profile?.url,
-            note = recorded?.profile?.note.orEmpty(), linkedPackage = subscription.linkedPackage, remindDays = subscription.remindDays,
+            subscription.mode, merchant = subscription.merchant, account = subscription.account, url = subscription.url,
+            note = subscription.note, linkedPackage = subscription.linkedPackage, remindDays = subscription.remindDays,
             reportIncluded = subscription.reportIncluded ?: false.takeIf { old == null && subscription.status == SubscriptionStatus.ARCHIVED })
         if (recorded == null) add(SubscriptionCreate(id, profile))
         else if (profile != recorded.profile) add(SubscriptionEdit(id, recorded.profileVersion, profile))
@@ -387,6 +494,13 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         val plan = planFor(subscription, payment.planName)
         val previous = ledger.facts.facts[id]?.takeIf { it.active }
         val previousGrant = previous?.payload as? LedgerEventPayload.EntitlementGrant
+        val durationOnly = payment.upgrade?.let { change -> change.compensationMethod == UpgradeCompensationMethod.DAYS &&
+            payment.endDay?.minus(payment.startDay) == change.compensatedDays?.toLong() } == true
+        val declared = when {
+            payment.paidDay != null -> null
+            payment.upgrade != null && !durationOnly -> RecordedAmount.UserUnknown
+            else -> previousGrant?.declaredAmount
+        }
         val payload = if (payment.onlyExpiry) LedgerEventPayload.EntitlementHold(LedgerId(subscription.id), plan, date(payment.startDay),
             null, date(requireNotNull(payment.endDay))) else {
             val term = payment.term?.let { BillingPeriod(it.unit.eventUnit(), it.count) }
@@ -398,11 +512,11 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
                     if (payment.lifetime) EntitlementKind.LIFETIME else EntitlementKind.FINITE, date(payment.startDay), payment.endDay?.let(::date), term,
                     previousGrant?.anchor?.takeUnless { payment.lifetime }, coverage,
                     adjustmentReason = if (payment.upgrade?.compensationMethod == UpgradeCompensationMethod.DAYS) "商户折算时长" else previousGrant?.adjustmentReason,
-                    declaredAmount = previousGrant?.declaredAmount?.takeIf { payment.paidDay == null })
+                    declaredAmount = declared)
             }
         }
         if (old == null || old.startDay != payment.startDay || old.endDay != payment.endDay || old.planName != payment.planName || old.term != payment.term || old.lifetime != payment.lifetime || old.onlyExpiry != payment.onlyExpiry ||
-            old.upgrade?.compensationMethod != payment.upgrade?.compensationMethod) {
+            old.upgrade?.compensationMethod != payment.upgrade?.compensationMethod || previousGrant != null && previousGrant.declaredAmount != declared) {
             replace(previous, payload, id)
         }
     }
@@ -442,8 +556,7 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         if (refundChanged && refund == null) void(previousRefund) else if (refundChanged && refund != null) {
             require(cash != null) { "退款缺少原付款" }
             val original = requireNotNull(payment.amount) { "退款缺少原币本金" }
-            val principal = if (original.currency == refund.currency) null else DecimalValue(
-                refund.base.toBigDecimal().divide(original.base.toBigDecimal(), 18, RoundingMode.HALF_UP).multiply(original.amount.toBigDecimal()).stripTrailingZeros().toPlainString())
+            val principal = if (original.currency == refund.currency) null else DecimalValue(Billing.refundPrincipalOriginal(original, refund).stripTrailingZeros().toPlainString())
             replace(previousRefund, LedgerEventPayload.CashRefund(cash, date(requireNotNull(payment.refundDay) { "请填写实际退款日期" }), amount(refund), booking(refund), principal,
                 RefundPurpose.PRICE_REDUCTION, entitlement, payment.confirmedRefundExcess?.let(::DecimalValue)))
         }
@@ -468,19 +581,34 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
     }
 
     private val bundleCash = facts.mapNotNull { fact -> (fact.payload as? BundlePurchase)?.let { it.purchase.value to it.cash } }.toMap().toMutableMap()
+    private val dissolvedBundles = facts.mapNotNull { (it.payload as? BundleDissolve)?.bundle }.toMutableSet()
 
     private fun saveBundle(bundle: Bundle, payments: List<Payment>, receipt: BundleReceipt?) {
         if (payments.isEmpty() && receipt == null) return
         val id = LedgerId(bundle.id)
         val oldPurchase = current { it is BundlePurchase && it.purchase == id }
         val existingPurchase = oldPurchase?.payload as? BundlePurchase
-        val bundleId = existingPurchase?.bundle ?: id
-        replace(current { it is BundleDefine && it.bundle == bundleId }, BundleDefine(bundleId, bundle.name))
+        val bundleId = existingPurchase?.bundle ?: bundle.relationshipId?.let(::LedgerId) ?: id
+        val definition = current { it is BundleDefine && it.bundle == bundleId }
+        if (existingPurchase == null && bundle.relationshipId != null) {
+            require(definition != null && current { it is BundleDissolve && it.bundle == bundleId } == null) { "联合会员关系已解散" }
+        }
+        replace(definition, BundleDefine(bundleId, bundle.name))
         val oldCash = existingPurchase?.cash?.let { ledger.facts.facts[it] }
         val cash = replace(oldCash, LedgerEventPayload.CashPay(bundle = bundleId, on = date(bundle.paidDay), amount = amount(bundle.total), booking = booking(bundle.total), source = CashSource.BUNDLE))
         bundleCash[bundle.id] = cash
         val members = receipt?.memberIds?.toList() ?: payments.map { it.id }
-        replace(oldPurchase, BundlePurchase(bundleId, id, cash, members.map(::LedgerId), date(bundle.paidDay)))
+        replace(oldPurchase, BundlePurchase(bundleId, id, cash, members.map(::LedgerId), date(bundle.paidDay), bundle.archived))
+        if (receipt == null) {
+            val history = facts.mapNotNull { it.payload as? BundlePurchase }.filter { it.bundle == bundleId && it.purchase != id }
+            val latest = history.maxByOrNull { it.on.day }
+            if (latest == null || latest.on.day <= LocalDate.ofEpochDay(bundle.paidDay)) {
+                val previous = (existingPurchase ?: latest)?.members.orEmpty().mapNotNull { ledger.entitlements[it]?.subscription }.toSet()
+                val next = payments.mapTo(mutableSetOf()) { LedgerId(it.subscriptionId) }
+                (next - previous).forEach { add(BundleMember(bundleId, it, date(bundle.paidDay), BundleMembershipAction.JOIN)) }
+                (previous - next).forEach { add(BundleMember(bundleId, it, date(bundle.paidDay), BundleMembershipAction.LEAVE)) }
+            }
+        }
         val previousRule = current { it is BundleAllocate && it.purchase == id }
         val previous = previousRule?.payload as? BundleAllocate
         val paymentsById = payments.associateBy(Payment::id)
@@ -498,7 +626,7 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         val same = previous?.members == proposedMembers && method == previous?.method
         if (!same) replace(previousRule, BundleAllocate(id, method, proposedMembers,
             proposedMembers.all { method == BundleAllocationMethod.EQUAL || it.fixed != null || it.price != null || it.weight != null || it.gifted }))
-        if (receipt != null && current { it is BundleDissolve && it.bundle == bundleId } == null) add(BundleDissolve(bundleId, date(on)))
+        if (receipt != null && dissolvedBundles.add(bundleId)) add(BundleDissolve(bundleId, date(on)))
     }
 
     private fun removePayment(id: LedgerId) {

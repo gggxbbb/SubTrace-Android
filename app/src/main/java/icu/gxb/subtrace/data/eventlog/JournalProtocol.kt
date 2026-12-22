@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import okio.ByteString.Companion.toByteString
 
 @Serializable
 internal data class FactEvent(
@@ -102,9 +103,7 @@ internal fun JsonElement.canonicalBytes(): ByteArray {
     return journalJson.encodeToString(JsonElement.serializer(), canonical()).encodeToByteArray()
 }
 
-private fun ByteArray.hex(): String = joinToString("") {
-    (it.toInt() and 0xff).toString(16).padStart(2, '0')
-}
+private fun ByteArray.hex(): String = toByteString().hex()
 
 internal fun ByteArray.sha256(): String = MessageDigest.getInstance("SHA-256").digest(this).hex()
 

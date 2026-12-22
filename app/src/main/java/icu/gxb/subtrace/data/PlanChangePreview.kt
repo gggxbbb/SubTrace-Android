@@ -45,15 +45,14 @@ internal class PlanChangePreview internal constructor(
     val requiresReview: Boolean,
     private val subscriptions: Set<String>,
     private val transform: (LedgerState) -> LedgerState,
-    private val bundleId: String? = null,
+    private val bundleIds: Set<String> = emptySet(),
 ) {
     val effects: List<PlanCostChange> by lazy { planCostChanges(before, after, affectedPaymentIds) }
     private fun matches(current: LedgerState, expected: LedgerState): Boolean =
         subscriptions.all { current.subscriptions[it] == expected.subscriptions[it] } &&
             current.payments.filterValues { it.subscriptionId in subscriptions } ==
             expected.payments.filterValues { it.subscriptionId in subscriptions } &&
-            (bundleId == null || (current.bundles[bundleId] == expected.bundles[bundleId] &&
-                current.bundleReceipts[bundleId] == expected.bundleReceipts[bundleId])) &&
+            bundleIds.all { current.bundles[it] == expected.bundles[it] && current.bundleReceipts[it] == expected.bundleReceipts[it] } &&
             current.fx == expected.fx
 
     fun applyTo(current: LedgerState): LedgerState {
@@ -152,11 +151,13 @@ internal fun LedgerState.previewBundleChange(
     Billing.validate(next)
     Billing.validateEdits(this, next)
     val all = payments.values + next.payments.values
-    val members = original + next.payments.values.filter { it.bundleId == bundleId }
+    val affectedPurchases = (bundles.keys + next.bundles.keys + bundleReceipts.keys + next.bundleReceipts.keys)
+        .filterTo(mutableSetOf()) { bundles[it] != next.bundles[it] || bundleReceipts[it] != next.bundleReceipts[it] }.apply { add(bundleId) }
+    val members = payments.values.filter { it.bundleId in affectedPurchases } + next.payments.values.filter { it.bundleId in affectedPurchases }
     val seeds = members.mapTo(mutableSetOf(), Payment::id)
     val related = relatedPlanPayments(seeds, all, includeSources = false)
     val owners = members.mapTo(mutableSetOf(), Payment::subscriptionId)
     val changedUpgrades = (related - seeds).any { payments[it]?.upgrade != next.payments[it]?.upgrade }
     val review = changedUpgrades || planCostChanges(this, next, related).isNotEmpty()
-    return PlanChangePreview(this, next, related, review, owners, ::change, bundleId)
+    return PlanChangePreview(this, next, related, review, owners, ::change, affectedPurchases)
 }

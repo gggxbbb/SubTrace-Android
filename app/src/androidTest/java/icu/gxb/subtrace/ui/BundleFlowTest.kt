@@ -60,11 +60,12 @@ class BundleFlowTest {
 
     @Test
     fun changingAndRemovingUpgradeSourcePreviewsCostsAndRestoresActualCash() {
-        val key = UUID.randomUUID().toString().take(8)
+        val key = UUID.randomUUID().toString()
+        val label = key.takeLast(8)
         val start = BeijingCalendar.today() - 50
-        val lite = Subscription("lite-$key", "Lite $key", startDay = start)
-        val other = Subscription("other-$key", "独立权益 $key", startDay = start)
-        val purchase = Bundle(key, "升级抵扣 $key", Money("200", "CNY"), start, start, start + 100, allocationRule = AllocationRule.EQUAL)
+        val lite = Subscription(UUID.randomUUID().toString(), "Lite $label", startDay = start)
+        val other = Subscription(UUID.randomUUID().toString(), "独立权益 $label", startDay = start)
+        val purchase = Bundle(key, "升级抵扣 $label", Money("200", "CNY"), start, start, start + 100, allocationRule = AllocationRule.EQUAL)
         val partIds = setOf(lite.id, other.id)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         LedgerStore.open(context).use { store ->
@@ -75,12 +76,13 @@ class BundleFlowTest {
                 store.snapshot.first()
             }
             val source = original.state.payments.values.single { it.bundleId == key && it.subscriptionId == lite.id }
-            val target = Payment("upgrade-$key", lite.id, start + 50, start + 50, start + 416, Money("150", "CNY"),
-                planName = "Standard", upgrade = PlanUpgrade(source.id, lite.name))
+            val target = Payment(UUID.randomUUID().toString(), lite.id, start + 50, start + 50, start + 416, Money("150", "CNY"),
+                planName = "Standard", upgrade = PlanUpgrade(source.id, lite.name, Money("100", "CNY")))
             try {
                 runBlocking { store.update("登记个人升级") { it.copy(payments = it.payments + (target.id to target)) } }
+                val initialUpgrade = runBlocking { store.snapshot.first() }
                 click("联合会员")
-                enter("搜索联合会员或子订阅", key)
+                enter("搜索联合会员或子订阅", label)
                 find(hasText(purchase.name) and hasClickAction() and !hasSetTextAction()).performClick()
                 click("编辑")
                 enter("实付总额", "240")
@@ -104,7 +106,7 @@ class BundleFlowTest {
                     val detached = store.state.first()
                     assertEquals(target.copy(upgrade = null), detached.payments.getValue(target.id))
                     assertTrue(runCatching { store.update("提交旧预览", stale::applyTo) }.exceptionOrNull() is StalePreviewException)
-                    val restore = store.previewRestore(original.newestRevision!!.id, RecordRef(RecordKind.BUNDLE, key))
+                    val restore = store.previewRestore(initialUpgrade.newestRevision!!.id, RecordRef(RecordKind.BUNDLE, key))
                     assertTrue(restore.changes.any { it.record == RecordRef(RecordKind.PAYMENT, target.id) })
                     store.restore(restore)
                     val restored = store.state.first()
@@ -131,10 +133,10 @@ class BundleFlowTest {
         val today = BeijingCalendar.today()
         val prefix = "联合会员滚动 ${UUID.randomUUID().toString().take(8)}"
         val entries = (0 until 14).map { index ->
-            val id = "$prefix-$index"
+            val id = UUID.randomUUID().toString()
             val title = if (index == 13) "$prefix ${"长标题".repeat(32)}" else "$prefix $index"
             val bundle = Bundle(id, title, Money("18.00", "CNY"), today - index, today, today + 14)
-            val member = Subscription("$id-member", "影音子订阅 $index", startDay = today)
+            val member = Subscription(UUID.randomUUID().toString(), "影音子订阅 $index", startDay = today)
             bundle to BundlePart(member, today, today + 14)
         }
         val lastTitle = entries.last().first.name
@@ -188,8 +190,8 @@ class BundleFlowTest {
     fun searchesArchivedBundleByMemberAndClearsFilters() {
         val suffix = UUID.randomUUID().toString().take(8)
         val today = BeijingCalendar.today()
-        val member = Subscription("member-$suffix", "影音子订阅 $suffix", startDay = today)
-        val bundle = Bundle("bundle-$suffix", "联合会员 $suffix", Money("18.00", "CNY"), today, today, today + 14, archived = true)
+        val member = Subscription(UUID.randomUUID().toString(), "影音子订阅 $suffix", startDay = today)
+        val bundle = Bundle(UUID.randomUUID().toString(), "联合会员 $suffix", Money("18.00", "CNY"), today, today, today + 14, archived = true)
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         LedgerStore.open(target).use { store ->
             runBlocking {
@@ -311,10 +313,11 @@ class BundleFlowTest {
     @Test
     fun switchesIncompletePriceAllocationToEqualAndMarksAGift() {
         val today = BeijingCalendar.today()
-        val key = UUID.randomUUID().toString().take(8)
-        val member = Subscription("music-$key", "音乐 $key", startDay = today, standardPrice = Money("15", "CNY"))
-        val gift = Subscription("gift-$key", "赠品 $key", startDay = today)
-        val bundle = Bundle(key, "均摊验收 $key", Money("148", "CNY"), today, today, today + 30)
+        val key = UUID.randomUUID().toString()
+        val label = key.takeLast(8)
+        val member = Subscription(UUID.randomUUID().toString(), "音乐 $label", startDay = today, standardPrice = Money("15", "CNY"))
+        val gift = Subscription(UUID.randomUUID().toString(), "赠品 $label", startDay = today)
+        val bundle = Bundle(key, "均摊验收 $label", Money("148", "CNY"), today, today, today + 30)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         LedgerStore.open(context).use { store ->
             runBlocking {
@@ -324,7 +327,7 @@ class BundleFlowTest {
             }
             try {
                 click("联合会员")
-                enter("搜索联合会员或子订阅", key)
+                enter("搜索联合会员或子订阅", label)
                 find(hasText(bundle.name) and hasClickAction() and !hasSetTextAction()).performClick()
                 find(hasText("待分摊")).assertIsDisplayed()
                 click("编辑")
@@ -346,6 +349,38 @@ class BundleFlowTest {
                             payments = state.payments.filterValues { it.bundleId != key })
                     }
                 }
+            }
+        }
+    }
+
+    @Test
+    fun renewalCreatesAnIndependentPurchaseAndKeepsItsPriorReceiptVisible() {
+        val today = BeijingCalendar.today()
+        val owner = Subscription(UUID.randomUUID().toString(), "续购成员", startDay = today - 30)
+        val bundle = Bundle(UUID.randomUUID().toString(), "续购验收 ${UUID.randomUUID().toString().take(8)}", Money("30", "CNY"),
+            today - 30, today - 30, today, allocationRule = AllocationRule.EQUAL)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            runBlocking { store.update("登记原联合购买") { Billing.saveBundle(it, bundle, listOf(BundlePart(owner, today - 30, today))) } }
+            try {
+                click("联合会员")
+                enter("搜索联合会员或子订阅", bundle.name)
+                find(hasText(bundle.name) and hasClickAction() and !hasSetTextAction()).performClick()
+                click("登记续购")
+                enter("实付总额", "45")
+                click("保存")
+                find(hasText("其他购买")).assertIsDisplayed()
+                val state = runBlocking { store.awaitState() }
+                val renewal = state.bundles.values.single { it.relationshipId == bundle.id }
+                assertEquals("45", renewal.total.amount)
+                assertEquals("30", state.bundles.getValue(bundle.id).total.amount)
+                assertEquals(2, state.payments.values.count { it.subscriptionId == owner.id })
+            } finally {
+                runBlocking { store.update("清理联合续购记录") { state ->
+                    val ids = state.bundles.values.filter { it.id == bundle.id || it.relationshipId == bundle.id }.mapTo(mutableSetOf(), Bundle::id)
+                    state.copy(bundles = state.bundles - ids, subscriptions = state.subscriptions - owner.id,
+                        payments = state.payments.filterValues { it.subscriptionId != owner.id })
+                } }
             }
         }
     }

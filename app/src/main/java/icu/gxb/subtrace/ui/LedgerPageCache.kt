@@ -14,7 +14,7 @@ internal class LedgerPageCache {
     suspend fun warmCurrentMonth(ledger: CompiledLedger, today: Long) {
         if (report.hasRequestedPage) return
         val range = reportRange(ReportPeriod.MONTH, today, today, today).through(today)
-        val request = ReportRequest(ledger, ReportPeriod.MONTH, range)
+        val request = ReportRequest(ledger, ReportPeriod.MONTH, range, today)
         report.refresh(request, request::calculate)
     }
 }

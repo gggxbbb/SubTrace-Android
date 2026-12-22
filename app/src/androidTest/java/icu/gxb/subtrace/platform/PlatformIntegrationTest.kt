@@ -26,6 +26,8 @@ import androidx.work.workDataOf
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.data.eventlog.BillingPeriod
+import icu.gxb.subtrace.data.eventlog.CashDraft
+import icu.gxb.subtrace.data.eventlog.LedgerCommand
 import icu.gxb.subtrace.data.eventlog.CurrencyCode
 import icu.gxb.subtrace.data.eventlog.DecimalValue
 import icu.gxb.subtrace.data.eventlog.LedgerId
@@ -34,6 +36,7 @@ import icu.gxb.subtrace.data.eventlog.LedgerQueries
 import icu.gxb.subtrace.data.eventlog.PeriodUnit
 import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.CashIssue
 import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.Money
@@ -402,5 +405,40 @@ class PlatformIntegrationTest {
             workManager.getWorkInfoByIdFlow(request.id).first { it?.state?.isFinished == true }
         }
         assertEquals(WorkInfo.State.SUCCEEDED, completed?.state)
+    }
+
+    @Test fun overduePendingAmountNotifiesOnceUntilTheOriginalPaymentIsCorrected() = runBlocking {
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val originalTiming = RenewalReminders.timing(context)
+        LedgerStore.open(context).use { store ->
+            val today = store.awaitState().businessToday()
+            val subscription = Subscription(newId(), "补录提醒验收", startDay = today - 20, remindDays = emptyList())
+            val payment = Payment(newId(), subscription.id, today - 20, today - 20, today + 10, cashIssue = CashIssue.Pending(today - 10))
+            var tag: String? = null
+            try {
+                RenewalReminders.setTiming(context, ReminderTiming(LocalTime.MIDNIGHT, false))
+                store.update("登记逾期待补录付款") { it.copy(subscriptions = it.subscriptions + (subscription.id to subscription), payments = it.payments + (payment.id to payment)) }
+                val ledger = store.awaitCompiled()
+                val notice = LedgerQueries(ledger).notices(today).single { it.subscription.value == subscription.id && it.kind == LedgerNoticeKind.CASH_PENDING }
+                tag = reminderTag(ledger.facts.ledgerId.value, notice, 0)
+                runWorker()
+                val first = manager.activeNotifications.single { it.tag == tag }
+                val proof = Json.decodeFromString<ReminderProof>(requireNotNull(first.notification.extras.getString(RenewalReminders.EXTRA_RENEWAL_PROOF)))
+                assertTrue(ledger.matchesNotice(subscription.id, proof, today))
+                runWorker()
+                assertEquals(first.postTime, manager.activeNotifications.single { it.tag == tag }.postTime)
+                val actual = CashDraft(payment.paidDay!!, RecordedAmount.Known(DecimalValue("0"), CurrencyCode("CNY")), Money("0", "CNY"))
+                val prepared = requireNotNull(store.prepareCommand("确认实付金额", ledger.facts.head!!.value, LedgerCommand.CorrectCash(LedgerId(subscription.id), notice.fact, actual)))
+                store.commitPrepared(prepared, null)
+                runWorker()
+                assertFalse(manager.activeNotifications.any { it.tag == tag })
+                assertFalse(store.awaitCompiled().matchesNotice(subscription.id, proof, today))
+            } finally {
+                tag?.let { manager.cancel(it, 0) }
+                store.update("清理补录提醒验收记录") { it.copy(subscriptions = it.subscriptions - subscription.id, payments = it.payments - payment.id) }
+                RenewalReminders.setTiming(context, originalTiming)
+            }
+        }
     }
 }

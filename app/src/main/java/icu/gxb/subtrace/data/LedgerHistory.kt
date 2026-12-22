@@ -15,6 +15,8 @@ import icu.gxb.subtrace.data.eventlog.MerchantSpend
 import icu.gxb.subtrace.data.eventlog.MerchantExpire
 import icu.gxb.subtrace.data.eventlog.MerchantWithdraw
 import icu.gxb.subtrace.data.eventlog.CashSource
+import icu.gxb.subtrace.data.eventlog.SubscriptionMerge
+import icu.gxb.subtrace.data.eventlog.SubscriptionSplit
 import icu.gxb.subtrace.data.eventlog.effectivePlanPrices
 import icu.gxb.subtrace.data.eventlog.recordKey
 import icu.gxb.subtrace.data.eventlog.backupCredentials
@@ -177,8 +179,9 @@ internal fun CompiledLedger.priceHistoryRecords(): Map<RecordRef, JsonObject> = 
     }
 
 internal fun CompiledLedger.serviceFactRecords(): Map<RecordRef, JsonObject> = buildMap {
+    val firstAllocation = allocations.groupBy { it.cash }.mapValues { (_, values) -> values.first() }
     fun entitlementOwner(id: LedgerId) = entitlements[id]?.subscription
-    fun cashOwner(id: LedgerId) = cash[id]?.subscription ?: allocations.firstOrNull { it.cash == id }?.destination?.reference?.let(::entitlementOwner)
+    fun cashOwner(id: LedgerId) = cash[id]?.subscription ?: firstAllocation[id]?.destination?.reference?.let(::entitlementOwner)
     for (fact in facts.activeFacts) {
         val payload = fact.payload
         val entitlement = when (payload) {
@@ -187,11 +190,13 @@ internal fun CompiledLedger.serviceFactRecords(): Map<RecordRef, JsonObject> = b
             is LedgerEventPayload.EntitlementResume -> (facts.facts[payload.pause]?.payload as? LedgerEventPayload.EntitlementPause)?.entitlement
             is LedgerEventPayload.EntitlementEnd -> payload.entitlement
             is LedgerEventPayload.CashRefund -> payload.entitlement
-            is LedgerEventPayload.CashPay -> allocations.firstOrNull { it.cash == fact.id }?.destination?.reference?.takeIf(entitlements::containsKey)
+            is LedgerEventPayload.CashPay -> firstAllocation[fact.id]?.destination?.reference?.takeIf(entitlements::containsKey)
             is MerchantSpend -> payload.entitlement
             else -> null
         }
         val owner = when (payload) {
+            is SubscriptionMerge -> payload.into
+            is SubscriptionSplit -> payload.into
             is LedgerEventPayload.EntitlementTrial -> payload.subscription
             is LedgerEventPayload.EntitlementGrace -> payload.subscription
             is LedgerEventPayload.EntitlementGrant -> payload.subscription.takeIf { payload.coverage != CoverageKind.PRIMARY || payload.declaredAmount != null }
@@ -202,7 +207,7 @@ internal fun CompiledLedger.serviceFactRecords(): Map<RecordRef, JsonObject> = b
             is LedgerEventPayload.CashPay -> cashOwner(fact.id).takeIf { payload.source == CashSource.PREDEPOSIT || payload.amount == RecordedAmount.Pending ||
                 payload.amount is RecordedAmount.Known && payload.booking == null && payload.amount.currency != exchange.initial.code }
             is LedgerEventPayload.CashRefund -> entitlement?.let(::entitlementOwner) ?: cashOwner(payload.payment)
-            is MerchantCredit -> payload.subscription
+            is MerchantCredit -> merchantBalances[fact.id]?.subscription ?: payload.subscription
             is MerchantSpend -> entitlement?.let(::entitlementOwner)
             is MerchantExpire -> merchantBalances[payload.credit]?.subscription
             is MerchantWithdraw -> merchantBalances[payload.credit]?.subscription

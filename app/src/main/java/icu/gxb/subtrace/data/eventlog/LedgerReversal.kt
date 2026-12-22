@@ -75,7 +75,10 @@ internal fun resolveReversalDependencies(current: CompiledLedger, events: List<F
             ReversalChoice.RemovePayment -> removePayment(upgrade.target)
             is ReversalChoice.UseSource -> {
                 require(choice.entitlement in candidates) { "所选抵扣来源不再可用" }
-                val replacement = upgrade.copy(sources = upgrade.sources.filter { it !in affected } + choice.entitlement)
+                val reallocated = upgrade.sourceTransfers.filter { it.source in affected }
+                require(reallocated.size <= 1) { "多个已指定转入金额的来源需要分别确认" }
+                val transfers = upgrade.sourceTransfers.filter { it.source !in affected } + reallocated.map { it.copy(source = choice.entitlement) }
+                val replacement = upgrade.copy(sources = upgrade.sources.filter { it !in affected } + choice.entitlement, sourceTransfers = transfers)
                 append(FactCorrect(dependent.id, dependent.version, LedgerEventCodec.encode(dependent.id, replacement).data))
             }
         }

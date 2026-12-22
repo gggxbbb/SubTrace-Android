@@ -360,7 +360,9 @@ class ReportFlowTest {
         val expected = overview.recent.trend
         fun expectedDescription(index: Int): String {
             val bucket = expected[index]
-            return "${bucket.label}，摊销 ${reportAmountText(bucket.amortized, overview.currency, bucket.unknownCost)}，实付 ${reportAmountText(bucket.paid, overview.currency, bucket.unknownCash)}"
+            val cost = if (bucket.hasCostRecords) reportAmountText(bucket.amortized, overview.currency, bucket.unknownCost) else "无记录"
+            val cash = if (bucket.hasCashRecords) reportAmountText(bucket.paid, overview.currency, bucket.unknownCash) else "无记录"
+            return "${bucket.label}，摊销 $cost，实付 $cash"
         }
         val directory = compose.onNodeWithTag("subscription-directory")
         directory.performScrollToNode(hasText("查看概览"))

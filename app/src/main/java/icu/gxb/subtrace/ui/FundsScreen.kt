@@ -51,7 +51,7 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 
 private enum class FundsAction(val title: String) {
-    CORRECT("更正付款"), REFUND("登记退款"), CREDIT("新增余额"), SPEND("使用余额"), WITHDRAW("提取余额"), EXPIRE("确认余额过期"),
+    CORRECT("更正付款"), REFUND("登记退款"), CORRECT_REFUND("更正退款"), CREDIT("新增余额"), SPEND("使用余额"), WITHDRAW("提取余额"), EXPIRE("确认余额过期"),
 }
 
 private val actualCashModes = listOf(CashEntryMode.KNOWN, CashEntryMode.PENDING, CashEntryMode.USER_UNKNOWN, CashEntryMode.UNCONVERTED)
@@ -124,6 +124,7 @@ internal fun FundsScreen(initialState: LedgerState, subscriptionId: String, focu
             for (refund in compiled.refunds.values.filter { it.payment == payment.id &&
                 (it.owner == owner || it.entitlement in ownEntitlements || payment.subscription == owner && it.owner == null) }.sortedBy { it.on }) {
                 DetailLine(refundPurposeText(refund.purpose), "${dateText(refund.on)} · ${recordedAmountText(refund.original)} · ${amount(refund.value)}")
+                if (refund.purpose != RefundPurpose.MERCHANT_WITHDRAWAL) TextButton(onClick = { open(FundsAction.CORRECT_REFUND, refund.id) }) { Text("更正退款") }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (payment.subscription == owner) TextButton(onClick = { open(FundsAction.CORRECT, payment.id) }) {
@@ -140,40 +141,46 @@ internal fun FundsScreen(initialState: LedgerState, subscriptionId: String, focu
 @Composable
 private fun FundsEditor(action: FundsAction, target: LedgerId?, state: LedgerState, compiled: CompiledLedger, owner: LedgerId,
     today: Long, actions: LedgerActions, dismiss: () -> Unit) {
-    val payment = target?.let(compiled.cash::get)
+    val correctingRefund = action == FundsAction.CORRECT_REFUND
+    val refundAction = action == FundsAction.REFUND || correctingRefund
+    val oldRefund = if (correctingRefund) target?.let { compiled.facts.facts[it]?.payload as? LedgerEventPayload.CashRefund } else null
+    val payment = (oldRefund?.payment ?: target)?.let(compiled.cash::get)
     val credit = target?.let(compiled.merchantBalances::get)
     val oldCash = if (action == FundsAction.CORRECT) payment?.let { compiled.facts.facts[it.id]?.payload as? LedgerEventPayload.CashPay } else null
     val original = payment?.original as? RecordedAmount.Known ?: credit?.remainingOriginal
-    val oldMoney = if (oldCash != null) ScreenLedgerProjection(compiled, today).money(oldCash.amount, oldCash.booking) else null
-    val oldOriginal = oldCash?.amount as? RecordedAmount.Known
-    val entitlements = compiled.entitlements.values.filter { it.subscription == owner && (action != FundsAction.REFUND ||
-        compiled.allocations.any { allocation -> allocation.cash == target && allocation.destination.reference == it.id }) }
+    val oldAmount = oldCash?.amount ?: oldRefund?.amount
+    val oldMoney = oldAmount?.let { ScreenLedgerProjection(compiled, today).money(it, oldCash?.booking ?: oldRefund?.booking) }
+    val oldOriginal = oldAmount as? RecordedAmount.Known
+    val entitlements = compiled.entitlements.values.filter { it.subscription == owner && (!refundAction ||
+        compiled.allocations.any { allocation -> allocation.cash == payment?.id && allocation.destination.reference == it.id }) }
     val requestId = rememberSaveable { newId() }
     var mode by rememberSaveable { mutableStateOf(when {
-        oldCash?.amount == RecordedAmount.Pending -> CashEntryMode.PENDING
-        oldCash?.amount == RecordedAmount.UserUnknown -> CashEntryMode.USER_UNKNOWN
+        oldAmount == RecordedAmount.Pending -> CashEntryMode.PENDING
+        oldAmount == RecordedAmount.UserUnknown -> CashEntryMode.USER_UNKNOWN
         oldOriginal != null && oldMoney == null -> CashEntryMode.UNCONVERTED
         else -> CashEntryMode.KNOWN
     }) }
-    var day by rememberSaveable { mutableStateOf(oldCash?.on?.day?.toEpochDay() ?: today) }
+    var day by rememberSaveable { mutableStateOf((oldCash?.on ?: oldRefund?.on)?.day?.toEpochDay() ?: today) }
     var amount by rememberSaveable { mutableStateOf(oldOriginal?.value?.value.orEmpty()) }
     var currency by rememberSaveable { mutableStateOf(oldOriginal?.currency?.value ?: original?.currency?.value ?: state.fx.baseCurrency) }
     var base by rememberSaveable { mutableStateOf(oldMoney?.let(state.fx::inputBase).orEmpty()) }
     var pending by rememberSaveable { mutableStateOf(oldCash?.pendingReminder?.day?.toEpochDay()) }
-    var purpose by rememberSaveable { mutableStateOf(RefundPurpose.PRICE_REDUCTION) }
-    var principal by rememberSaveable { mutableStateOf("") }
-    var confirmDifference by rememberSaveable { mutableStateOf(false) }
-    var actualEnd by rememberSaveable { mutableStateOf(today) }
+    var purpose by rememberSaveable { mutableStateOf(oldRefund?.purpose ?: RefundPurpose.PRICE_REDUCTION) }
+    var principal by rememberSaveable { mutableStateOf(oldRefund?.principalReduction?.value.orEmpty()) }
+    var confirmDifference by rememberSaveable { mutableStateOf(oldRefund?.confirmedExchangeDifference != null) }
+    var actualEnd by rememberSaveable { mutableStateOf(compiled.facts.activeFacts.mapNotNull { it.payload as? LedgerEventPayload.EntitlementEnd }
+        .firstOrNull { it.entitlement == oldRefund?.entitlement }?.on?.day?.toEpochDay() ?: today) }
     var source by rememberSaveable { mutableStateOf(CreditSource.PREDEPOSIT) }
-    var expiry by rememberSaveable { mutableStateOf<Long?>(null) }
-    var selectedEntitlement by rememberSaveable { mutableStateOf(entitlements.singleOrNull()?.id?.value.orEmpty()) }
+    var expiry by rememberSaveable { mutableStateOf(compiled.facts.activeFacts.mapNotNull { it.payload as? icu.gxb.subtrace.data.eventlog.MerchantCredit }
+        .firstOrNull { it.reference == target && oldRefund != null }?.expires?.day?.toEpochDay()) }
+    var selectedEntitlement by rememberSaveable { mutableStateOf(if (correctingRefund) oldRefund?.entitlement?.value.orEmpty() else entitlements.singleOrNull()?.id?.value.orEmpty()) }
     var reviewHead by rememberSaveable { mutableStateOf<String?>(null) }
     var resultHead by rememberSaveable { mutableStateOf<String?>(null) }
     var prepared by remember { mutableStateOf<PreparedScreenChange?>(null) }
     var problem by rememberSaveable { mutableStateOf<String?>(null) }
     val crossCurrency = original != null && currency.uppercase() != original.currency.value
-    val requirePrincipal = action in setOf(FundsAction.REFUND, FundsAction.WITHDRAW) && original != null &&
-        (crossCurrency || mode in setOf(CashEntryMode.PENDING, CashEntryMode.USER_UNKNOWN))
+    val requirePrincipal = (refundAction || action == FundsAction.WITHDRAW) && original != null &&
+        (crossCurrency || mode in setOf(CashEntryMode.PENDING, CashEntryMode.USER_UNKNOWN) || oldRefund?.principalReduction != null)
     fun principalValue(): DecimalValue? = principal.takeIf { requirePrincipal && it.isNotBlank() }?.let { raw ->
         val value = enteredDecimal(raw, "原币本金")
         original?.let { requireCurrencyPrecision(value, it.currency.value) }
@@ -182,11 +189,12 @@ private fun FundsEditor(action: FundsAction, target: LedgerId?, state: LedgerSta
     fun draft() = requireNotNull(cashDraft(state, mode, day, amount, currency, base, if (action in setOf(FundsAction.CORRECT, FundsAction.CREDIT)) pending else null, oldMoney))
     fun command(): LedgerCommand = when (action) {
         FundsAction.CORRECT -> LedgerCommand.CorrectCash(owner, requireNotNull(target), draft())
-        FundsAction.REFUND -> {
+        FundsAction.REFUND, FundsAction.CORRECT_REFUND -> {
             val entitlement = selectedEntitlement.takeIf(String::isNotBlank)?.let(::LedgerId)
-            require(entitlements.isEmpty() || entitlement != null) { "请选择退款归属的权益" }
+            require(correctingRefund || entitlements.isEmpty() || entitlement != null) { "请选择退款归属的权益" }
             require(!crossCurrency || principalValue() != null) { "跨币种退款须填写原币本金" }
-            LedgerCommand.Refund(owner, requireNotNull(target), entitlement, LedgerId(requestId), draft(), purpose, principalValue(), confirmDifference, actualEnd, expiry)
+            LedgerCommand.Refund(owner, requireNotNull(payment).id, entitlement, if (correctingRefund) requireNotNull(target) else LedgerId(requestId), draft(), purpose,
+                principalValue(), confirmDifference, actualEnd, expiry, correctingRefund)
         }
         FundsAction.CREDIT -> LedgerCommand.AddCredit(owner, LedgerId(requestId), draft(), source, expiry)
         FundsAction.SPEND -> {
@@ -204,10 +212,10 @@ private fun FundsEditor(action: FundsAction, target: LedgerId?, state: LedgerSta
         FundsAction.EXPIRE -> LedgerCommand.ExpireCredit(owner, requireNotNull(target), day)
     }
     fun canonical(value: LedgerValue) = ledgerValueText(compiled.exchange.displayValue(value), compiled.exchange.display.code.value)
-    val difference = if (action in setOf(FundsAction.REFUND, FundsAction.WITHDRAW)) runCatching {
+    val difference = if (refundAction || action == FundsAction.WITHDRAW) runCatching {
         val draft = draft()
         val returned = draft.booked?.let { LedgerValue(it.base.toBigDecimal()) } ?: compiled.exchange.value(LedgerId(requestId), draft.original)
-        val portion = if (action == FundsAction.REFUND) compiled.refundPrincipal(requireNotNull(payment), draft.original, principalValue(), LedgerId(requestId))
+        val portion = if (refundAction) compiled.refundPrincipal(requireNotNull(payment), draft.original, principalValue(), if (correctingRefund) requireNotNull(target) else LedgerId(requestId))
             else compiled.withdrawPrincipal(requireNotNull(credit), draft.original, principalValue(), day)
         returned - portion
     }.getOrNull() else null
@@ -256,20 +264,20 @@ private fun FundsEditor(action: FundsAction, target: LedgerId?, state: LedgerSta
     }
     AlertDialog(onDismissRequest = { if (!actions.busy) dismiss() }, title = { Text(action.title) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (action == FundsAction.REFUND) {
-                SelectField("退款用途", purpose, RefundPurpose.entries - RefundPurpose.MERCHANT_WITHDRAWAL, ::refundPurposeText) { purpose = it }
-                if (entitlements.isNotEmpty()) SelectField("退款归属权益", selectedEntitlement, entitlements.map { it.id.value }, { key ->
+            if (refundAction) {
+                if (correctingRefund) DetailLine("退款用途", refundPurposeText(purpose)) else SelectField("退款用途", purpose, RefundPurpose.entries - RefundPurpose.MERCHANT_WITHDRAWAL, ::refundPurposeText) { purpose = it }
+                if (!correctingRefund && entitlements.isNotEmpty()) SelectField("退款归属权益", selectedEntitlement, entitlements.map { it.id.value }, { key ->
                     entitlements.find { it.id.value == key }?.let { "${compiled.plans.getValue(it.definition.plan).name} · ${servicePeriodText(it.definition.start, it.actualEnd)}" } ?: "请选择"
                 }) { selectedEntitlement = it }
                 if (purpose == RefundPurpose.EARLY_END) DateField("实际权益结束日", actualEnd) { actualEnd = it }
             }
             if (action == FundsAction.CREDIT) SelectField("余额来源", source, listOf(CreditSource.PREDEPOSIT, CreditSource.GIFT), ::creditSourceText) { source = it; mode = CashEntryMode.KNOWN }
-            if (action in setOf(FundsAction.CORRECT, FundsAction.REFUND, FundsAction.CREDIT, FundsAction.WITHDRAW)) {
+            if (action in setOf(FundsAction.CORRECT, FundsAction.REFUND, FundsAction.CORRECT_REFUND, FundsAction.CREDIT, FundsAction.WITHDRAW)) {
                 CashDraftFields(mode, day, amount, currency, base, pending, { mode = it; confirmDifference = false }, { day = it; confirmDifference = false },
                     { amount = it; confirmDifference = false }, { currency = it; base = ""; confirmDifference = false }, { base = it; confirmDifference = false }, { pending = it },
                     modes = if (action == FundsAction.CREDIT && source == CreditSource.GIFT) listOf(CashEntryMode.KNOWN, CashEntryMode.UNCONVERTED) else actualCashModes,
-                    dateLabel = when (action) { FundsAction.REFUND -> "退款日期"; FundsAction.WITHDRAW -> "提取日期"; FundsAction.CREDIT -> "到账日期"; else -> "付款日期" },
-                    amountLabel = when (action) { FundsAction.REFUND -> "退款金额"; FundsAction.WITHDRAW -> "提取金额"; FundsAction.CREDIT -> "余额金额"; else -> "实付金额" },
+                    dateLabel = when (action) { FundsAction.REFUND, FundsAction.CORRECT_REFUND -> "退款日期"; FundsAction.WITHDRAW -> "提取日期"; FundsAction.CREDIT -> "到账日期"; else -> "付款日期" },
+                    amountLabel = when (action) { FundsAction.REFUND, FundsAction.CORRECT_REFUND -> "退款金额"; FundsAction.WITHDRAW -> "提取金额"; FundsAction.CREDIT -> "余额金额"; else -> "实付金额" },
                     allowReminder = action == FundsAction.CORRECT || action == FundsAction.CREDIT && source == CreditSource.PREDEPOSIT,
                     modeLabel = "金额状态", labelForMode = ::amountModeText)
             }
@@ -278,7 +286,7 @@ private fun FundsEditor(action: FundsAction, target: LedgerId?, state: LedgerSta
                 DetailLine("汇兑差额", canonical(difference))
                 FilterChip(confirmDifference, { confirmDifference = !confirmDifference }, label = { Text("确认汇兑差额") })
             }
-            if (action == FundsAction.CREDIT || action == FundsAction.REFUND && purpose == RefundPurpose.MERCHANT_BALANCE) {
+            if (action == FundsAction.CREDIT || refundAction && purpose == RefundPurpose.MERCHANT_BALANCE) {
                 DateField("余额失效日期（可留空）", expiry) { expiry = it }
                 if (expiry != null) TextButton(onClick = { expiry = null }) { Text("清除失效日期") }
             }

@@ -203,6 +203,7 @@ class LedgerCompilerTest {
             assertEquals("10.00", unknown["原币金额"])
             assertEquals("", unknown["折算主币金额（CNY）"])
             assertEquals("未知", unknown["金额状态"])
+            assertEquals("缺少汇率依据", unknown["金额待确认原因"])
         }
     }
 

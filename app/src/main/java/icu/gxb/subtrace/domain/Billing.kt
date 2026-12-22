@@ -1,6 +1,7 @@
 package icu.gxb.subtrace.domain
 
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.math.MathContext
 import java.time.DateTimeException
 import java.time.LocalDate
@@ -279,18 +280,17 @@ object Billing {
 
     fun removeBundle(state: LedgerState, id: String): LedgerState {
         val bundle = state.bundles[id] ?: return state
-        val members = state.payments.values.filter { it.bundleId == id }
-        val receipt = BundleReceipt(
-            bundle = bundle,
-            members = members.associate { p ->
-                p.id to factOf(p)
-            },
-        )
+        val relationship = bundle.relationshipId ?: bundle.id
+        val purchases = state.bundles.values.filter { (it.relationshipId ?: it.id) == relationship }
+        val purchaseIds = purchases.mapTo(mutableSetOf(), Bundle::id)
+        val members = state.payments.values.filter { it.bundleId in purchaseIds }.groupBy(Payment::bundleId)
+        val receipts = purchases.associate { purchase -> purchase.id to BundleReceipt(purchase,
+            members[purchase.id].orEmpty().associate { it.id to factOf(it) }) }
         return deriveBundleShares(state.copy(
-            bundles = state.bundles - id,
-            bundleReceipts = state.bundleReceipts + (id to receipt),
+            bundles = state.bundles - purchaseIds,
+            bundleReceipts = state.bundleReceipts + receipts,
             payments = state.payments.mapValues { (_, payment) ->
-                if (payment.bundleId == id) {
+                if (payment.bundleId in purchaseIds) {
                     payment.copy(bundleId = null, bundleFixed = null, bundleWeight = null)
                 } else {
                     payment
@@ -541,8 +541,21 @@ object Billing {
     }
 
     internal fun refundExcess(amount: Money?, refund: Money?): String? {
-        if (amount == null || refund == null || amount.currency == refund.currency) return null
-        return (refund.base.toBigDecimal() - amount.base.toBigDecimal()).takeIf { it.signum() > 0 }?.plain()
+        if (amount == null || refund == null) return null
+        val original = amount.amount.toBigDecimal()
+        val principal = refundPrincipalOriginal(amount, refund)
+        if (principal > original) return null
+        val basis = if (original.signum() == 0) BigDecimal.ZERO else amount.base.toBigDecimal().multiply(principal)
+            .divide(original, 18, RoundingMode.HALF_UP)
+        return (refund.base.toBigDecimal() - basis).takeIf { it.signum() != 0 }?.plain()
+    }
+
+    internal fun refundPrincipalOriginal(amount: Money, refund: Money): BigDecimal {
+        if (amount.currency == refund.currency) return refund.amount.toBigDecimal()
+        val base = amount.base.toBigDecimal()
+        val original = amount.amount.toBigDecimal()
+        if (base.signum() == 0) return BigDecimal.ZERO
+        return original.multiply(refund.base.toBigDecimal().min(base)).divide(base, currencyFractionDigits(amount.currency), RoundingMode.HALF_UP)
     }
 
     internal fun requireRefundPrincipal(amount: Money?, refund: Money?, confirmedExcess: String? = null) {
@@ -550,7 +563,9 @@ object Billing {
         if (refund != null && amount?.currency == refund.currency) {
             require(refund.amount.toBigDecimal() <= amount.amount.toBigDecimal()) { "退款金额不能超过这笔付款的原币实付金额" }
         }
-        require(confirmedExcess == refundExcess(amount, refund)) { "请核对跨币种退款的折算差额" }
+        require(confirmedExcess == refundExcess(amount, refund)) {
+            if (amount?.currency != refund?.currency) "请核对跨币种退款的折算差额" else "请核对退款的汇兑差额"
+        }
     }
 
     private fun validateRefund(refund: Money?, amountKnown: Boolean) {

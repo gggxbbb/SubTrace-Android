@@ -227,7 +227,8 @@ class BillingTest {
     fun refundUsesOriginalCurrencyPrincipalAndPreservesHistoricalEntries() {
         val paid = Money("68", "USD", BookingTerms("CNY", settled = "476"))
         val refund = Money("68", "USD", BookingTerms("CNY", settled = "480"))
-        Billing.requireRefundPrincipal(paid, refund)
+        assertThrows(IllegalArgumentException::class.java) { Billing.requireRefundPrincipal(paid, refund) }
+        Billing.requireRefundPrincipal(paid, refund, "4")
         assertThrows(IllegalArgumentException::class.java) { Billing.requireRefundPrincipal(paid, cny("480")) }
         Billing.requireRefundPrincipal(paid, cny("480"), "4")
         val excessive = refund.copy(amount = "500")
@@ -238,7 +239,7 @@ class BillingTest {
         Billing.validate(old)
         Billing.validateEdits(old, old.copy(payments = mapOf(payment.id to payment.copy(note = "核对历史"))))
         assertThrows(IllegalArgumentException::class.java) { Billing.validateEdits(LedgerState(), old) }
-        Billing.validateEdits(old, old.copy(payments = mapOf(payment.id to payment.copy(refund = refund))))
+        Billing.validateEdits(old, old.copy(payments = mapOf(payment.id to payment.copy(refund = refund, confirmedRefundExcess = "4"))))
     }
 
     @Test

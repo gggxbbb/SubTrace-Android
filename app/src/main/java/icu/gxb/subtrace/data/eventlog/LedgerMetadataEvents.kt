@@ -49,14 +49,22 @@ internal data class SubscriptionRemove(val subscription: LedgerId, val on: Busin
 
 @Serializable @SerialName("subscription.merge")
 internal data class SubscriptionMerge(val from: LedgerId, val into: LedgerId, val on: BusinessDate,
-    val entitlements: List<LedgerId>, val cash: List<LedgerId>) : LedgerEventPayload {
-    init { require(from != into) { "订阅合并的来源与目标必须不同" } }
+    val entitlements: List<LedgerId>, val cash: List<LedgerId>, val credits: List<LedgerId> = emptyList(),
+    val plans: Map<LedgerId, LedgerId> = emptyMap(), val aliases: List<String> = emptyList()) : LedgerEventPayload {
+    init {
+        require(from != into) { "订阅合并的来源与目标必须不同" }
+        require(entitlements.distinct().size == entitlements.size && cash.distinct().size == cash.size && credits.distinct().size == credits.size) { "重复移交记录" }
+    }
 }
 
 @Serializable @SerialName("subscription.split")
 internal data class SubscriptionSplit(val from: LedgerId, val into: LedgerId, val on: BusinessDate,
-    val entitlements: List<LedgerId>, val cash: List<LedgerId>) : LedgerEventPayload {
-    init { require(from != into) { "订阅拆分的来源与目标必须不同" } }
+    val entitlements: List<LedgerId>, val cash: List<LedgerId>, val credits: List<LedgerId> = emptyList(),
+    val plans: Map<LedgerId, LedgerId> = emptyMap()) : LedgerEventPayload {
+    init {
+        require(from != into) { "订阅拆分的来源与目标必须不同" }
+        require(entitlements.distinct().size == entitlements.size && cash.distinct().size == cash.size && credits.distinct().size == credits.size) { "重复移交记录" }
+    }
 }
 
 @Serializable @SerialName("category.create")
@@ -165,7 +173,7 @@ internal data class BundleMember(val bundle: LedgerId, val subscription: LedgerI
 
 @Serializable @SerialName("bundle.purchase")
 internal data class BundlePurchase(val bundle: LedgerId, val purchase: LedgerId, val cash: LedgerId,
-    val members: List<LedgerId>, val on: BusinessDate) : LedgerEventPayload {
+    val members: List<LedgerId>, val on: BusinessDate, val archived: Boolean = false) : LedgerEventPayload {
     init { require(members.isNotEmpty() && members.distinct().size == members.size) { "联合购买成员无效" } }
 }
 

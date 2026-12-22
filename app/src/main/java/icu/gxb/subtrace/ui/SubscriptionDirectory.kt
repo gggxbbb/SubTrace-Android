@@ -230,7 +230,8 @@ internal fun SubscriptionList(
     val filtered = remember(rows, categoryId, category, query, filter, sort, ascending, today) {
         rows.filter {
             it.matches(filter, today) && (category.isEmpty() || it.subscription.categoryId == categoryId) &&
-                (it.subscription.name.contains(query.trim(), true) || it.subscription.category.contains(query.trim(), true))
+                (listOfNotNull(it.subscription.name, it.subscription.category, it.subscription.merchant, it.subscription.account) + it.subscription.aliases)
+                    .any { value -> value.contains(query.trim(), true) }
         }.sortedWith(subscriptionOrder(sort, ascending, today))
     }
     val fontScale = LocalDensity.current.fontScale

@@ -198,6 +198,11 @@ internal fun SubscriptionDetail(
                 else -> "等待服务开始"
             })
             if (subscription.category.isNotEmpty()) DetailLine("分类", subscription.category)
+            subscription.merchant?.let { DetailLine("商户", it) }
+            subscription.account?.let { DetailLine("账号标识", it) }
+            subscription.url?.let { DetailLine("服务网址", it) }
+            if (subscription.note.isNotBlank()) DetailLine("备注", subscription.note)
+            if (subscription.aliases.isNotEmpty()) DetailLine("历史订阅名称", subscription.aliases.joinToString("、"))
             if (subscription.mode == TrackingMode.DATE_ONLY) {
                 subscription.expiryDay?.takeIf { it != expiry }?.let { DetailLine("手填到期日", dateText(it)) }
             } else if (payments.none { it.onlyExpiry && it.startDay == subscription.startDay }) {
@@ -228,7 +233,7 @@ internal fun SubscriptionDetail(
         SubscriptionPayments(state, subscription, payments, actions) { navigate(Screen(Page.PAYMENT, it)) }
         SettingsGroup("管理") {
             val archived = subscription.status == SubscriptionStatus.ARCHIVED
-            val count = if (archived) 2 else 3
+            val count = if (archived) 3 else 4
             val active = subscription.status == SubscriptionStatus.ACTIVE
             ManagementAction(if (active) "取消订阅" else "恢复订阅", if (active) Icons.Rounded.Close else Icons.Rounded.Refresh,
                 0, count, !actions.busy) {
@@ -237,6 +242,7 @@ internal fun SubscriptionDetail(
             if (!archived) ManagementAction("归档", ImageVector.vectorResource(R.drawable.ic_archive), 1, count, !actions.busy) {
                 updateStatus(actions, id, SubscriptionStatus.ARCHIVED)
             }
+            ManagementAction("合并或拆分订阅", Icons.Rounded.Edit, count - 2, count, !actions.busy) { navigate(Screen(Page.TRANSFER_SUBSCRIPTION, id)) }
             ManagementAction("删除", Icons.Rounded.Delete, count - 1, count, !actions.busy, destructive = true, onClick = delete)
         }
         FormGroup("账目统计") {
@@ -300,6 +306,10 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     }.orEmpty()
     var name by rememberLedgerText(id) { existing?.name.orEmpty() }
     var category by rememberLedgerText(id) { existing?.category.orEmpty() }
+    var merchant by rememberLedgerText(id) { existing?.merchant.orEmpty() }
+    var account by rememberLedgerText(id) { existing?.account.orEmpty() }
+    var url by rememberLedgerText(id) { existing?.url.orEmpty() }
+    var note by rememberLedgerText(id) { existing?.note.orEmpty() }
     val templates = remember(state.fieldTemplates) { state.availableFieldTemplates() }
     var templateId by rememberSaveable(id) { mutableStateOf(existing?.templateId) }
     var fieldValues by rememberSubscriptionFieldValues(id, templates, existing)
@@ -352,7 +362,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     val errors = rememberFormErrors(id)
     GuardFormBack(id, actions.busy, back, name, category, linkedPackage, chosenIcon, standard, standardCurrency, standardBase,
         reminderDays, paidDay, startOverride, endOverride, termUnit, amount, currency, base, firstSource, plan, templateId, fieldValues, lifetime,
-        cashMode, pendingReminder)
+        cashMode, pendingReminder, merchant, account, url, note)
     val confirmation = actions.formReviews[entryId]
     var awaitingReview by rememberSaveable(id) { mutableStateOf(false) }
     LaunchedEffect(awaitingReview, confirmation) {
@@ -407,6 +417,10 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
             LinkedAppField(linkedPackage, { linkedPackage = it }, onLabelSelected = { if (name.isBlank()) name = it })
             SubscriptionIconField(name, linkedPackage, chosenIcon) { chosenIcon = it }
             SubscriptionCategoryField(category, categories) { category = it }
+            TextField("商户（可留空）", merchant, { merchant = it })
+            TextField("账号标识（可留空）", account, { account = it })
+            TextField("服务网址（可留空）", url, { url = it })
+            TextField("备注（可留空）", note, { note = it })
             MoneyFields("标准价（可留空）", standard, { standard = it; standardBase = "" }, standardCurrency,
                 { standardCurrency = it; standardBase = "" }, standardBase, { standardBase = it },
                 error = standardError.takeIf { submitted }, modifier = errors.field("standard"))
@@ -459,6 +473,8 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
             }
             val updated = (existing ?: Subscription(subscriptionId, name.trim(), startDay = start, mode = TrackingMode.MANUAL)).copy(
                 name = name.trim(), category = categoryName, categoryId = choice?.id,
+                merchant = merchant.trim().ifBlank { null }, account = account.trim().ifBlank { null },
+                url = url.trim().ifBlank { null }, note = note.trim(),
                 templateId = templateId, fieldValues = enteredFields,
                 standardPrice = standard.takeIf(String::isNotBlank)?.let { state.money(it, standardCurrency, standardBase, existing?.standardPrice) },
                 remindDays = parseReminders(reminderDays), linkedPackage = linkedPackage, icon = chosenIcon,

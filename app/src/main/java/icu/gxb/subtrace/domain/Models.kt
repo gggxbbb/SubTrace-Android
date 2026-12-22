@@ -69,6 +69,11 @@ data class Subscription(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val categoryId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val templateId: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val fieldValues: Map<String, Map<String, String>> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val merchant: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val account: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val url: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val note: String = "",
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val aliases: List<String> = emptyList(),
 )
 
 @Serializable
@@ -135,6 +140,7 @@ data class Bundle(
     val endDay: Long?,
     val archived: Boolean = false,
     val allocationRule: AllocationRule = AllocationRule.COMPLETE_PRICES,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val relationshipId: String? = null,
 )
 
 @Serializable

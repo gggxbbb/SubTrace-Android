@@ -12,6 +12,8 @@ import icu.gxb.subtrace.data.eventlog.MerchantWithdraw
 import icu.gxb.subtrace.data.eventlog.PauseMode
 import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.data.eventlog.RefundPurpose
+import icu.gxb.subtrace.data.eventlog.SubscriptionMerge
+import icu.gxb.subtrace.data.eventlog.SubscriptionSplit
 import icu.gxb.subtrace.data.eventlog.screenUnit
 
 internal fun recordedAmountText(amount: RecordedAmount): String = when (amount) {
@@ -59,12 +61,23 @@ internal fun factHistoryTitle(record: LedgerFactHistoryRecord): String = when (v
     is MerchantSpend -> "使用商户余额"
     is MerchantExpire -> "商户余额失效"
     is MerchantWithdraw -> "提取商户余额"
+    is SubscriptionMerge -> "合并订阅"
+    is SubscriptionSplit -> "拆分订阅"
     else -> error("不支持的历史事件类型")
 }
 
 internal fun factHistoryFields(record: LedgerFactHistoryRecord): Map<String, String> = buildMap {
     record.planName?.let { put("套餐", it) }
     when (val payload = LedgerEventCodec.decode(record.event)) {
+        is SubscriptionMerge -> {
+            put("生效日期", payload.on.value)
+            put("原订阅名称", payload.aliases.joinToString("、"))
+            put("移交记录", "权益 ${payload.entitlements.size} 项 · 付款 ${payload.cash.size} 笔 · 余额 ${payload.credits.size} 批")
+        }
+        is SubscriptionSplit -> {
+            put("生效日期", payload.on.value)
+            put("移交记录", "权益 ${payload.entitlements.size} 项 · 付款 ${payload.cash.size} 笔 · 余额 ${payload.credits.size} 批")
+        }
         is LedgerEventPayload.EntitlementTrial -> {
             put("开始日期", payload.start.value); put("试用结束日", payload.end.value)
             payload.firstChargeDate?.let { put("预计首次扣款日", it.value) }

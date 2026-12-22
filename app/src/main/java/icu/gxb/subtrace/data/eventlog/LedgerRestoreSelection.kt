@@ -66,6 +66,8 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
             is SubscriptionArchive -> payload.subscription == id
             is SubscriptionUnarchive -> payload.subscription == id
             is SubscriptionRemove -> payload.subscription == id
+            is SubscriptionMerge -> payload.from == id || payload.into == id
+            is SubscriptionSplit -> payload.from == id || payload.into == id
             is TemplateSelect -> payload.subscription == id
             is FieldValue -> payload.subscription == id
             is IconSelect -> payload.subscription == id
@@ -105,6 +107,12 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
         do {
             val counts = entitlementIds.size + cashIds.size + purchaseIds.size
             for (fact in facts) when (val payload = fact.payload) {
+                is SubscriptionMerge -> if (fact.id in selected || payload.entitlements.any { it in entitlementIds } || payload.cash.any { it in cashIds }) {
+                    selected.add(fact.id); entitlementIds.addAll(payload.entitlements); cashIds.addAll(payload.cash); selected.addAll(payload.credits)
+                }
+                is SubscriptionSplit -> if (fact.id in selected || payload.entitlements.any { it in entitlementIds } || payload.cash.any { it in cashIds }) {
+                    selected.add(fact.id); entitlementIds.addAll(payload.entitlements); cashIds.addAll(payload.cash); selected.addAll(payload.credits)
+                }
                 is LedgerEventPayload.EntitlementChange -> if (payload.target in entitlementIds || payload.sources.any { it in entitlementIds }) {
                     entitlementIds.add(payload.target)
                     entitlementIds.addAll(payload.sources)
@@ -189,7 +197,10 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
                     }
                     is LedgerEventPayload.EntitlementGrant -> entitlementOwner(payload.subscription, payload.plan)
                     is LedgerEventPayload.EntitlementHold -> entitlementOwner(payload.subscription, payload.plan)
-                    is LedgerEventPayload.EntitlementTrial -> entitlementOwner(payload.subscription, payload.plan)
+                    is LedgerEventPayload.EntitlementTrial -> {
+                        entitlementOwner(payload.subscription, payload.plan)
+                        payload.convertsTo?.let { entitlementOwner(payload.subscription, it) }
+                    }
                     is LedgerEventPayload.EntitlementGrace -> entitlementOwner(payload.subscription, payload.plan)
                     is LedgerEventPayload.CashPay -> {
                         payload.subscription?.takeIf { current.subscriptions[it]?.removed != false }?.let(::subscriptionMetadata)
@@ -211,6 +222,14 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
                             is UpgradeCompensation.DaysCredit -> { booking(credit.booking); booking(credit.referenceBooking) }
                             UpgradeCompensation.None -> Unit
                         }
+                    }
+                    is SubscriptionMerge -> {
+                        subscriptionMetadata(payload.from); subscriptionMetadata(payload.into)
+                        payload.plans.values.forEach(::plan)
+                    }
+                    is SubscriptionSplit -> {
+                        subscriptionMetadata(payload.from); subscriptionMetadata(payload.into)
+                        payload.plans.values.forEach(::plan)
                     }
                     is BundleAllocate -> payload.members.forEach { requireFact(it.price) }
                     is MerchantSpend -> { requireFact(payload.credit); requireFact(payload.entitlement); booking(payload.booking) }

@@ -259,10 +259,10 @@ internal class JsonlJournal(private val file: File) {
 
     private fun readRevision(channel: FileChannel, location: RevisionLocation): JournalRevision {
         channel.position(location.byteOffset)
-        val input = BufferedInputStream(Channels.newInputStream(channel))
+        val input = JournalLineReader(Channels.newInputStream(channel))
         var previousHash = location.previousHash
         fun nextFrame(): JournalFrame {
-            val line = input.readJournalLine(0) ?: throw IOException("修改版本记录不完整")
+            val line = input.readLine(0) ?: throw IOException("修改版本记录不完整")
             require(line.complete) { "修改版本记录不完整" }
             val frame = decodeFrame(line.bytes)
             require(frame.v == 1 && frame.prevHash == previousHash) { "修改版本记录哈希链不一致" }
@@ -280,7 +280,6 @@ internal class JsonlJournal(private val file: File) {
                 require(frame.kind == "event") { "修改版本的事件记录不完整" }
                 val event = journalJson.decodeFromJsonElement<EventFrame>(frame.data)
                 require(event.revisionId == revision.header.id && event.transactionId == location.transactionId) { "事件所属事务或版本不一致" }
-                LedgerEventCodec.decode(event.event)
                 add(event.event)
             }
         }
@@ -362,7 +361,7 @@ internal class JsonlJournal(private val file: File) {
         val size = channel.size()
         if (size > JournalLimits.FILE_BYTES) throw JournalReadException(1, "账本文件大小超出上限")
         channel.position(0)
-        val input = BufferedInputStream(Channels.newInputStream(channel))
+        val input = JournalLineReader(Channels.newInputStream(channel))
         var offset = 0L
         var line = 1L
         var previousHash: String? = null
@@ -375,7 +374,7 @@ internal class JsonlJournal(private val file: File) {
         var partialLine = false
         var tailFingerprint: String? = null
         while (true) {
-            val raw = input.readJournalLine(line) ?: break
+            val raw = input.readLine(line) ?: break
             if (!raw.complete) {
                 partialLine = true
                 tailFingerprint = (previousHash.orEmpty().encodeToByteArray() + raw.bytes).sha256()
@@ -451,14 +450,29 @@ internal class JsonlJournal(private val file: File) {
     }
 }
 
-private fun BufferedInputStream.readJournalLine(line: Long): JournalLine? {
-    val bytes = ByteArrayOutputStream()
-    while (true) {
-        val value = read()
-        if (value == -1) return if (bytes.size() == 0) null else JournalLine(bytes.toByteArray(), false)
-        if (bytes.size() == JournalLimits.LINE_BYTES) throw JournalReadException(line, "JSONL 单行大小超出上限")
-        bytes.write(value)
-        if (value == '\n'.code) return JournalLine(bytes.toByteArray(), true)
+private class JournalLineReader(private val input: java.io.InputStream) {
+    private val buffer = ByteArray(64 * 1024)
+    private var position = 0
+    private var limit = 0
+
+    fun readLine(line: Long): JournalLine? {
+        if (limit < 0) return null
+        val bytes = ByteArrayOutputStream()
+        while (true) {
+            if (position == limit) {
+                limit = input.read(buffer)
+                position = 0
+                if (limit < 0) return if (bytes.size() == 0) null else JournalLine(bytes.toByteArray(), false)
+            }
+            val start = position
+            while (position < limit && buffer[position] != '\n'.code.toByte()) position++
+            val complete = position < limit
+            if (complete) position++
+            val count = position - start
+            if (bytes.size() + count > JournalLimits.LINE_BYTES) throw JournalReadException(line, "JSONL 单行大小超出上限")
+            bytes.write(buffer, start, count)
+            if (complete) return JournalLine(bytes.toByteArray(), true)
+        }
     }
 }
 

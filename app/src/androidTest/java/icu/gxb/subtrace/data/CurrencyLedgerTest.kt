@@ -2,6 +2,9 @@ package icu.gxb.subtrace.data
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.domain.Subscription
@@ -9,12 +12,14 @@ import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.platform.newId
 import icu.gxb.subtrace.domain.switchBase
 import icu.gxb.subtrace.platform.ExchangeUpdates
+import icu.gxb.subtrace.platform.ExchangeWorker
 import icu.gxb.subtrace.platform.ExchangeAuthorization
 import icu.gxb.subtrace.platform.PublicExchangeNetwork
 import icu.gxb.subtrace.platform.ExchangeTemporaryFailure
 import icu.gxb.subtrace.domain.FxSettings
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
@@ -151,6 +156,40 @@ class CurrencyLedgerTest {
             PublicExchangeNetwork.get("https://httpbingo.org/redirect-to?url=https%3A%2F%2F127.0.0.1%2F", null)
         }
         assertThrows(ExchangeTemporaryFailure::class.java) { PublicExchangeNetwork.get("https://httpbingo.org/status/429", null) }
+    }
+
+    @Test fun authorizedPeriodicRefreshUsesTheActualWorkerAndRevocationCancelsScheduling() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("exchangeNetwork") == "true")
+        val context = instrumentation.targetContext
+        val manager = WorkManager.getInstance(context)
+        LedgerStore.open(context).use { ledger ->
+            val original = ledger.awaitState()
+            val code = if (original.fx.baseCurrency == "USD") "EUR" else "USD"
+            val source = original.fx.copy(apiTemplate = FxSettings().apiTemplate)
+            try {
+                ledger.update("设置自动刷新验收币对") { it.copy(fx = source, rates = mapOf(code to source.rate(code, "1".toBigDecimal(), true))) }
+                ExchangeAuthorization.authorize(context, ledger.currencyRequest(), null)
+                ExchangeUpdates.schedule(context, ledger.currencyRequest())
+                withTimeout(15_000) { manager.getWorkInfosForUniqueWorkFlow("exchange-rates-daily").first { list -> list.any { it.state == WorkInfo.State.ENQUEUED } } }
+                val request = OneTimeWorkRequestBuilder<ExchangeWorker>().build()
+                manager.enqueue(request)
+                val completed = withTimeout(60_000) { manager.getWorkInfoByIdFlow(request.id).first { it?.state?.isFinished == true } }
+                assertEquals(WorkInfo.State.SUCCEEDED, completed?.state)
+                assertEquals("https://open.er-api.com", ledger.awaitState().rates.getValue(code).marketEvidence?.source)
+                val head = ledger.awaitCompiled().facts.head
+                ExchangeAuthorization.revoke(context)
+                ExchangeUpdates.schedule(context, ledger.currencyRequest())
+                withTimeout(15_000) { manager.getWorkInfosForUniqueWorkFlow("exchange-rates-daily").first { list -> list.all { it.state.isFinished } } }
+                val revoked = OneTimeWorkRequestBuilder<ExchangeWorker>().build()
+                manager.enqueue(revoked)
+                assertEquals(WorkInfo.State.SUCCEEDED, withTimeout(30_000) { manager.getWorkInfoByIdFlow(revoked.id).first { it?.state?.isFinished == true } }?.state)
+                assertEquals(head, ledger.awaitCompiled().facts.head)
+            } finally {
+                ExchangeAuthorization.revoke(context)
+                ledger.update("恢复汇率验收前设置") { it.copy(fx = original.fx, rates = original.rates) }
+                ExchangeUpdates.schedule(context, ledger.currencyRequest())
+            }
+        }
     }
 
 }

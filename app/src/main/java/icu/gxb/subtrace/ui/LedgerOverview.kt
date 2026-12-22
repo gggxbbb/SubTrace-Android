@@ -181,7 +181,7 @@ internal fun LedgerOverview(overview: Overview, today: Long, compact: Boolean, o
         RevealSection(expanded) {
             FormGroup {
                 DetailLine("今日有效", overview.activeCount.toString())
-                if (overview.recent.items.isNotEmpty()) DetailLine("近 $recentDays 天日均摊销", if (overview.recent.unknownCostCount == 0) displayAmount(overview.recent.dailyAverage, overview.currency) else "—")
+                if (overview.recent.items.isNotEmpty()) DetailLine("近 $recentDays 天日均摊销", if (overview.recent.unknownCostCount == 0 && overview.recent.coveredDays > 0) displayAmount(overview.recent.dailyAverage, overview.currency) else "—")
                 if (overview.recent.trend.any { it.hasAmounts }) {
                     Section("近 $recentDays 天支出趋势")
                     ReportTrend(overview.recent.trend, overview.currency, today, trendDay) { trendDay = it }

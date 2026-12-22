@@ -11,6 +11,7 @@ import java.io.File
 import java.time.LocalDate
 import org.apache.commons.csv.CSVFormat
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
@@ -68,5 +69,29 @@ class ReportPeriodTest {
         assertEquals(listOf("2.00"), csvAmounts(Reports.itemsCsv(partial.report), "摊销成本（CNY）"))
         assertEquals(listOf("31.00"), csvAmounts(Reports.paymentsCsv(partial.report), "原币金额"))
         assertEquals(listOf("31.00", "7.00"), csvAmounts(Reports.paymentsCsv(full.report), "原币金额").sorted())
+    }
+
+    @Test fun reportUsesActualCoverageAndDistinguishesFreeServiceFromMissingDates() = runBlocking {
+        val today = day("2026-12-18")
+        val first = day("2026-12-15")
+        val end = day("2026-12-20")
+        val owner = Subscription(newId(), "短期订阅", startDay = first)
+        val free = Subscription(newId(), "免费订阅", startDay = first)
+        val payments = listOf(Payment(newId(), owner.id, first, first, end, Money("10", "CNY")),
+            Payment(newId(), free.id, first, first, end, Money("0", "CNY")))
+        val compiled = compileScreenFixture(folder.root, LedgerState(subscriptions = listOf(owner, free).associateBy(Subscription::id),
+            payments = payments.associateBy(Payment::id)), today)
+        val month = reportRange(ReportPeriod.MONTH, today, today, today)
+        val report = ReportRequest(compiled, ReportPeriod.MONTH, month, today).calculate().report
+        assertEquals(first, report.coverageStart)
+        assertEquals(end, report.coverageEndExclusive)
+        assertEquals(5L, report.coveredDays)
+        assertEquals(0, report.dailyAverage.compareTo("2".toBigDecimal()))
+        assertTrue(report.days.single { it.day == first }.hasCash)
+        assertTrue(report.days.single { it.day == first + 1 }.hasCost)
+        assertTrue(report.days.single { it.day == first - 1 }.let { !it.covered && !it.hasCost && !it.hasCash })
+        assertEquals(0, report.items.single { it.id == free.id }.cost.signum())
+        val csv = CSVFormat.RFC4180.builder().setHeader().setSkipHeaderRecord(true).build()
+        assertTrue(csv.parse(Reports.itemsCsv(report).removePrefix("\uFEFF").reader()).use { rows -> rows.all { it["报表有效日数"] == "5" } })
     }
 }

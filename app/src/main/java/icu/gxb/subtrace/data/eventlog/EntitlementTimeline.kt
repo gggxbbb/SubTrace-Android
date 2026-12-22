@@ -67,6 +67,7 @@ internal data class EntitlementDefinition(
     val anchor: CycleAnchor? = null,
     val declaredAmount: RecordedAmount? = null,
     val unknownStart: Boolean = false,
+    val conversionPlan: LedgerId? = null,
 )
 
 internal data class EntitlementTimeline(

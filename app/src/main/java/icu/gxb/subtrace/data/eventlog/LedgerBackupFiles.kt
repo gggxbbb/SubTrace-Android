@@ -41,15 +41,10 @@ internal object LedgerBackupFiles {
         require(!inspection.incompleteTail && inspection.head != null) { "备份缺少完整的提交版本" }
         val head = LedgerId(inspection.head)
         val compiled = journal.readRevisions(inspection) { revisions ->
-            var selected: CompiledLedger? = null
-            val validate: ((CompiledFacts) -> Unit)? = if (validateHistory) { facts ->
-                val result = try { LedgerCompiler.compile(facts) } catch (error: IllegalArgumentException) {
-                    throw FactCompileException(requireNotNull(facts.head).value, null, error.message ?: "历史版本事实无效")
-                }
-                if (facts.head == head) selected = result
-            } else null
-            val facts = FactCompiler.compile(LedgerId(inspection.header.ledgerId), head, inspection.revisions.map { it.header }, revisions, validate)
-            selected ?: LedgerCompiler.compile(facts)
+            val ledgerId = LedgerId(inspection.header.ledgerId)
+            val headers = inspection.revisions.map { it.header }
+            if (validateHistory) LedgerCompiler.replay(ledgerId, head, headers, revisions)
+            else LedgerCompiler.compile(FactCompiler.compile(ledgerId, head, headers, revisions))
         }
         return EventBackup(file, inspection, compiled)
     }

@@ -28,6 +28,8 @@ import icu.gxb.subtrace.data.eventlog.LedgerNoticeKind
 import icu.gxb.subtrace.data.eventlog.LedgerQueries
 import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.businessToday
 import icu.gxb.subtrace.platform.newId
@@ -39,6 +41,55 @@ import org.junit.Test
 
 class ServiceLifecycleFlowTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun splitsOneServiceAndMergesTheNewSubscriptionWithItsOriginalCash() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            val today = runBlocking { store.awaitState().businessToday() }
+            val source = Subscription(newId(), "拆分来源 ${newId().takeLast(6)}", startDay = today)
+            val target = Subscription(newId(), "合并目标 ${newId().takeLast(6)}", startDay = today)
+            val first = Payment(newId(), source.id, today, today, today + 30, Money("30", "CNY"), planName = "首项服务")
+            val next = Payment(newId(), source.id, today, today + 30, today + 60, Money("60", "CNY"), planName = "预购服务")
+            val splitName = "拆分验收 ${newId().takeLast(6)}"
+            runBlocking { store.update("登记移交验收订阅") { it.copy(subscriptions = it.subscriptions + listOf(source, target).associateBy(Subscription::id),
+                payments = it.payments + listOf(first, next).associateBy(Payment::id)) } }
+            fun compiled() = runBlocking { store.awaitCompiled() }
+            val cash = compiled().allocations.single { it.destination.reference == LedgerId(first.id) }.cash
+            try {
+                val intent = Intent(context, MainActivity::class.java).putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, source.id)
+                ActivityScenario.launch<MainActivity>(intent).use {
+                    await("合并或拆分订阅")
+                    compose.onNodeWithText("合并或拆分订阅").performScrollTo().performClick()
+                    compose.onNode(hasText("操作") and hasClickAction()).performClick()
+                    compose.onNode(hasText("拆分为新订阅") and hasAnyAncestor(isPopup())).performClick()
+                    compose.onNode(hasText("新订阅名称") and hasSetTextAction()).performTextReplacement(splitName)
+                    compose.onNodeWithText("首项服务 · ${servicePeriodText(first.startDay, first.endDay)}").performScrollTo().performClick()
+                    compose.onNodeWithText("预览移交").performScrollTo().performClick()
+                    await("确认保存")
+                    compose.onNodeWithText("确认保存").performClick()
+                    compose.waitUntil(15_000) { compiled().subscriptions.values.any { it.profile.name == splitName } }
+                    val split = compiled().subscriptions.values.single { it.profile.name == splitName }.id
+                    assertEquals(split, compiled().cash.getValue(cash).subscription)
+                    await("合并或拆分订阅")
+                    compose.onNodeWithText("合并或拆分订阅").performScrollTo().performClick()
+                    compose.onNode(hasText("目标订阅") and hasClickAction()).performClick()
+                    compose.onNode(hasText(target.name) and hasAnyAncestor(isPopup())).performScrollTo().performClick()
+                    compose.onNodeWithText("预览移交").performScrollTo().performClick()
+                    await("确认保存")
+                    compose.onNodeWithText("确认保存").performClick()
+                    compose.waitUntil(15_000) { compiled().subscriptions[split]?.removed == true }
+                    assertEquals(LedgerId(target.id), compiled().cash.getValue(cash).subscription)
+                    assertEquals(LedgerId(source.id), compiled().entitlements.getValue(LedgerId(next.id)).subscription)
+                    assertTrue(compiled().subscriptions.getValue(LedgerId(target.id)).aliases.contains(splitName))
+                }
+            } finally {
+                runBlocking { store.update("清理移交验收订阅") { state ->
+                    val ids = state.subscriptions.values.filter { it.id in setOf(source.id, target.id) || it.name == splitName }.mapTo(mutableSetOf(), Subscription::id)
+                    state.copy(subscriptions = state.subscriptions - ids, payments = state.payments.filterValues { it.subscriptionId !in ids })
+                } }
+            }
+        }
+    }
 
     @Test fun ordinaryPendingPaymentAndTwoRefundsUseOneOriginalCashFact() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -85,6 +136,12 @@ class ServiceLifecycleFlowTest {
                     }
                     assertEquals(2, compiled().refunds.values.count { it.payment == cash.id })
                     assertEquals(1, compiled().cash.values.count { it.subscription == owner })
+                    val identities = compiled().refunds.values.filter { it.payment == cash.id }.mapTo(mutableSetOf()) { it.id }
+                    compose.onAllNodes(hasText("更正退款") and hasClickAction())[0].performScrollTo().performClick()
+                    compose.onNode(hasText("退款金额") and hasSetTextAction()).performScrollTo().performTextReplacement("12")
+                    previewAndSave()
+                    compose.waitUntil(15_000) { compiled().refunds.values.any { it.id in identities && (it.original as? RecordedAmount.Known)?.value?.value == "12" } }
+                    assertEquals(identities, compiled().refunds.values.filter { it.payment == cash.id }.mapTo(mutableSetOf()) { it.id })
                 }
             } finally {
                 runBlocking { store.update("移除资金验收订阅") { it.copy(subscriptions = it.subscriptions - id, payments = it.payments.filterValues { payment -> payment.subscriptionId != id }) } }

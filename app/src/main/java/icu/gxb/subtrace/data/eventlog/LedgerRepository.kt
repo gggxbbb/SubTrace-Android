@@ -10,6 +10,7 @@ import java.io.InputStream
 import java.time.Clock
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -88,7 +89,20 @@ internal class LedgerRepository(
     }
 
     suspend fun snapshotAt(head: LedgerId): CompiledLedger = withContext(Dispatchers.IO) {
-        mutex.withLock { compile(ready().inspection, head.value) }
+        mutex.withLock {
+            val current = ready()
+            if (current.ledger.facts.head == head) current.ledger else {
+                val locations = current.inspection.revisions.associateBy { it.header.id }
+                val dependencies = mutableSetOf<String>()
+                val pending = ArrayDeque(listOf(head.value))
+                while (pending.isNotEmpty()) {
+                    val id = pending.removeFirst()
+                    if (dependencies.add(id)) pending.addAll(requireNotNull(locations[id]) { "找不到所选账本版本" }.header.replayDependencies())
+                }
+                val selected = current.inspection.copy(revisions = current.inspection.revisions.filter { it.header.id in dependencies }.toPersistentList())
+                compile(selected, head.value)
+            }
+        }
     }
 
     suspend fun preview(description: String, date: LocalDate, events: List<FactEvent>, expected: LedgerId? = null): LedgerPreview? = withContext(Dispatchers.Default) {
@@ -110,10 +124,11 @@ internal class LedgerRepository(
         action: JournalAction = JournalAction.UPDATE, source: String? = null, historical: CompiledLedger? = null): LedgerPreview? {
         if (events.isEmpty()) return null
         val revision = revision(base.inspection, description, date, events, action, source)
-        val result = LedgerCompiler.apply(base.ledger, revision, historical = historical)
-        if (result.facts.facts == base.ledger.facts.facts) return null
+        val applied = LedgerCompiler.applyWithDelta(base.ledger, revision, historical = historical)
+        val result = applied.ledger
+        if (applied.added == null && result.facts.facts == base.ledger.facts.facts) return null
         val transaction = JournalTransaction(newId(), base.inspection.head, revision.header.id, listOf(revision))
-        val credentials = credentialsChanged(base.ledger, result)
+        val credentials = credentialsChanged(base.ledger, applied.added ?: result)
         return LedgerPreview(result.facts.ledgerId, transaction, transaction.digest(), result,
             credentials, result.diagnostics.filter { it !in base.ledger.diagnostics })
     }
@@ -316,7 +331,7 @@ private fun credentialsChanged(before: CompiledLedger, after: CompiledLedger): S
         if (previous == fact) continue
         inspect(LedgerEventCodec.encode(fact.id, fact.payload).data, "记录")
     }
-    val historicalNames = fieldNames(before.facts.activeFacts.map { it.payload } + after.facts.activeFacts.map { it.payload })
+    val historicalNames by lazy { fieldNames(before.facts.activeFacts.map { it.payload } + after.facts.activeFacts.map { it.payload }) }
     for (subscription in after.subscriptions.values) {
         val previous = before.subscriptions[subscription.id]
         for ((template, values) in subscription.fieldValues) {

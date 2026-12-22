@@ -46,6 +46,7 @@ import icu.gxb.subtrace.data.eventlog.CoverageKind
 import icu.gxb.subtrace.data.eventlog.LedgerEventPayload
 import icu.gxb.subtrace.data.eventlog.LedgerNoticeKind
 import icu.gxb.subtrace.data.eventlog.RecordedAmount
+import icu.gxb.subtrace.data.eventlog.RefundPurpose
 import icu.gxb.subtrace.data.eventlog.screenUnit
 import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.data.eventlog.totalValue
@@ -262,7 +263,9 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val rule = compiled?.let { LedgerQueries(it).billingRuleOn(owner, start) }?.takeIf { schedule ->
         primaryRelated.none { it.startDay > schedule.from.day.toEpochDay() && it.startDay <= start }
     }
-    val suggestedPlan = trial?.let { it.convertsTo ?: it.plan } ?: rule?.plan
+    val trialDefinition = renewalProof?.takeIf { it.kind == LedgerNoticeKind.FIRST_CHARGE }
+        ?.let { compiled?.entitlements?.get(LedgerId(it.fact))?.definition }
+    val suggestedPlan = trialDefinition?.let { it.conversionPlan ?: it.plan } ?: rule?.plan
     val ordinaryPlan = payment?.let(periods::name) ?: compiled?.plans?.get(suggestedPlan)?.name ?: periods.currentPlan(start).name
     var nextPlan by rememberLedgerText(id) { originalPlanName }
     val planNameEdited = payment != null && nextPlan.trim() != originalPlanName.trim()
@@ -306,6 +309,12 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     var invoice by rememberSaveable(id) { mutableStateOf("") }
     var showInvoice by rememberSaveable(id) { mutableStateOf(false) }
     val originalRefund = payment?.refund
+    val detailedRefunds = payment?.let { row ->
+        val entitlement = LedgerId(row.id)
+        val cashIds = compiled?.allocations.orEmpty().filter { it.destination.reference == entitlement }.mapTo(mutableSetOf()) { it.cash }
+        compiled?.refunds?.values.orEmpty().filter { it.payment in cashIds && (it.entitlement == null || it.entitlement == entitlement) }
+            .let { it.size > 1 || it.any { refund -> refund.purpose != RefundPurpose.PRICE_REDUCTION } }
+    } == true
     var more by rememberSaveable(id) { mutableStateOf(false) }
     var refund by rememberSaveable(id) { mutableStateOf(originalRefund?.amount.orEmpty()) }
     var refundDay by rememberSaveable(id) { mutableStateOf(payment?.refundDay ?: today) }
@@ -368,27 +377,30 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val refundDateError = "退款日期须在付款日期当天或之后".takeIf { refund.isNotBlank() && refundDay < paymentDate }
     var confirmedFxDifference by rememberSaveable(id, amount, currency, base, refund, refundCurrency, refundBase) { mutableStateOf(false) }
     var fxDifference: String? = null
+    var lowerRefundConversion = false
     var confirmedExcess: String? = null
-    val refundError = if (refund.isBlank() || moneyError != null) null else inputError {
+    val refundError = if (detailedRefunds || refund.isBlank() || moneyError != null) null else inputError {
         val entered = state.money(refund, refundCurrency, refundBase, originalRefund)
         val principal = if (linkedBundle) payment?.amount else actualCash()?.booked
         if (entered == originalRefund && principal == payment?.amount) confirmedExcess = payment?.confirmedRefundExcess
         else {
             val difference = Billing.refundExcess(principal, entered)
-            fxDifference = difference?.let { displayAmount(state.fx.display(it.toBigDecimal()), state.fx.baseCurrency) }
+            lowerRefundConversion = difference?.toBigDecimal()?.signum() == -1
+            fxDifference = difference?.let { displayAmount(state.fx.display(it.toBigDecimal().abs()), state.fx.baseCurrency) }
             confirmedExcess = difference.takeIf { confirmedFxDifference }
             Billing.requireRefundPrincipal(principal, entered, confirmedExcess)
         }
     }
     fun makeRow(): Payment {
-        val refunded = refund.takeIf(String::isNotBlank)?.let { state.money(it, refundCurrency, refundBase, originalRefund) }
+        val refunded = if (detailedRefunds) originalRefund else refund.takeIf(String::isNotBlank)?.let { state.money(it, refundCurrency, refundBase, originalRefund) }
+        if (detailedRefunds) confirmedExcess = payment?.confirmedRefundExcess
         val savedPlan = when {
             upgrading -> nextPlan.trim()
             payment == null -> nextPlan.trim().ifBlank { ordinaryPlan }.takeUnless { it == subscription.name }
             planNameEdited -> nextPlan.trim().ifBlank { null }
             else -> payment.planName
         }
-        val recordedRefundDay = refundDay.takeIf { refunded != null }
+        val recordedRefundDay = if (detailedRefunds) payment?.refundDay else refundDay.takeIf { refunded != null }
         if (payment != null && linkedBundle) return payment.copy(planName = savedPlan, refund = refunded,
             endDay = if (lifetime) selectedEnd else payment.endDay, refundDay = recordedRefundDay,
             note = note.trim(), confirmedRefundExcess = confirmedExcess)
@@ -632,15 +644,18 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                 if (amount.isNotBlank() || payment != null) SelectField("付款来源", source, individualPaymentSources, ::paymentSourceText) { source = it }
                 if (upgrading && selected != null) TextField("原套餐名称", previousPlan, { previousPlanOverride = it })
             }
-            MoneyFields("退款金额", refund, { refund = it; refundBase = "" }, refundCurrency, { refundCurrency = it; refundBase = "" },
-                refundBase, { refundBase = it }, error = refundError.takeIf { submitted }, currencyLabel = "退款币种",
-                conversionLabel = "退款折算金额（${state.fx.baseCurrency}）", modifier = errors.field("refund"), compactCurrency = true)
-            if (refund.isNotBlank()) {
-                DateField("退款日期", refundDay, refundDateError.takeIf { submitted }, errors.field("refundDate")) { refundDay = it }
-            }
-            fxDifference?.let { difference ->
-                FilterChip(confirmedFxDifference, onClick = { confirmedFxDifference = !confirmedFxDifference },
-                    label = { Text("确认退款折算后多出 $difference") })
+            if (detailedRefunds) Text("退款已关联多项资金记录，可在资金明细中逐笔更正。", style = MaterialTheme.typography.bodySmall)
+            else {
+                MoneyFields("退款金额", refund, { refund = it; refundBase = "" }, refundCurrency, { refundCurrency = it; refundBase = "" },
+                    refundBase, { refundBase = it }, error = refundError.takeIf { submitted }, currencyLabel = "退款币种",
+                    conversionLabel = "退款折算金额（${state.fx.baseCurrency}）", modifier = errors.field("refund"), compactCurrency = true)
+                if (refund.isNotBlank()) {
+                    DateField("退款日期", refundDay, refundDateError.takeIf { submitted }, errors.field("refundDate")) { refundDay = it }
+                }
+                fxDifference?.let { difference ->
+                    FilterChip(confirmedFxDifference, onClick = { confirmedFxDifference = !confirmedFxDifference },
+                        label = { Text("确认退款折算后${if (lowerRefundConversion) "减少" else "多出"} $difference") })
+                }
             }
             TextField("备注", note, { note = it }, imeAction = ImeAction.Done)
         }

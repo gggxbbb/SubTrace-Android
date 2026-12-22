@@ -1,0 +1,117 @@
+package icu.gxb.subtrace.ui
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.printToString
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import icu.gxb.subtrace.MainActivity
+import icu.gxb.subtrace.data.LedgerStore
+import icu.gxb.subtrace.data.eventlog.EntitlementSource
+import icu.gxb.subtrace.data.eventlog.CoverageKind
+import icu.gxb.subtrace.data.eventlog.LedgerEventPayload
+import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.LedgerNoticeKind
+import icu.gxb.subtrace.data.eventlog.LedgerQueries
+import icu.gxb.subtrace.data.eventlog.RecordedAmount
+import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.platform.RenewalReminders
+import icu.gxb.subtrace.platform.businessToday
+import icu.gxb.subtrace.platform.newId
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class ServiceLifecycleFlowTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun createsTrialPendingAddonAndFuturePlanThenCancelsRenewal() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        LedgerStore.open(context).use { store ->
+            val today = runBlocking { store.awaitState().businessToday() }
+            val id = newId()
+            val subscription = Subscription(id, "权益验收 ${id.takeLast(8)}", startDay = today)
+            runBlocking { store.update("登记权益验收订阅") { it.copy(subscriptions = it.subscriptions + (id to subscription)) } }
+            val owner = LedgerId(id)
+            fun own() = runBlocking { store.awaitCompiled() }.entitlements.values.filter { it.subscription == owner }
+            try {
+                val intent = Intent(context, MainActivity::class.java).putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, id)
+                ActivityScenario.launch<MainActivity>(intent).use {
+                    await("权益管理")
+                    compose.onNodeWithText("权益管理").performScrollTo().performClick()
+                    await("登记权益")
+                    compose.onNodeWithText("登记权益").performClick()
+                    compose.onNode(hasText("套餐名称") and hasSetTextAction()).performTextReplacement("7 天试用")
+                    compose.onNodeWithText("预计首次扣款日（可留空）").performScrollTo().performClick()
+                    compose.onNodeWithText("确定").performClick()
+                    compose.onNode(hasText("预计首次扣款金额（可留空）") and hasSetTextAction()).performScrollTo().performTextReplacement("20")
+                    previewAndSave()
+                    compose.waitUntil(15_000) { own().any { it.definition.source == EntitlementSource.TRIAL } }
+                    val trial = own().single()
+                    val trialLedger = runBlocking { store.awaitCompiled() }
+                    assertEquals(0, LedgerQueries(trialLedger).entitlementCost(trial.id).known.signum())
+                    assertTrue(trialLedger.cash.values.none { it.subscription == owner })
+                    await("7 天试用")
+                    await("登记权益")
+                    compose.onNodeWithText("登记权益").performClick()
+                    compose.onNode(hasText("权益类型") and hasClickAction()).performClick()
+                    compose.onNode(hasText("附加权益") and hasAnyAncestor(isPopup())).performClick()
+                    compose.onNode(hasText("套餐名称") and hasSetTextAction()).performTextReplacement("附加服务")
+                    compose.onNode(hasText("付款情况") and hasClickAction()).performScrollTo().performClick()
+                    compose.onNode(hasText("实付金额待确认") and hasAnyAncestor(isPopup())).performClick()
+                    compose.onNodeWithText("补录提醒日期（可留空）").performScrollTo().performClick()
+                    compose.onNodeWithText("确定").performClick()
+                    previewAndSave()
+                    compose.waitUntil(15_000) { own().any { it.definition.coverage == CoverageKind.ADDON } }
+                    val afterAddon = runBlocking { store.awaitCompiled() }
+                    val cash = afterAddon.cash.values.single { it.subscription == owner }
+                    assertEquals(RecordedAmount.Pending, cash.original)
+                    assertTrue(LedgerQueries(afterAddon).notices(today).any { it.fact == cash.id && it.kind == LedgerNoticeKind.CASH_PENDING })
+                    await("计划套餐变更")
+                    compose.onNodeWithText("计划套餐变更").performClick()
+                    compose.onNode(hasText("新套餐名称") and hasSetTextAction()).performTextReplacement("基础套餐")
+                    previewAndSave()
+                    compose.waitUntil(15_000) { LedgerQueries(runBlocking { store.awaitCompiled() }).notices(today).any { it.subscription == owner && it.kind == LedgerNoticeKind.PLAN_CHANGE } }
+                    compose.onNodeWithText("调整自动续费").performClick()
+                    previewAndSave()
+                    compose.waitUntil(15_000) { !LedgerQueries(runBlocking { store.awaitCompiled() }).renewalEnabled(owner, today) }
+                    val final = runBlocking { store.awaitCompiled() }
+                    assertTrue(final.facts.activeFacts.any { (it.payload as? LedgerEventPayload.RenewalCancel)?.subscription == owner })
+                }
+            } finally {
+                runBlocking { store.update("移除权益验收订阅") { it.copy(subscriptions = it.subscriptions - id, payments = it.payments.filterValues { payment -> payment.subscriptionId != id }) } }
+            }
+        }
+    }
+
+    private fun await(text: String) {
+        try { compose.waitUntil(15_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() } }
+        catch (timeout: ComposeTimeoutException) {
+            val roots = compose.onAllNodes(isRoot(), useUnmergedTree = true)
+            throw AssertionError(roots.fetchSemanticsNodes().indices.joinToString("\n") { roots[it].printToString(maxDepth = 12) }, timeout)
+        }
+    }
+
+    private fun previewAndSave() {
+        compose.onNodeWithText("预览").performClick()
+        await("确认保存")
+        compose.onNodeWithText("确认保存").performClick()
+    }
+}

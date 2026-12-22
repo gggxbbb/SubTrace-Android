@@ -200,8 +200,12 @@ internal sealed interface LedgerEventPayload {
         val booking: BookingEvidence? = null,
         val source: CashSource,
         val note: String = "",
+        val pendingReminder: BusinessDate? = null,
     ) : LedgerEventPayload {
-        init { require((subscription == null) != (bundle == null)) { "付款必须对应订阅或联合购买" } }
+        init {
+            require((subscription == null) != (bundle == null)) { "付款必须对应订阅或联合购买" }
+            require(pendingReminder == null || amount == RecordedAmount.Pending && pendingReminder.day >= on.day) { "金额补录提醒日期无效" }
+        }
     }
 
     @Serializable @SerialName("cash.refund")
@@ -256,6 +260,7 @@ internal sealed interface LedgerEventPayload {
         val anchor: CycleAnchor? = null,
         val coverage: CoverageKind = CoverageKind.PRIMARY,
         val adjustmentReason: String? = null,
+        val declaredAmount: RecordedAmount? = null,
     ) : LedgerEventPayload {
         init {
             if (kind == EntitlementKind.FINITE) require(end != null && end.day > start.day) { "固定权益服务区间无效" }

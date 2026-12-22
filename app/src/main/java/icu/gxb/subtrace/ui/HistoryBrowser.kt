@@ -31,6 +31,8 @@ import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.Revision
 import icu.gxb.subtrace.data.toRecords
+import icu.gxb.subtrace.data.priceHistoryRecords
+import icu.gxb.subtrace.data.serviceFactRecords
 import icu.gxb.subtrace.data.eventlog.CompiledLedger
 import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
 import icu.gxb.subtrace.domain.FieldTemplate
@@ -110,7 +112,8 @@ internal fun HistoricalLedgerScreen(actions: LedgerActions, revisionId: String, 
     }
     val (compiled, ledger) = state ?: return unavailable?.let { EmptyPage(it) } ?: LoadingLedger()
     val day = remember(occurredAt, compiled.timezone) { Instant.ofEpochMilli(occurredAt).atZone(compiled.timezone).toLocalDate().toEpochDay() }
-    val records = remember(ledger) { ledger.toRecords().mapValues { (ref, json) -> RecordDiff(ref, ChangeKind.ADDED, null, json.toString()) } }
+    val records = remember(ledger, compiled) { (ledger.toRecords() + compiled.priceHistoryRecords() + compiled.serviceFactRecords())
+        .mapValues { (ref, json) -> RecordDiff(ref, ChangeKind.ADDED, null, json.toString()) } }
     val templates = remember(ledger) { ledger.availableFieldTemplates() }
     val names = remember(ledger) { buildMap {
         ledger.subscriptions.forEach { (id, value) -> put(RecordRef(RecordKind.SUBSCRIPTION, id), value.name) }

@@ -50,7 +50,7 @@ internal fun publishLedgerNotifications(context: Context, ledger: CompiledLedger
     val ledgerId = ledger.facts.ledgerId.value
     val knownOwners = ledger.subscriptions.values.filterNot { it.removed }.mapTo(mutableSetOf()) { it.id.value }
     val notices = LedgerQueries(ledger).notices(today).mapNotNull { notice ->
-        val offsets = ledger.subscriptions.getValue(notice.subscription).profile.remindDays
+        val offsets = if (notice.kind == LedgerNoticeKind.CASH_PENDING) listOf(0) else ledger.subscriptions.getValue(notice.subscription).profile.remindDays
         if (offsets.isEmpty()) null else Delivery(notice, offsets)
     }
     val current = buildMap {
@@ -63,17 +63,18 @@ internal fun publishLedgerNotifications(context: Context, ledger: CompiledLedger
         val uri = Uri.parse(key)
         val recordedDay = value as? Long
         val owner = uri.pathSegments.getOrNull(1)
+        val present = current[key]
+        val pending = present?.first?.notice?.kind == LedgerNoticeKind.CASH_PENDING
         if (uri.authority != "notice" || uri.pathSegments.firstOrNull() != ledgerId || recordedDay == null ||
-            recordedDay < today - 90 || owner !in knownOwners) {
+            (recordedDay < today - 90 && !pending) || owner !in knownOwners) {
             deliveries.edit().remove(key).apply()
             manager.cancel(key, 0)
             continue
         }
-        val present = current[key]
         val delivery = present?.first
         val offset = present?.second
         val overdue = offset == ReminderTiming.OVERDUE && timing.afterExpiry && recordedDay in (today - 7)..today
-        if (delivery == null || offset == null || (!overdue && offset !in delivery.offsets) || (recordedDay < today && !overdue)) {
+        if (delivery == null || offset == null || (!overdue && offset !in delivery.offsets) || (recordedDay < today && !overdue && !pending)) {
             manager.cancel(key, 0)
             continue
         }
@@ -90,8 +91,9 @@ internal fun publishLedgerNotifications(context: Context, ledger: CompiledLedger
     if (eligibleDay == null) return
     for (delivery in notices) {
         val notice = delivery.notice
-        val offset = timing.dueOffset(notice.day - eligibleDay, delivery.offsets) ?: continue
-        if (notice.day < today && (offset != ReminderTiming.OVERDUE || today - notice.day > 7)) continue
+        val pending = notice.kind == LedgerNoticeKind.CASH_PENDING
+        val offset = (if (pending) 0.takeIf { notice.day <= eligibleDay } else timing.dueOffset(notice.day - eligibleDay, delivery.offsets)) ?: continue
+        if (!pending && notice.day < today && (offset != ReminderTiming.OVERDUE || today - notice.day > 7)) continue
         val key = reminderTag(ledgerId, notice, offset)
         val prior = (delivery.offsets + ReminderTiming.OVERDUE).filter { deliveries.contains(reminderTag(ledgerId, notice, it)) }
         if (prior.any { it <= offset }) continue
@@ -133,6 +135,7 @@ private fun noticeContent(context: Context, ledger: CompiledLedger, notice: Ledg
         LedgerNoticeKind.SERVICE_START -> R.string.notice_service_start
         LedgerNoticeKind.PAUSE_END -> R.string.notice_pause_end
         LedgerNoticeKind.PLAN_CHANGE -> R.string.notice_plan_change
+        LedgerNoticeKind.CASH_PENDING -> R.string.notice_cash_pending
         else -> error("续费提醒已经处理")
     })
     val title = context.getString(when {

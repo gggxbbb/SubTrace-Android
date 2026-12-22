@@ -165,6 +165,7 @@ import java.io.IOException
 @Serializable
 internal enum class Page(val title: String) {
     SUBSCRIPTIONS("订阅"), SUBSCRIPTION("订阅详情"), EDIT_SUBSCRIPTION("编辑订阅"),
+    ENTITLEMENTS("权益管理"),
     PAYMENT("付费详情"), EDIT_PAYMENT("编辑付费"), BUNDLES("联合会员"),
     BUNDLE("联合会员详情"), EDIT_BUNDLE("编辑联合会员"), REPORTS("报表"),
     SETTINGS("设置"), HISTORY("修改历史"), HISTORICAL_LEDGER("历史账本"), CATEGORIES("分类管理"),
@@ -284,8 +285,8 @@ internal class LedgerActions(
         finishWithUndo(receipt, message, done)
     }
 
-    suspend fun savePreparedWithUndo(prepared: PreparedScreenChange, message: String, done: () -> Unit) {
-        val receipt = store.commitPrepared(prepared) { confirmCredentials(it) }
+    suspend fun savePreparedWithUndo(prepared: PreparedScreenChange, message: String, done: () -> Unit, warningsConfirmed: Boolean = false) {
+        val receipt = store.commitPrepared(prepared, warningsConfirmed) { confirmCredentials(it) }
         finishWithUndo(receipt, message, done)
     }
 
@@ -741,6 +742,7 @@ internal fun SubTraceApp(
                                                 SubscriptionDetail(ledger, id, businessDay, actions, navigate, back, showHistory, closeDetail)
                                             }
                                             Page.EDIT_SUBSCRIPTION -> SubscriptionForm(ledger, route.id, actions, back, reminderPermission)
+                                            Page.ENTITLEMENTS -> ServiceLifecycleScreen(ledger, route.id, actions)
                                             Page.PAYMENT -> PaymentDetail(ledger, route.id, actions, navigate, back, showHistory)
                                             Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back,
                                                 route.renewalDay, route.renewalProof)

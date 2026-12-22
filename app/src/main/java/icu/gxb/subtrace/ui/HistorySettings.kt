@@ -86,6 +86,7 @@ import icu.gxb.subtrace.data.PlanCostChange
 import icu.gxb.subtrace.data.PlanCostSnapshot
 import icu.gxb.subtrace.data.RecordDiff
 import icu.gxb.subtrace.data.PriceHistoryRecord
+import icu.gxb.subtrace.data.LedgerFactHistoryRecord
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.RestorePreview
@@ -858,6 +859,7 @@ internal fun RecordKind.title(): String = when (this) {
     RecordKind.REMINDER_SETTINGS -> "提醒设置"
     RecordKind.BUSINESS_SETTINGS -> "业务时区"
     RecordKind.PRESENTATION_SETTINGS -> "界面偏好"
+    RecordKind.FACT -> "权益与资金记录"
     RecordKind.PLAN_PRICE -> "套餐标准价"
     RecordKind.BUNDLE_RECEIPT -> "联合会员付款凭证"
 }
@@ -876,7 +878,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
-            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.PLAN_PRICE, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS, RecordKind.PRESENTATION_SETTINGS -> Unit
+            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.PLAN_PRICE, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS, RecordKind.PRESENTATION_SETTINGS, RecordKind.FACT -> Unit
         }
     }
 }
@@ -901,6 +903,9 @@ internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): 
         RecordKind.REMINDER_SETTINGS -> "提醒设置"
         RecordKind.BUSINESS_SETTINGS -> "业务时区"
         RecordKind.PRESENTATION_SETTINGS -> "界面偏好"
+        RecordKind.FACT -> Json.decodeFromString<LedgerFactHistoryRecord>(payload).let {
+            listOfNotNull(names[RecordRef(RecordKind.SUBSCRIPTION, it.subscriptionId)], factHistoryTitle(it)).joinToString(" · ")
+        }
         RecordKind.PLAN_PRICE -> Json.decodeFromString<PriceHistoryRecord>(payload).let { "${it.planName} · ${dateText(it.price.from.day.toEpochDay())}" }
         RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).bundle.name
     }
@@ -913,7 +918,7 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>,
         RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE -> setOf("名称")
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
         RecordKind.RATE -> setOf("币种")
-        RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS, RecordKind.PRESENTATION_SETTINGS -> emptySet()
+        RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS, RecordKind.PRESENTATION_SETTINGS, RecordKind.FACT -> emptySet()
         RecordKind.PLAN_PRICE -> setOf("套餐", "生效日")
         RecordKind.BUNDLE_RECEIPT -> setOf("名称")
     }
@@ -1049,6 +1054,7 @@ private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef
             "报表范围" to if (it.reports.wholePeriod) "完整期间" else "截至今天", "自定义开始日期" to it.reports.customStartDay?.let(::dateText).orEmpty(),
             "自定义结束日期" to it.reports.customEndDay?.let(::dateText).orEmpty())
     }
+    RecordKind.FACT -> factHistoryFields(Json.decodeFromString<LedgerFactHistoryRecord>(payload))
     RecordKind.PLAN_PRICE -> Json.decodeFromString<PriceHistoryRecord>(payload).let { record ->
         val price = record.price
         val original = when (val amount = price.amount) {

@@ -107,8 +107,10 @@ internal fun PaymentDetail(
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { navigate(Screen(Page.EDIT_PAYMENT, payment.id, subscription.id)) }, shapes = ButtonDefaults.shapes()) {
-                Text("编辑记录")
+            val managed = timeline.definition.source in setOf(icu.gxb.subtrace.data.eventlog.EntitlementSource.TRIAL, icu.gxb.subtrace.data.eventlog.EntitlementSource.GRACE) ||
+                timeline.definition.coverage != icu.gxb.subtrace.data.eventlog.CoverageKind.PRIMARY
+            Button(onClick = { navigate(if (managed) Screen(Page.ENTITLEMENTS, subscription.id) else Screen(Page.EDIT_PAYMENT, payment.id, subscription.id)) }, shapes = ButtonDefaults.shapes()) {
+                Text(if (managed) "管理权益" else "编辑记录")
             }
             FilledTonalButton(onClick = { history(RecordKind.PAYMENT, id) }, shapes = ButtonDefaults.shapes()) { Text("修改历史") }
         }

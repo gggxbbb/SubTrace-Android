@@ -113,7 +113,7 @@ internal fun PlanPriceSettings(compiled: CompiledLedger, state: LedgerState, sub
                 actions.run {
                     val prepared = actions.store.preparePlanPrice(LedgerId(plan), term, effectiveDay, original, booked)
                     if (prepared == null) { showEditor = false; actions.tell("该标准价已登记") }
-                    else actions.savePreparedWithUndo(prepared, "已登记标准价") { showEditor = false }
+                    else actions.savePreparedWithUndo(prepared, "已登记标准价", done = { showEditor = false })
                 }
             }) { Text("保存") }
         }, dismissButton = { TextButton(enabled = !actions.busy, onClick = { showEditor = false }) { Text("取消") } })

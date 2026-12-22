@@ -169,6 +169,7 @@ internal fun SubscriptionDetail(
                 Text("编辑", Modifier.padding(start = 8.dp))
             }
             FilledTonalButton(onClick = { history(RecordKind.SUBSCRIPTION, id) }, shapes = ButtonDefaults.shapes()) { Text("修改历史") }
+            FilledTonalButton(onClick = { navigate(Screen(Page.ENTITLEMENTS, id)) }, shapes = ButtonDefaults.shapes()) { Text("权益管理") }
             LinkedAppOpenButton(subscription.linkedPackage)
         }
         FormGroup("服务信息") {

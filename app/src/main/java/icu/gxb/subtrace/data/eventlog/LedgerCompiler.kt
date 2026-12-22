@@ -492,12 +492,13 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
     }
 
     private fun finishEndedEntitlements() {
+        val endDates = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.EntitlementEnd)?.let { it.entitlement to it.on.day.toEpochDay() } }.toMap()
         for (timeline in timelines.values) {
             val end = timeline.actualEnd ?: continue
             val planned = timeline.plannedEnd ?: continue
             if (end >= planned || timeline.lifetime || timeline.id in settledEnds) continue
             val lost = remaining(timeline.id, end)
-            entries.add(LedgerCostEntry(timeline.id, timeline.subscription, end, lost, AllocationTargetKind.LOSS, timeline.id))
+            entries.add(LedgerCostEntry(timeline.id, timeline.subscription, endDates[timeline.id] ?: end, lost, AllocationTargetKind.LOSS, timeline.id))
         }
     }
 }

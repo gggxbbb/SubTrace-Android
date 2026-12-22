@@ -28,6 +28,7 @@
     <string name="notice_service_start">预购权益生效</string>
     <string name="notice_pause_end">暂停结束</string>
     <string name="notice_plan_change">套餐变更生效</string>
+    <string name="notice_cash_pending">补录付款金额</string>
     <string name="notice_today">%1$s 今天%2$s</string>
     <string name="notice_in_days">%1$s 将在 %3$d 天后%2$s</string>
     <string name="notice_in_past">%1$s %2$s已过 %3$d 天</string>

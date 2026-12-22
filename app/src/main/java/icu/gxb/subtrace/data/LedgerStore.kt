@@ -6,6 +6,7 @@ import android.net.Uri
 import icu.gxb.subtrace.data.eventlog.LedgerId
 import icu.gxb.subtrace.data.eventlog.CompiledLedger
 import icu.gxb.subtrace.data.eventlog.BillingPeriod
+import icu.gxb.subtrace.data.eventlog.LedgerCommand
 import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.data.eventlog.LedgerPreview
 import icu.gxb.subtrace.data.eventlog.MergeChoice
@@ -68,8 +69,14 @@ class LedgerStore private constructor(private val eventStore: EventLedgerStore) 
     internal suspend fun preparePlanPrice(plan: LedgerId, term: BillingPeriod, effectiveDay: Long, original: RecordedAmount, value: Money?): PreparedScreenChange? =
         eventStore.preparePlanPrice(plan, term, effectiveDay, original, value)
 
+    internal suspend fun prepareCommand(description: String, expectedHead: String, command: LedgerCommand): PreparedScreenChange? =
+        eventStore.prepareCommand(description, expectedHead, command)
+
     internal suspend fun commitPrepared(prepared: PreparedScreenChange, reviewCredentials: (suspend (Set<String>) -> Boolean)?): RevisionReceipt =
         eventStore.commitPrepared(prepared, reviewCredentials)
+
+    internal suspend fun commitPrepared(prepared: PreparedScreenChange, warningsConfirmed: Boolean, reviewCredentials: (suspend (Set<String>) -> Boolean)?): RevisionReceipt =
+        eventStore.commitPrepared(prepared, reviewCredentials, warningsConfirmed)
 
     internal suspend fun undoRevision(receipt: RevisionReceipt, reviewCredentials: (suspend (Set<String>) -> Boolean)? = null): Boolean =
         eventStore.undoRevision(receipt, reviewCredentials)

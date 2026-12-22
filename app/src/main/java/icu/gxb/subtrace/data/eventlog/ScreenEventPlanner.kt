@@ -38,6 +38,118 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         return events.toList()
     }
 
+    fun command(command: LedgerCommand): List<FactEvent> {
+        val subscription = requireNotNull(screen.subscriptions[command.subscription.value]) { "找不到订阅" }
+        when (command) {
+            is LedgerCommand.RegisterService -> registerService(subscription, command)
+            is LedgerCommand.Pause -> {
+                val timeline = ownedEntitlement(command.subscription, command.entitlement)
+                add(LedgerEventPayload.EntitlementPause(timeline.id, date(command.start), date(command.end), command.mode))
+                if (command.shiftFollowing && command.mode == PauseMode.EXTEND && !timeline.lifetime) shiftFollowing(timeline, command.end - command.start)
+            }
+            is LedgerCommand.Resume -> {
+                val fact = requireNotNull(ledger.facts.facts[command.pause]?.takeIf { it.active }) { "找不到暂停记录" }
+                val pause = fact.payload as? LedgerEventPayload.EntitlementPause ?: error("所选记录不是暂停权益")
+                val timeline = ownedEntitlement(command.subscription, pause.entitlement)
+                require(command.day <= on.toEpochDay()) { "请填写实际恢复日期" }
+                val previousResume = current { it is LedgerEventPayload.EntitlementResume && it.pause == command.pause }
+                val previousEnd = (previousResume?.payload as? LedgerEventPayload.EntitlementResume)?.on?.day?.toEpochDay() ?: pause.end.day.toEpochDay()
+                replace(previousResume, LedgerEventPayload.EntitlementResume(fact.id, fact.version, date(command.day)))
+                if (command.shiftFollowing && pause.mode == PauseMode.EXTEND && !timeline.lifetime) shiftFollowing(timeline, command.day - previousEnd)
+            }
+            is LedgerCommand.End -> {
+                val timeline = ownedEntitlement(command.subscription, command.entitlement)
+                val fact = ledger.facts.facts.getValue(timeline.id)
+                require(command.day <= on.toEpochDay()) { "请填写实际权益结束日期" }
+                replace(current { it is LedgerEventPayload.EntitlementEnd && it.entitlement == timeline.id },
+                    LedgerEventPayload.EntitlementEnd(timeline.id, fact.version, date(command.day)))
+            }
+            is LedgerCommand.SchedulePlan -> {
+                require(command.day >= on.toEpochDay()) { "计划变更须在今日或以后生效" }
+                val plan = planFor(subscription, command.planName.trim().takeUnless { it == subscription.name })
+                add(LedgerEventPayload.PlanSchedule(command.subscription, plan, date(command.day), command.term, anchor(command.day, command.term)))
+            }
+            is LedgerCommand.Renewal -> {
+                val change = if (command.enabled) LedgerEventPayload.RenewalResume(command.subscription, date(command.day))
+                    else LedgerEventPayload.RenewalCancel(command.subscription, date(command.day))
+                add(change)
+            }
+        }
+        return events.toList()
+    }
+
+    private fun ownedEntitlement(subscription: LedgerId, entitlement: LedgerId): EntitlementTimeline =
+        requireNotNull(ledger.entitlements[entitlement]?.takeIf { it.subscription == subscription }) { "找不到所属权益" }
+
+    private fun anchor(day: Long, term: BillingPeriod): CycleAnchor = LocalDate.ofEpochDay(day).let { start ->
+        CycleAnchor(date(start), start.dayOfMonth, start.monthValue.takeIf { term.unit == PeriodUnit.YEAR }, start.dayOfMonth == start.lengthOfMonth())
+    }
+
+    private fun registerService(subscription: Subscription, command: LedgerCommand.RegisterService) {
+        require(command.end > command.start) { "服务结束日期须晚于开始日期" }
+        val plan = planFor(subscription, command.planName.trim().takeUnless { it.isEmpty() || it == subscription.name })
+        val owner = command.subscription
+        val zero = RecordedAmount.Known(DecimalValue("0"), ledger.exchange.initial.code)
+        val previous = ledger.facts.facts[command.entitlement]?.takeIf { it.active }
+        val oldAllocation = current { it is LedgerEventPayload.AllocationAssign && it.destination.reference == command.entitlement }
+        val oldCash = (oldAllocation?.payload as? LedgerEventPayload.AllocationAssign)?.cash?.let(ledger.facts.facts::get)
+        val otherFunding = ledger.costs.any { it.entitlement == command.entitlement && it.source != command.entitlement && it.source != oldCash?.id }
+        val payload = when (command.kind) {
+            ServiceRegistrationKind.TRIAL -> LedgerEventPayload.EntitlementTrial(owner, plan, date(command.start), date(command.end),
+                convertsTo = command.convertsTo?.takeIf(String::isNotBlank)?.let { planFor(subscription, it.takeUnless { name -> name == subscription.name }) },
+                firstChargeDate = command.firstChargeDay?.let(::date), firstCharge = command.firstCharge)
+            ServiceRegistrationKind.GRACE -> LedgerEventPayload.EntitlementGrace(owner, plan, date(command.start), date(command.end),
+                if (command.free || command.cash != null) zero else RecordedAmount.UserUnknown)
+            else -> {
+                val coverage = when (command.kind) {
+                    ServiceRegistrationKind.ADDON -> CoverageKind.ADDON
+                    ServiceRegistrationKind.PARALLEL -> CoverageKind.PARALLEL
+                    else -> CoverageKind.PRIMARY
+                }
+                LedgerEventPayload.EntitlementGrant(owner, plan, EntitlementKind.FINITE, date(command.start), date(command.end),
+                    command.term, command.term?.let { anchor(command.start, it) }, coverage,
+                    declaredAmount = RecordedAmount.UserUnknown.takeIf { command.cash == null && !command.free && !otherFunding })
+            }
+        }
+        if (previous != null) ownedEntitlement(owner, command.entitlement)
+        replace(previous, payload, command.entitlement)
+        val cash = command.cash ?: if (command.free && command.kind in setOf(ServiceRegistrationKind.ADDON, ServiceRegistrationKind.PARALLEL, ServiceRegistrationKind.SWITCH)) {
+            CashDraft(on.toEpochDay(), zero)
+        } else null
+        if (cash != null) {
+            require(cash.paidDay <= on.toEpochDay()) { "实际付款日期不能晚于今日" }
+            val paid = replace(oldCash, LedgerEventPayload.CashPay(owner, on = date(cash.paidDay), amount = cash.original,
+                booking = cash.booked?.let(::booking), source = cash.source, note = cash.note, pendingReminder = cash.pendingReminderDay?.let(::date)))
+            replace(oldAllocation, LedgerEventPayload.AllocationAssign(paid, AllocationDestination(AllocationTargetKind.ENTITLEMENT, command.entitlement), AllocationAmount.Full))
+        } else if (previous != null) {
+            void(oldAllocation)
+            void(oldCash)
+        }
+        if (command.kind == ServiceRegistrationKind.SWITCH) {
+            require(command.replaces.isNotEmpty()) { "请选择交回的旧权益" }
+            command.replaces.forEach { ownedEntitlement(owner, it) }
+            val replacement = LedgerEventPayload.EntitlementChange(command.replaces, command.entitlement, date(command.start), UpgradeCompensation.None)
+            replace(current { it is LedgerEventPayload.EntitlementChange && it.target == command.entitlement }, replacement)
+            command.term?.let { add(LedgerEventPayload.PlanSchedule(owner, plan, date(command.start), it, anchor(command.start, it))) }
+        }
+    }
+
+    private fun shiftFollowing(timeline: EntitlementTimeline, days: Long) {
+        if (days == 0L) return
+        var nextDay = timeline.plannedEnd ?: return
+        val following = ledger.entitlements.values.filter { it.subscription == timeline.subscription && it.id != timeline.id &&
+            it.definition.coverage == CoverageKind.PRIMARY && it.definition.start >= nextDay }.sortedBy { it.definition.start }
+        for (next in following) {
+            if (next.definition.start != nextDay) break
+            val fact = ledger.facts.facts.getValue(next.id)
+            val payload = fact.payload as? LedgerEventPayload.EntitlementGrant ?: throw IllegalArgumentException("后续权益类型需要单独确认日期")
+            require(next.actualEnd == next.plannedEnd && next.definition.end == next.plannedEnd) { "后续权益已有期限调整，请分别确认日期" }
+            val end = payload.end?.day?.toEpochDay()
+            replace(fact, payload.copy(start = date(next.definition.start + days), end = end?.let { date(it + days) }, adjustmentReason = "暂停权益后同步顺延"))
+            nextDay = end ?: break
+        }
+    }
+
     private fun appendPrice(price: LedgerEventPayload.PlanPrice) {
         val previous = previousPrices.firstOrNull { it.price.plan == price.plan && it.price.term == price.term && it.price.from == price.from }
         if (previous?.price != price) add(price)

@@ -102,6 +102,15 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         return PreparedScreenChange(current.ledger, preview)
     }
 
+    suspend fun prepareCommand(description: String, expectedHead: String, command: LedgerCommand): PreparedScreenChange? {
+        val current = ready()
+        require(current.inspection.head == expectedHead) { "账本已更新，请重新预览" }
+        val date = today(current.ledger)
+        val events = withContext(Dispatchers.Default) { ScreenEventPlanner(current.ledger, date, OffsetDateTime.now()).command(command) }
+        val preview = repository.preview(description, date, events, current.ledger.facts.head) ?: return null
+        return PreparedScreenChange(current.ledger, preview)
+    }
+
     private suspend fun prepareScreen(current: RepositoryState.Ready, description: String,
         transform: (LedgerState) -> LedgerState): PreparedScreenChange? {
         val date = today(current.ledger)
@@ -114,14 +123,14 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         return PreparedScreenChange(current.ledger, preview)
     }
 
-    suspend fun commitPrepared(prepared: PreparedScreenChange, review: (suspend (Set<String>) -> Boolean)?): RevisionReceipt =
-        updateLock.withLock { commitScreen(prepared, review) }
+    suspend fun commitPrepared(prepared: PreparedScreenChange, review: (suspend (Set<String>) -> Boolean)?, warningsConfirmed: Boolean = false): RevisionReceipt =
+        updateLock.withLock { commitScreen(prepared, review, warningsConfirmed) }
 
-    private suspend fun commitScreen(prepared: PreparedScreenChange, review: (suspend (Set<String>) -> Boolean)?): RevisionReceipt {
+    private suspend fun commitScreen(prepared: PreparedScreenChange, review: (suspend (Set<String>) -> Boolean)?, warningsConfirmed: Boolean = false): RevisionReceipt {
         val preview = prepared.preview
         if (preview.credentials.isNotEmpty() && !(review ?: error("请确认疑似敏感信息"))(preview.credentials)) throw CancellationException("用户取消保存")
-        require(preview.warnings.isEmpty()) { preview.warnings.joinToString("\n") { it.message } }
-        val head = repository.commit(preview, credentialsConfirmed = true)
+        require(preview.warnings.isEmpty() || warningsConfirmed) { preview.warnings.joinToString("\n") { it.message } }
+        val head = repository.commit(preview, credentialsConfirmed = true, warningsConfirmed = warningsConfirmed)
         return RevisionReceipt(head.value, preview.ledgerId.value)
     }
 
@@ -402,7 +411,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         })
 
     private fun records(ledger: CompiledLedger, visible: LedgerState = screen(ledger)): Map<RecordRef, JsonObject> =
-        visible.toRecords() + ledger.priceHistoryRecords()
+        visible.toRecords() + ledger.priceHistoryRecords() + ledger.serviceFactRecords()
 
     companion object {
         private val instances = mutableMapOf<String, EventLedgerStore>()

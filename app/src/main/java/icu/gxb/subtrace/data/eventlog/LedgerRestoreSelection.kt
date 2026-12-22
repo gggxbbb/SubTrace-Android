@@ -27,6 +27,15 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
             RecordKind.REMINDER_SETTINGS -> settings(setOf(REMINDER_TIME, REMINDER_AFTER_EXPIRY))
             RecordKind.BUSINESS_SETTINGS -> settings(setOf("business.timezone"))
             RecordKind.PRESENTATION_SETTINGS -> settings(icu.gxb.subtrace.domain.PresentationPreferences().settings().keys)
+            RecordKind.FACT -> {
+                val id = LedgerId(record.id)
+                selected.add(id)
+                when ((historical.facts.facts[id] ?: current.facts.facts[id])?.payload) {
+                    is LedgerEventPayload.EntitlementGrant, is LedgerEventPayload.EntitlementTrial, is LedgerEventPayload.EntitlementGrace -> entitlementIds.add(id)
+                    is LedgerEventPayload.CashPay -> cashIds.add(id)
+                    else -> Unit
+                }
+            }
         }
         financialFacts()
         dependencies()
@@ -142,6 +151,7 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
             is LedgerEventPayload.EntitlementResume -> if (payload.pause in selected) selected.add(fact.id)
             is LedgerEventPayload.AllocationAdjust -> if (payload.allocation in selected) selected.add(fact.id)
             is MerchantCredit -> if (payload.reference in selected) selected.add(fact.id)
+            is MerchantSpend -> if (payload.credit in selected) selected.add(fact.id)
             is MerchantExpire -> if (payload.credit in selected) selected.add(fact.id)
             else -> Unit
         }
@@ -184,7 +194,11 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
                         payload.subscription?.takeIf { current.subscriptions[it]?.removed != false }?.let(::subscriptionMetadata)
                         booking(payload.booking)
                     }
-                    is LedgerEventPayload.CashRefund -> booking(payload.booking)
+                    is LedgerEventPayload.CashRefund -> { booking(payload.booking); requireFact(payload.payment); requireFact(payload.entitlement) }
+                    is LedgerEventPayload.EntitlementPause -> requireFact(payload.entitlement)
+                    is LedgerEventPayload.EntitlementResume -> requireFact(payload.pause)
+                    is LedgerEventPayload.EntitlementEnd -> requireFact(payload.entitlement)
+                    is LedgerEventPayload.PlanSchedule -> entitlementOwner(payload.subscription, payload.plan)
                     is LedgerEventPayload.PlanPrice -> {
                         booking(payload.booking)
                         historical.plans[payload.plan]?.let { entitlementOwner(it.subscription, it.id) }
@@ -195,8 +209,9 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
                         UpgradeCompensation.None -> Unit
                     }
                     is BundleAllocate -> payload.members.forEach { requireFact(it.price) }
-                    is MerchantSpend -> requireFact(payload.credit)
-                    is MerchantCredit -> booking(payload.booking)
+                    is MerchantSpend -> { requireFact(payload.credit); requireFact(payload.entitlement); booking(payload.booking) }
+                    is MerchantCredit -> { booking(payload.booking); requireFact(payload.reference) }
+                    is MerchantExpire -> requireFact(payload.credit)
                     is SettingSet -> if (payload.key.startsWith("fx.rate.")) (payload.value as? SettingValue.TextValue)?.value?.takeIf { it.isNotBlank() }?.let { requireFact(LedgerId(it)) }
                     else -> Unit
                 }

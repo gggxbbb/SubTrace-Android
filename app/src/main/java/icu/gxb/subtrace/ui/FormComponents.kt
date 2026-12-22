@@ -285,6 +285,7 @@ internal fun MoneyFields(
     conversionLabel: String? = null,
     modifier: Modifier = Modifier,
     compactCurrency: Boolean = false,
+    showConversion: Boolean = true,
 ) {
     val ledger = LocalLedger.current
     val main = ledger.fx.baseCurrency
@@ -305,7 +306,7 @@ internal fun MoneyFields(
             if (showCurrency) CurrencyField(currencyLabel, currency, choices, setCurrency)
         }
     }
-    RevealSection(code.isNotEmpty() && code != main) {
+    RevealSection(showConversion && code.isNotEmpty() && code != main) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             TextField(conversionLabel ?: "折算金额（$main）", base, setBase, KeyboardType.Decimal)
             val hint = if (rate != null) {

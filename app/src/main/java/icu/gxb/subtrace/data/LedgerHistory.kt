@@ -5,6 +5,14 @@ import icu.gxb.subtrace.data.eventlog.LedgerImportPreview
 import icu.gxb.subtrace.data.eventlog.LedgerPreview
 import icu.gxb.subtrace.data.eventlog.CompiledLedger
 import icu.gxb.subtrace.data.eventlog.LedgerEventPayload
+import icu.gxb.subtrace.data.eventlog.FactEvent
+import icu.gxb.subtrace.data.eventlog.LedgerEventCodec
+import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.CoverageKind
+import icu.gxb.subtrace.data.eventlog.RecordedAmount
+import icu.gxb.subtrace.data.eventlog.MerchantCredit
+import icu.gxb.subtrace.data.eventlog.MerchantSpend
+import icu.gxb.subtrace.data.eventlog.MerchantExpire
 import icu.gxb.subtrace.data.eventlog.effectivePlanPrices
 import icu.gxb.subtrace.data.eventlog.recordKey
 import icu.gxb.subtrace.data.eventlog.backupCredentials
@@ -27,7 +35,7 @@ import kotlinx.serialization.json.jsonObject
 import java.time.OffsetDateTime
 
 @Serializable
-enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE, BACKUP_SETTINGS, PLAN_PRICE, REMINDER_SETTINGS, BUSINESS_SETTINGS, PRESENTATION_SETTINGS }
+enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE, BACKUP_SETTINGS, PLAN_PRICE, REMINDER_SETTINGS, BUSINESS_SETTINGS, PRESENTATION_SETTINGS, FACT }
 
 @Serializable
 data class RecordRef(val kind: RecordKind, val id: String)
@@ -41,6 +49,9 @@ data class RecordDiff(val record: RecordRef, val kind: ChangeKind, val before: S
 
 @Serializable
 internal data class PriceHistoryRecord(val subscriptionId: String, val planName: String, val price: LedgerEventPayload.PlanPrice)
+
+@Serializable
+internal data class LedgerFactHistoryRecord(val subscriptionId: String, val entitlementId: String? = null, val planName: String? = null, val event: FactEvent)
 
 data class Revision(
     val id: String,
@@ -60,11 +71,16 @@ data class Revision(
     internal fun changesFor(record: RecordRef?, relatedPayments: Set<String> = emptySet()): List<RecordDiff> {
         if (record == null) return changes
         if (record.kind == RecordKind.PAYMENT && relatedPayments.isNotEmpty()) {
-            return changes.filter { it.record.kind == RecordKind.PAYMENT && it.record.id in relatedPayments }
+            return changes.filter { change -> change.record.kind == RecordKind.PAYMENT && change.record.id in relatedPayments ||
+                change.record.kind == RecordKind.FACT && listOfNotNull(change.before, change.after).any {
+                    ledgerJson.decodeFromString<LedgerFactHistoryRecord>(it).entitlementId in relatedPayments
+                } }
         }
         if (record.kind == RecordKind.SUBSCRIPTION) return changes.filter { change ->
-            change.record == record || change.record.kind == RecordKind.PLAN_PRICE && listOfNotNull(change.before, change.after).any {
-                ledgerJson.decodeFromString<PriceHistoryRecord>(it).subscriptionId == record.id
+            change.record == record || when (change.record.kind) {
+                RecordKind.PLAN_PRICE -> listOfNotNull(change.before, change.after).any { ledgerJson.decodeFromString<PriceHistoryRecord>(it).subscriptionId == record.id }
+                RecordKind.FACT -> listOfNotNull(change.before, change.after).any { ledgerJson.decodeFromString<LedgerFactHistoryRecord>(it).subscriptionId == record.id }
+                else -> false
             }
         }
         if (record.kind != RecordKind.BUNDLE && record.kind != RecordKind.BUNDLE_RECEIPT) return changes.filter { it.record == record }
@@ -157,6 +173,43 @@ internal fun CompiledLedger.priceHistoryRecords(): Map<RecordRef, JsonObject> = 
         RecordRef(RecordKind.PLAN_PRICE, row.price.recordKey()) to
             ledgerJson.encodeToJsonElement(PriceHistoryRecord(plan.subscription.value, plan.name, row.price)).jsonObject
     }
+
+internal fun CompiledLedger.serviceFactRecords(): Map<RecordRef, JsonObject> = buildMap {
+    fun entitlementOwner(id: LedgerId) = entitlements[id]?.subscription
+    fun cashOwner(id: LedgerId) = cash[id]?.subscription ?: allocations.firstOrNull { it.cash == id }?.destination?.reference?.let(::entitlementOwner)
+    for (fact in facts.activeFacts) {
+        val payload = fact.payload
+        val entitlement = when (payload) {
+            is LedgerEventPayload.EntitlementTrial, is LedgerEventPayload.EntitlementGrace, is LedgerEventPayload.EntitlementGrant -> fact.id
+            is LedgerEventPayload.EntitlementPause -> payload.entitlement
+            is LedgerEventPayload.EntitlementResume -> (facts.facts[payload.pause]?.payload as? LedgerEventPayload.EntitlementPause)?.entitlement
+            is LedgerEventPayload.EntitlementEnd -> payload.entitlement
+            is LedgerEventPayload.CashRefund -> payload.entitlement
+            is LedgerEventPayload.CashPay -> allocations.firstOrNull { it.cash == fact.id }?.destination?.reference?.takeIf(entitlements::containsKey)
+            is MerchantSpend -> payload.entitlement
+            else -> null
+        }
+        val owner = when (payload) {
+            is LedgerEventPayload.EntitlementTrial -> payload.subscription
+            is LedgerEventPayload.EntitlementGrace -> payload.subscription
+            is LedgerEventPayload.EntitlementGrant -> payload.subscription.takeIf { payload.coverage != CoverageKind.PRIMARY || payload.declaredAmount != null }
+            is LedgerEventPayload.EntitlementPause, is LedgerEventPayload.EntitlementResume, is LedgerEventPayload.EntitlementEnd -> entitlement?.let(::entitlementOwner)
+            is LedgerEventPayload.PlanSchedule -> payload.subscription.takeIf { plans[payload.plan]?.implicit != true || subscriptions[it]?.profile?.registeredOn != payload.from }
+            is LedgerEventPayload.RenewalCancel -> payload.subscription.takeIf { payload.effective.day.isAfter(fact.position.instant.atZone(timezone).toLocalDate()) }
+            is LedgerEventPayload.RenewalResume -> payload.subscription.takeIf { payload.effective.day.isAfter(fact.position.instant.atZone(timezone).toLocalDate()) }
+            is LedgerEventPayload.CashPay -> cashOwner(fact.id).takeIf { payload.amount == RecordedAmount.Pending || payload.amount is RecordedAmount.Known && payload.booking == null && payload.amount.currency != exchange.initial.code }
+            is LedgerEventPayload.CashRefund -> entitlement?.let(::entitlementOwner) ?: cashOwner(payload.payment)
+            is MerchantCredit -> payload.subscription
+            is MerchantSpend -> entitlement?.let(::entitlementOwner)
+            is MerchantExpire -> merchantBalances[payload.credit]?.subscription
+            else -> null
+        } ?: continue
+        if (subscriptions[owner]?.removed != false) continue
+        val plan = (payload as? LedgerEventPayload.PlanSchedule)?.plan ?: entitlement?.let { entitlements[it]?.definition?.plan }
+        put(RecordRef(RecordKind.FACT, fact.id.value), ledgerJson.encodeToJsonElement(LedgerFactHistoryRecord(owner.value,
+            entitlement?.value, plan?.let { plans[it]?.name }, LedgerEventCodec.encode(fact.id, payload))).jsonObject)
+    }
+}
 
 internal fun recordDiffs(before: Map<RecordRef, JsonObject>, after: Map<RecordRef, JsonObject>): List<RecordDiff> =
     (before.keys + after.keys).filter { before[it] != after[it] }.sortedWith(compareBy({ it.kind.ordinal }, { it.id })).map { record ->

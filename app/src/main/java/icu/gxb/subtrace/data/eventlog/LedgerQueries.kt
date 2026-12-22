@@ -22,7 +22,7 @@ internal data class PriceIncrease(val plan: LedgerId, val day: Long, val previou
     val fact: LedgerId)
 
 @Serializable
-internal enum class LedgerNoticeKind { RENEWAL, ESTIMATED_RENEWAL, EXPIRY, TRIAL_END, FIRST_CHARGE, GRACE_END, ADDON_END, PRICE_INCREASE, SERVICE_START, PAUSE_END, PLAN_CHANGE }
+internal enum class LedgerNoticeKind { RENEWAL, ESTIMATED_RENEWAL, EXPIRY, TRIAL_END, FIRST_CHARGE, GRACE_END, ADDON_END, PRICE_INCREASE, SERVICE_START, PAUSE_END, PLAN_CHANGE, CASH_PENDING }
 internal data class LedgerNotice(val subscription: LedgerId, val fact: LedgerId, val version: LedgerId, val day: Long, val kind: LedgerNoticeKind)
 
 internal class LedgerQueries(private val ledger: CompiledLedger) {
@@ -168,6 +168,14 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
                 if (!paid) trial.firstChargeDate?.takeIf { it.day.toEpochDay() >= today - 7 }
                     ?.let { add(notice(timeline.subscription, timeline.id, it.day.toEpochDay(), LedgerNoticeKind.FIRST_CHARGE)) }
             }
+        }
+        for (cash in ledger.cash.values) {
+            val owner = cash.subscription ?: continue
+            val subscription = ledger.subscriptions[owner] ?: continue
+            if (subscription.archived || subscription.removed || cash.original != RecordedAmount.Pending) continue
+            val event = ledger.facts.facts.getValue(cash.id).payload as LedgerEventPayload.CashPay
+            val day = event.pendingReminder?.day?.toEpochDay() ?: continue
+            add(notice(owner, cash.id, day, LedgerNoticeKind.CASH_PENDING))
         }
         for (price in priceIncreases()) if (price.day >= today - 7) {
             val plan = ledger.plans.getValue(price.plan)

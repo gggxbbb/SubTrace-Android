@@ -230,7 +230,7 @@ internal class LedgerProjection(val state: CompiledFacts) {
             val definition = when (val payload = fact.payload) {
                 is LedgerEventPayload.EntitlementGrant -> EntitlementDefinition(fact.id, payload.subscription, payload.plan,
                     EntitlementSource.GRANT, payload.start.day.toEpochDay(), payload.end?.day?.toEpochDay(), payload.kind,
-                    payload.coverage, payload.term, payload.anchor)
+                    payload.coverage, payload.term, payload.anchor, payload.declaredAmount)
                 is LedgerEventPayload.EntitlementHold -> EntitlementDefinition(fact.id, payload.subscription, payload.plan,
                     EntitlementSource.HOLD, (payload.start?.day ?: minOf(payload.registeredOn.day, payload.end.day)).toEpochDay(),
                     payload.end.day.toEpochDay(), EntitlementKind.FINITE, payload.coverage, declaredAmount = payload.amount,
@@ -252,7 +252,8 @@ internal class LedgerProjection(val state: CompiledFacts) {
             when (val payload = fact.payload) {
                 is LedgerEventPayload.EntitlementEnd -> {
                     require(matchesVersion(state.facts[payload.entitlement]?.version, payload.expected) && payload.entitlement in definitions) { "结束权益的版本已改变" }
-                    require(ends.put(payload.entitlement, payload.on.day.toEpochDay()) == null) { "同一权益重复结束" }
+                    val definition = definitions.getValue(payload.entitlement)
+                    require(ends.put(payload.entitlement, maxOf(definition.start, payload.on.day.toEpochDay())) == null) { "同一权益重复结束" }
                 }
                 is LedgerEventPayload.EntitlementChange -> {
                     val target = requireNotNull(definitions[payload.target]) { "找不到升级目标权益" }

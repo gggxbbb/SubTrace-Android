@@ -11,6 +11,7 @@ import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionIcon
 import icu.gxb.subtrace.domain.SubscriptionStatus
+import icu.gxb.subtrace.domain.UpgradeCompensationMethod
 import icu.gxb.subtrace.domain.domainFieldTemplate
 import icu.gxb.subtrace.platform.newId
 import java.math.RoundingMode
@@ -157,9 +158,10 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
             val coverage = ledger.entitlements[id]?.definition?.coverage ?: CoverageKind.PRIMARY
             LedgerEventPayload.EntitlementGrant(LedgerId(subscription.id), plan,
                 if (payment.lifetime) EntitlementKind.LIFETIME else EntitlementKind.FINITE, date(payment.startDay), payment.endDay?.let(::date), term,
-                coverage = coverage)
+                coverage = coverage, adjustmentReason = if (payment.upgrade?.compensationMethod == UpgradeCompensationMethod.DAYS) "商户折算时长" else null)
         }
-        if (old == null || old.startDay != payment.startDay || old.endDay != payment.endDay || old.planName != payment.planName || old.term != payment.term || old.lifetime != payment.lifetime || old.onlyExpiry != payment.onlyExpiry) {
+        if (old == null || old.startDay != payment.startDay || old.endDay != payment.endDay || old.planName != payment.planName || old.term != payment.term || old.lifetime != payment.lifetime || old.onlyExpiry != payment.onlyExpiry ||
+            old.upgrade?.compensationMethod != payment.upgrade?.compensationMethod) {
             replace(previous, payload, id)
         }
     }
@@ -193,10 +195,21 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         }
         val previousChange = current { it is LedgerEventPayload.EntitlementChange && it.target == entitlement }
         val upgrade = payment.upgrade
+        val previousPayment = screen.payments[payment.id]
         if (upgrade == null) void(previousChange) else {
+            if (previousPayment?.upgrade == upgrade && previousPayment?.startDay == payment.startDay) return
             val source = requireNotNull(upgrade.sourcePaymentId) { "请选择原服务记录" }
-            val credit = upgrade.merchantCredit?.let { UpgradeCompensation.MoneyCredit(amount(it), booking(it)) } ?: UpgradeCompensation.None
-            replace(previousChange, LedgerEventPayload.EntitlementChange(listOf(LedgerId(source)), entitlement, date(payment.startDay), credit))
+            val sources = (listOf(source) + upgrade.additionalSources).map(::LedgerId)
+            val existingCredit = (previousChange?.payload as? LedgerEventPayload.EntitlementChange)?.compensation.takeIf { previousPayment?.upgrade == upgrade }
+            val credit = existingCredit ?: when (upgrade.compensationMethod) {
+                UpgradeCompensationMethod.MONEY -> requireNotNull(upgrade.merchantCredit) { "请填写商户抵扣金额" }.let { UpgradeCompensation.MoneyCredit(amount(it), booking(it)) }
+                UpgradeCompensationMethod.DAYS -> UpgradeCompensation.DaysCredit(requireNotNull(upgrade.compensatedDays) { "请填写折算天数" },
+                    upgrade.merchantCredit?.let(::amount), upgrade.merchantCredit?.let(::booking), upgrade.referencePrice?.let(::amount),
+                    upgrade.referencePrice?.let(::booking), upgrade.resetRenewalAnchor)
+                UpgradeCompensationMethod.NONE -> UpgradeCompensation.None
+                UpgradeCompensationMethod.UNKNOWN -> UpgradeCompensation.MoneyCredit(RecordedAmount.Pending)
+            }
+            replace(previousChange, LedgerEventPayload.EntitlementChange(sources, entitlement, date(payment.startDay), credit))
         }
     }
 

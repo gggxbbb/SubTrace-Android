@@ -41,6 +41,7 @@ import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.PlanPeriods
 import icu.gxb.subtrace.domain.PlanUpgrade
+import icu.gxb.subtrace.domain.UpgradeCompensationMethod
 import icu.gxb.subtrace.domain.ServiceTerm
 import icu.gxb.subtrace.domain.currencyFractionDigits
 import icu.gxb.subtrace.domain.enteredDecimal
@@ -109,11 +110,17 @@ internal fun PaymentDetail(
             }
             if (payment.note.isNotEmpty()) DetailLine("备注", payment.note)
         }
-        if (change != null && (change.cost != null || change.transfer != null || change.loss?.signum() == 1 ||
-                change.discount?.signum() == 1 || payment.upgrade?.merchantCredit != null)) FormGroup("升级明细") {
-            payment.upgrade?.merchantCredit?.let { DetailLine("商户抵扣", moneyText(it)) }
-            change.transfer?.let { DetailLine("旧权益转入成本", displayAmount(state.fx.display(it), state.fx.baseCurrency)) }
-            change.loss?.takeIf { it.signum() != 0 }?.let { DetailLine("升级未抵扣成本", displayAmount(state.fx.display(it), state.fx.baseCurrency)) }
+        if (change != null && payment.upgrade != null) FormGroup("升级明细") {
+            val upgrade = payment.upgrade
+            DetailLine("折算补偿方式", compensationMethodText(upgrade.compensationMethod))
+            upgrade.compensatedDays?.let { DetailLine("折算时长", "$it 天") }
+            upgrade.referencePrice?.let { DetailLine("新套餐标准周期价", moneyText(it)) }
+            if (upgrade.compensationMethod == UpgradeCompensationMethod.DAYS) {
+                DetailLine("续费日期规则", if (upgrade.resetRenewalAnchor) "按延长后到期日" else "保持原计费周期")
+            }
+            upgrade.merchantCredit?.let { DetailLine("商户抵扣", moneyText(it)) }
+            DetailLine("旧权益转入成本", change.transfer?.let { displayAmount(state.fx.display(it), state.fx.baseCurrency) } ?: "金额未知")
+            DetailLine("升级未抵扣成本", change.loss?.let { displayAmount(state.fx.display(it), state.fx.baseCurrency) } ?: "金额未知")
             change.discount?.takeIf { it.signum() > 0 }?.let { DetailLine("商户额外优惠", displayAmount(state.fx.display(it), state.fx.baseCurrency)) }
             change.cost?.let { DetailLine("新套餐成本", displayAmount(state.fx.display(it), state.fx.baseCurrency)) }
         }
@@ -145,6 +152,13 @@ internal fun PaymentDetail(
             }
             rechain = false
     }
+}
+
+internal fun compensationMethodText(method: UpgradeCompensationMethod): String = when (method) {
+    UpgradeCompensationMethod.MONEY -> "金额抵扣"
+    UpgradeCompensationMethod.DAYS -> "折算时长"
+    UpgradeCompensationMethod.NONE -> "无补偿"
+    UpgradeCompensationMethod.UNKNOWN -> "补偿金额未知"
 }
 
 @Composable
@@ -187,9 +201,18 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     var currency by rememberSaveable(id) { mutableStateOf(payment?.amount?.currency ?: suggestion?.currency ?: state.fx.baseCurrency) }
     var base by rememberSaveable(id) { mutableStateOf(payment?.amount?.let(state.fx::inputBase).orEmpty()) }
     val previousCredit = originalChange?.merchantCredit
+    var compensationMethod by rememberSaveable(id) { mutableStateOf(originalChange?.compensationMethod) }
+    var compensatedDays by rememberSaveable(id) { mutableStateOf(originalChange?.compensatedDays?.toString().orEmpty()) }
+    var resetRenewalAnchor by rememberSaveable(id) { mutableStateOf(originalChange?.resetRenewalAnchor ?: false) }
+    var onlyCompensatedDuration by rememberSaveable(id) { mutableStateOf(originalChange?.compensationMethod == UpgradeCompensationMethod.DAYS &&
+        payment?.paidDay == null && payment?.let { row -> row.endDay?.let { it - row.startDay } } == originalChange?.compensatedDays?.toLong()) }
     var credit by rememberSaveable(id) { mutableStateOf(previousCredit?.amount.orEmpty()) }
     var creditCurrency by rememberSaveable(id) { mutableStateOf(previousCredit?.currency ?: currency) }
     var creditBase by rememberSaveable(id) { mutableStateOf(previousCredit?.let(state.fx::inputBase).orEmpty()) }
+    val previousReference = originalChange?.referencePrice
+    var referencePrice by rememberSaveable(id) { mutableStateOf(previousReference?.amount.orEmpty()) }
+    var referenceCurrency by rememberSaveable(id) { mutableStateOf(previousReference?.currency ?: currency) }
+    var referenceBase by rememberSaveable(id) { mutableStateOf(previousReference?.let(state.fx::inputBase).orEmpty()) }
     var invoice by rememberSaveable(id) { mutableStateOf("") }
     var showInvoice by rememberSaveable(id) { mutableStateOf(false) }
     val originalRefund = payment?.refund
@@ -205,7 +228,13 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val candidatePlan = if (upgrading || planNameEdited) nextPlan.trim().ifBlank { subscription.name } else ordinaryPlan
     val recommendation = if (endOverride == null && !lifetime) Billing.renewalEnd(subscription, related.filterNot { it.id == entryId }, start,
         if (upgrading) selected?.planName else candidatePlan, termUnit?.let { ServiceTerm(it, termCount) }, upgrading, selected?.paymentId) else null
-    val selectedEnd = endOverride ?: recommendation
+    val dayCredit = upgrading && compensationMethod == UpgradeCompensationMethod.DAYS
+    val creditDays = compensatedDays.toIntOrNull()?.takeIf { it > 0 && it <= java.time.LocalDate.of(9999, 12, 31).toEpochDay() - start }
+    val nominalEnd = termUnit?.let { Billing.advance(start, it, termCount) }
+    val calculatedEnd = if (dayCredit && creditDays != null && nominalEnd != null) {
+        (if (onlyCompensatedDuration) start else nominalEnd) + creditDays
+    } else null
+    val selectedEnd = if (dayCredit) calculatedEnd ?: endOverride ?: recommendation else endOverride ?: recommendation
     val onlyExpiry = !lifetime && !upgrading && amount.isBlank() && termUnit == null &&
         (payment?.onlyExpiry == true && startOverride == payment.startDay || (payment == null && startOverride == null && previousEnd == null && recommendation == null && renewalDay == null))
     val endError = if (lifetime) "权益结束日须在开始日当天或之后".takeIf { selectedEnd != null && selectedEnd < start }
@@ -219,7 +248,25 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     }
     val planError = "请输入新套餐名称".takeIf { upgrading && nextPlan.isBlank() }
     val moneyError = if (linkedBundle || amount.isBlank()) null else inputError { state.money(amount, currency, base, payment?.amount) }
-    val creditError = if (upgrading && credit.isNotBlank()) inputError { state.money(credit, creditCurrency, creditBase, previousCredit) } else null
+    val compensationError = when {
+        !upgrading -> null
+        compensationMethod == null -> "请选择折算补偿方式"
+        dayCredit && lifetime -> "终身权益不能使用有限时长补偿"
+        dayCredit && creditDays == null -> "折算天数须为正整数"
+        dayCredit && termUnit == null -> "请选择新套餐的标准计费周期"
+        dayCredit && calculatedEnd != null && calculatedEnd > java.time.LocalDate.of(9999, 12, 31).toEpochDay() -> "折算后的到期日期超出支持范围"
+        dayCredit && onlyCompensatedDuration && amount.isNotBlank() && amount.toBigDecimalOrNull()?.signum() != 0 -> "仅领取折算时长时实付金额须为零"
+        dayCredit && onlyCompensatedDuration && refund.isNotBlank() -> "仅领取折算时长时没有现金付款可退款"
+        else -> null
+    }
+    val creditError = when {
+        !upgrading -> null
+        compensationMethod == UpgradeCompensationMethod.MONEY && credit.isBlank() -> "请填写商户抵扣金额"
+        compensationMethod in setOf(UpgradeCompensationMethod.MONEY, UpgradeCompensationMethod.DAYS) && credit.isNotBlank() ->
+            inputError { state.money(credit, creditCurrency, creditBase, previousCredit) }
+        else -> null
+    }
+    val referenceError = if (dayCredit && referencePrice.isNotBlank()) inputError { state.money(referencePrice, referenceCurrency, referenceBase, previousReference) } else null
     val refundDateError = "退款日期须在付款日期当天或之后".takeIf { refund.isNotBlank() && refundDay < paymentDate }
     var confirmedFxDifference by rememberSaveable(id, amount, currency, base, refund, refundCurrency, refundBase) { mutableStateOf(false) }
     var fxDifference: String? = null
@@ -248,11 +295,15 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             endDay = if (lifetime) selectedEnd else payment.endDay, refundDay = recordedRefundDay,
             note = note.trim(), confirmedRefundExcess = confirmedExcess)
         val change = if (upgrading) {
-            PlanUpgrade(requireNotNull(selected).paymentId, previousPlan.trim(), credit.takeIf(String::isNotBlank)?.let {
-                state.money(it, creditCurrency, creditBase, previousCredit)
-            })
+            val method = requireNotNull(compensationMethod)
+            PlanUpgrade(requireNotNull(selected).paymentId, previousPlan.trim(),
+                credit.takeIf { it.isNotBlank() && method in setOf(UpgradeCompensationMethod.MONEY, UpgradeCompensationMethod.DAYS) }?.let {
+                    state.money(it, creditCurrency, creditBase, previousCredit)
+                }, method, creditDays.takeIf { dayCredit }, referencePrice.takeIf { dayCredit && it.isNotBlank() }?.let {
+                    state.money(it, referenceCurrency, referenceBase, previousReference)
+                }, dayCredit && resetRenewalAnchor, originalChange?.additionalSources.orEmpty().takeIf { selected.paymentId == originalChange?.sourcePaymentId }.orEmpty())
         } else null
-        val recordedPaidDay = paidDay ?: paymentDate.takeUnless { lifetime && amount.isBlank() }
+        val recordedPaidDay = if (dayCredit && onlyCompensatedDuration && amount.isBlank() || onlyExpiry) null else paidDay ?: paymentDate.takeUnless { lifetime && amount.isBlank() }
         return Payment(entryId, subscription.id, recordedPaidDay, start, selectedEnd,
             amount.takeIf(String::isNotBlank)?.let { state.money(it, currency, base, payment?.amount) },
             refund = refunded, source = source, note = note.trim(), confirmedRefundExcess = confirmedExcess,
@@ -262,7 +313,8 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     }
     GuardFormBack(id, actions.busy, back, amount, currency, base, refund, refundCurrency, refundBase, source, note,
         paidDay, startOverride, endOverride, termUnit, termCount, upgradeRequested, sourceKey, previousPlanOverride, nextPlan,
-        credit, creditCurrency, creditBase, invoice, lifetime, refundDay)
+        credit, creditCurrency, creditBase, invoice, lifetime, refundDay, compensationMethod, compensatedDays, referencePrice, referenceCurrency,
+        referenceBase, resetRenewalAnchor, onlyCompensatedDuration)
     var review by remember(id) { mutableStateOf<Pair<PlanChangePreview, String>?>(null) }
     fun commit(preview: PlanChangePreview) {
         val text = when {
@@ -339,10 +391,27 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                 }
             }
             if (upgrading) FormGroup {
-                MoneyFields("商户抵扣（可留空）", credit, { credit = it; creditBase = "" }, creditCurrency,
+                Column(errors.field("compensation"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectField<UpgradeCompensationMethod?>("折算补偿方式", compensationMethod,
+                        UpgradeCompensationMethod.entries.filter { !lifetime || it != UpgradeCompensationMethod.DAYS },
+                        { it?.let(::compensationMethodText) ?: "请选择" }) { compensationMethod = it }
+                    if (submitted && compensationError != null) SubscriptionFieldError(compensationError)
+                }
+                if (dayCredit) {
+                    TextField("折算天数", compensatedDays, { compensatedDays = it }, KeyboardType.Number)
+                    MoneyFields("新套餐标准周期价（可留空）", referencePrice, { referencePrice = it; referenceBase = "" }, referenceCurrency,
+                        { referenceCurrency = it; referenceBase = "" }, referenceBase, { referenceBase = it },
+                        currencyLabel = "标准价币种", error = referenceError.takeIf { submitted }, modifier = errors.field("referencePrice"), compactCurrency = true)
+                    FilterChip(onlyCompensatedDuration, onClick = { onlyCompensatedDuration = !onlyCompensatedDuration }, label = { Text("仅领取折算时长") })
+                    SelectField("续费日期规则", resetRenewalAnchor, listOf(false, true),
+                        { if (it) "按延长后到期日" else "保持原计费周期" }) { resetRenewalAnchor = it }
+                    calculatedEnd?.let { DetailLine("折算后到期日", dateText(it)) }
+                }
+                if (compensationMethod == UpgradeCompensationMethod.MONEY || dayCredit) MoneyFields(
+                    if (dayCredit) "商户确认的折算金额（可留空）" else "商户抵扣金额", credit, { credit = it; creditBase = "" }, creditCurrency,
                     { creditCurrency = it; creditBase = "" }, creditBase, { creditBase = it },
                     currencyLabel = "抵扣币种", error = creditError.takeIf { submitted }, modifier = errors.field("credit"), compactCurrency = true)
-                if (amount.isNotBlank()) {
+                if (compensationMethod == UpgradeCompensationMethod.MONEY && amount.isNotBlank()) {
                     TextButton(onClick = { showInvoice = !showInvoice }) { Text("按成交金额计算抵扣") }
                     if (showInvoice) {
                         TextField("抵扣前成交金额（$currency）", invoice, { invoice = it }, KeyboardType.Decimal)
@@ -363,10 +432,11 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     }
                 }
                 if (currentDraft && selected != null && planError == null && sourceError == null && endError == null &&
-                    moneyError == null && refundError == null && creditError == null) {
+                    moneyError == null && refundError == null && compensationError == null && referenceError == null &&
+                    (creditError == null || compensationMethod == UpgradeCompensationMethod.MONEY && credit.isBlank())) {
                     val row = makeRow()
                     val breakdown = Billing.upgradeBreakdown(subscription, related.filterNot { it.id == row.id } + row, row.id)
-                    if (credit.isBlank()) breakdown?.remaining?.takeIf { it.signum() > 0 }?.let { remainder ->
+                    if (compensationMethod == UpgradeCompensationMethod.MONEY && credit.isBlank()) breakdown?.remaining?.takeIf { it.signum() > 0 }?.let { remainder ->
                         val main = state.fx.baseCurrency
                         val suggested = state.fx.display(remainder).setScale(currencyFractionDigits(main), RoundingMode.HALF_UP).toPlainString()
                         TextButton(onClick = { credit = suggested; creditCurrency = main; creditBase = "" }) {
@@ -376,12 +446,13 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     val result = listOfNotNull(
                         "${previousPlan.trim()} 至 ${dateText(start)}",
                         row.upgrade?.merchantCredit?.let { "商户抵扣 ${moneyText(it)}" },
+                        row.upgrade?.compensatedDays?.let { "折算 $it 天" },
                         row.amount?.let { "本次实付 ${moneyText(it)}" },
                         if (lifetime) "${nextPlan.trim()} · ${servicePeriodText(start, selectedEnd)}"
                         else "${nextPlan.trim()} 至 ${dateText(requireNotNull(selectedEnd))}",
                     )
                     DetailLine("升级后", result.joinToString("，"))
-                    breakdown?.cost?.let { DetailLine("新套餐成本", displayAmount(state.fx.display(it), state.fx.baseCurrency)) }
+                    if (creditError == null) breakdown?.cost?.let { DetailLine(if (breakdown.transfer == null) "新套餐已知成本" else "新套餐成本", displayAmount(state.fx.display(it), state.fx.baseCurrency)) }
                 }
             }
         }
@@ -419,6 +490,8 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                 sourceError != null -> "upgradeSource"
                 planError != null -> "plan"
                 moneyError != null -> "money"
+                compensationError != null -> "compensation"
+                referenceError != null -> "referencePrice"
                 creditError != null -> "credit"
                 refundError != null -> "refund"
                 refundDateError != null -> "refundDate"

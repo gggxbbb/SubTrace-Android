@@ -13,6 +13,7 @@ import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.PlanUpgrade
+import icu.gxb.subtrace.domain.UpgradeCompensationMethod
 import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.domain.ServiceTerm
 import icu.gxb.subtrace.domain.Subscription
@@ -109,8 +110,19 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
         val change = facts.mapNotNull { it.payload as? LedgerEventPayload.EntitlementChange }.firstOrNull { it.target == timeline.id }
         val upgrade = change?.let {
             val source = ledger.entitlements.getValue(it.sources.first())
-            val credit = it.compensation as? UpgradeCompensation.MoneyCredit
-            PlanUpgrade(source.id.value, ledger.plans.getValue(source.definition.plan).name, credit?.let { value -> money(value.amount, value.booking) })
+            val name = ledger.plans.getValue(source.definition.plan).name
+            val additional = it.sources.drop(1).map(LedgerId::value)
+            when (val credit = it.compensation) {
+                is UpgradeCompensation.MoneyCredit -> {
+                    val value = money(credit.amount, credit.booking)
+                    PlanUpgrade(source.id.value, name, value, if (value != null) UpgradeCompensationMethod.MONEY else UpgradeCompensationMethod.UNKNOWN,
+                        additionalSources = additional)
+                }
+                is UpgradeCompensation.DaysCredit -> PlanUpgrade(source.id.value, name, credit.confirmedValue?.let { value -> money(value, credit.booking) },
+                    UpgradeCompensationMethod.DAYS, credit.days, credit.referencePrice?.let { value -> money(value, credit.referenceBooking) },
+                    credit.resetRenewalAnchor, additional)
+                UpgradeCompensation.None -> PlanUpgrade(source.id.value, name, compensationMethod = UpgradeCompensationMethod.NONE, additionalSources = additional)
+            }
         }
         val source = if (purchase != null) PaymentSource.BUNDLE else when (payload?.source) {
             CashSource.AUTOMATIC -> PaymentSource.AUTO
@@ -118,7 +130,7 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             else -> PaymentSource.MANUAL
         }
         val plan = ledger.plans.getValue(definition.plan)
-        return Payment(timeline.id.value, timeline.subscription.value, payment?.on ?: definition.start.takeUnless { timeline.lifetime },
+        return Payment(timeline.id.value, timeline.subscription.value, payment?.on,
             definition.start, timeline.plannedEnd, amount, refundPayload?.let { money(it.amount, it.booking) }, source,
             bundleId = purchase?.purchase?.value?.takeIf { purchase.bundle !in dissolved }, note = payload?.note.orEmpty(),
             bundleWeight = member?.weight?.let { Money(it.value, "CNY") }, bundleFixed = member?.fixed?.let { money(it, null) },

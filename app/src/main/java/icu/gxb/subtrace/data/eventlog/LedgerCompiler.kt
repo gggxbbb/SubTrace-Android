@@ -394,7 +394,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
             UpgradeCompensation.None -> LedgerValue.ZERO
             is UpgradeCompensation.MoneyCredit -> exchange.value(id, credit.amount, credit.booking)
             is UpgradeCompensation.DaysCredit -> if (credit.confirmedValue != null) exchange.value(id, credit.confirmedValue, credit.booking)
-                else dayCredit(id, target, day, credit.days)
+                else dayCredit(id, target, day, credit)
         }
         val transfer = if (merchant.complete && merchant.known.signum() == 0) LedgerValue.ZERO
             else if (oldTotal.complete && merchant.complete) LedgerValue(minOf(oldTotal.known, merchant.known))
@@ -407,15 +407,19 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         upgrades.add(LedgerUpgrade(id, change.target, oldTotal, transfer, loss, discount))
     }
 
-    private fun dayCredit(id: LedgerId, timeline: EntitlementTimeline, day: Long, days: Int): LedgerValue {
-        val price = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanPrice)?.let { fact.id to it } }
-            .filter { (_, price) -> price.plan == timeline.definition.plan && price.from.day.toEpochDay() <= day && price.term == timeline.definition.period }
-            .maxByOrNull { it.second.from.day }
-            ?: return LedgerValue.unknown(id, UnknownReason.COMPENSATION)
-        val value = exchange.value(price.first, price.second.amount, price.second.booking)
+    private fun dayCredit(id: LedgerId, timeline: EntitlementTimeline, day: Long, credit: UpgradeCompensation.DaysCredit): LedgerValue {
+        val term = timeline.definition.period ?: return LedgerValue.unknown(id, UnknownReason.COMPENSATION)
+        val reference = credit.referencePrice
+        val value = if (reference != null) exchange.value(id, reference, credit.referenceBooking) else {
+            val price = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanPrice)?.let { fact.id to it } }
+                .filter { (_, price) -> price.plan == timeline.definition.plan && price.from.day.toEpochDay() <= day && price.term == term }
+                .maxByOrNull { it.second.from.day }
+                ?: return LedgerValue.unknown(id, UnknownReason.COMPENSATION)
+            exchange.value(price.first, price.second.amount, price.second.booking)
+        }
         val start = LocalDate.ofEpochDay(timeline.definition.start)
-        val nominalDays = price.second.term.endFrom(start, timeline.definition.anchor).toEpochDay() - timeline.definition.start
-        return LedgerValue(value.known.multiply(BigDecimal.valueOf(days.toLong())).divide(BigDecimal.valueOf(nominalDays), 18, RoundingMode.HALF_UP), value.unknown)
+        val nominalDays = term.endFrom(start, timeline.definition.anchor).toEpochDay() - timeline.definition.start
+        return LedgerValue(value.known.multiply(BigDecimal.valueOf(credit.days.toLong())).divide(BigDecimal.valueOf(nominalDays), 18, RoundingMode.HALF_UP), value.unknown)
     }
 
     private fun remaining(entitlement: LedgerId, day: Long): LedgerValue {

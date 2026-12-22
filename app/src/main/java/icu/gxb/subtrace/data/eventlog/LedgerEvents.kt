@@ -149,7 +149,9 @@ internal sealed interface UpgradeCompensation {
     data class MoneyCredit(val amount: RecordedAmount, val booking: BookingEvidence? = null) : UpgradeCompensation
 
     @Serializable @SerialName("days")
-    data class DaysCredit(val days: Int, val confirmedValue: RecordedAmount? = null, val booking: BookingEvidence? = null) : UpgradeCompensation {
+    data class DaysCredit(val days: Int, val confirmedValue: RecordedAmount? = null, val booking: BookingEvidence? = null,
+        val referencePrice: RecordedAmount.Known? = null, val referenceBooking: BookingEvidence? = null,
+        val resetRenewalAnchor: Boolean = false) : UpgradeCompensation {
         init { require(days > 0) { "折算时长必须大于零" } }
     }
 

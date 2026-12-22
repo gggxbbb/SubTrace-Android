@@ -1,6 +1,7 @@
 package icu.gxb.subtrace.domain
 
 import java.math.BigDecimal
+import java.math.MathContext
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
@@ -23,7 +24,11 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
     val rows = payments.filter { it.subscriptionId == subscription.id }
     private val byId = rows.associateBy(Payment::id)
     private val upgrades = rows.filter { it.upgrade != null }
-    private val successor = upgrades.associateBy { requireNotNull(it.upgrade).sourcePaymentId }
+    private val links = upgrades.flatMap { payment ->
+        val upgrade = requireNotNull(payment.upgrade)
+        (listOf(upgrade.sourcePaymentId) + upgrade.additionalSources).map { it to payment }
+    }
+    private val successor = links.toMap()
 
     fun end(payment: Payment): Long? {
         val cutoff = successor[payment.id]?.startDay ?: return payment.endDay
@@ -61,7 +66,7 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
         val original = current?.lifetime != true && (firstChange == null || (active != null && active.startDay < firstChange))
         val term = active?.term ?: if (original && subscription.mode == TrackingMode.CYCLE)
             ServiceTerm(subscription.cycleUnit, subscription.cycleCount) else null
-        return CurrentPlan(label, term, subscription.standardPrice.takeIf { original })
+        return CurrentPlan(label, term, active?.upgrade?.referencePrice ?: subscription.standardPrice.takeIf { original })
     }
 
     fun renewalAmount(day: Long, requestedPlan: String?): Money? {
@@ -96,7 +101,7 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
             (!payment.onlyExpiry && payment.upgrade == null && payment.paidDay?.let { it <= day } == true))
 
     fun validateUpgrades() {
-        require(successor.size == upgrades.size) { "同一项旧权益只能用于一次折算升级" }
+        require(successor.size == links.size) { "同一项旧权益只能用于一次折算升级" }
         for (payment in upgrades) {
             val change = requireNotNull(payment.upgrade)
             require(!payment.planName.isNullOrBlank() && change.previousPlan.isNotBlank()) { "请填写原套餐与新套餐名称" }
@@ -107,6 +112,18 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
                 val old = byId[change.sourcePaymentId]
                 require(old != null && old.id != payment.id && canSurrender(old, payment.startDay)) { "所选旧权益无法在该日期折算升级" }
             }
+            for (source in change.additionalSources) {
+                val old = byId[source]
+                require(old != null && old.id != payment.id && canSurrender(old, payment.startDay)) { "所选旧权益无法在该日期折算升级" }
+            }
+            when (change.compensationMethod) {
+                UpgradeCompensationMethod.MONEY -> require(change.merchantCredit != null) { "请填写商户抵扣金额" }
+                UpgradeCompensationMethod.DAYS -> {
+                    val days = requireNotNull(change.compensatedDays) { "请填写折算天数" }
+                    require(days > 0 && !payment.lifetime && payment.term != null && requireNotNull(payment.endDay) - payment.startDay >= days) { "折算时长及服务期限无效" }
+                }
+                UpgradeCompensationMethod.NONE, UpgradeCompensationMethod.UNKNOWN -> require(change.merchantCredit == null) { "补偿方式与抵扣金额不一致" }
+            }
         }
         orderedRows()
     }
@@ -114,11 +131,15 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
     private fun orderedRows(): List<Payment> {
         if (upgrades.isEmpty()) return rows
         val result = mutableListOf<Payment>()
-        for (root in rows.filter { it.upgrade?.sourcePaymentId == null }) {
-            var current: Payment? = root
-            while (current != null) {
-                result += current
-                current = successor[current.id]
+        val remaining = links.filter { it.first != null }.groupingBy { it.second.id }.eachCount().toMutableMap()
+        val available = ArrayDeque(rows.filter { it.id !in remaining })
+        while (available.isNotEmpty()) {
+            val payment = available.removeFirst()
+            result.add(payment)
+            successor[payment.id]?.let { target ->
+                val count = remaining.getValue(target.id) - 1
+                remaining[target.id] = count
+                if (count == 0) available.addLast(target)
             }
         }
         require(result.size == rows.size) { "升级关联存在循环、重复或缺少原记录" }
@@ -133,14 +154,25 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
             val cash = payment.amount?.let { if (payment.lifetime) it.base.toBigDecimal() else Billing.paidNet(payment) }
             var cost = cash
             payment.upgrade?.let { change ->
-                val remaining = change.sourcePaymentId?.let(remainder::get)
-                val credit = change.merchantCredit?.base?.toBigDecimal()
-                val transfer = remaining?.max(BigDecimal.ZERO)?.let { if (credit == null) it else it.min(credit) }
+                val sources = listOf(change.sourcePaymentId) + change.additionalSources
+                val prior = sources.map { it?.let(remainder::get) }
+                val remaining = if (prior.all { it != null }) prior.filterNotNull().sumOf { it } else null
+                val credit = when (change.compensationMethod) {
+                    UpgradeCompensationMethod.NONE -> BigDecimal.ZERO
+                    UpgradeCompensationMethod.UNKNOWN -> null
+                    UpgradeCompensationMethod.MONEY -> change.merchantCredit?.base?.toBigDecimal()
+                    UpgradeCompensationMethod.DAYS -> change.merchantCredit?.base?.toBigDecimal() ?: change.referencePrice?.let { price ->
+                        val term = requireNotNull(payment.term)
+                        val nominal = Billing.advance(payment.startDay, term.unit, term.count) - payment.startDay
+                        price.base.toBigDecimal().multiply(requireNotNull(change.compensatedDays).toBigDecimal()).divide(nominal.toBigDecimal(), MathContext.DECIMAL128)
+                    }
+                }
+                val transfer = if (credit?.signum() == 0) BigDecimal.ZERO else if (credit != null && remaining != null) remaining.max(BigDecimal.ZERO).min(credit) else null
                 val loss = if (remaining != null && transfer != null) remaining - transfer else null
                 val discount = if (credit != null && transfer != null) credit - transfer else null
                 if (transfer != null && transfer.signum() > 0) cost = (cash ?: BigDecimal.ZERO) + transfer
                 changes[payment.id] = UpgradeBreakdown(remaining, transfer, loss, discount, cost)
-                if (loss != null && loss.signum() != 0) {
+                if (loss != null && loss.signum() != 0 && change.sourcePaymentId != null) {
                     segments += CostSegment(payment.startDay, payment.startDay + 1, loss,
                         requireNotNull(change.sourcePaymentId), change.previousPlan, upgradeLoss = true)
                 }
@@ -148,12 +180,19 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
             if (payment.lifetime) continue
             val knownCost = cost ?: continue
             val effectiveEnd = requireNotNull(end(payment))
-            val used = if (effectiveEnd > payment.startDay) {
-                val segment = CostSegment(payment.startDay, effectiveEnd, knownCost, payment.id, name(payment),
-                    originalEndDay = requireNotNull(payment.endDay))
-                segments += segment
-                segment.net
-            } else BigDecimal.ZERO
+            val originalEnd = requireNotNull(payment.endDay)
+            var used = BigDecimal.ZERO
+            fun segment(start: Long, finish: Long, value: BigDecimal?) {
+                if (value == null || start >= finish || effectiveEnd <= start) return
+                val segment = CostSegment(start, minOf(effectiveEnd, finish), value, payment.id, name(payment), originalEndDay = finish)
+                segments.add(segment)
+                used += segment.net
+            }
+            if (payment.upgrade?.compensationMethod == UpgradeCompensationMethod.DAYS) {
+                val creditedStart = originalEnd - requireNotNull(payment.upgrade.compensatedDays)
+                segment(payment.startDay, creditedStart, cash)
+                segment(creditedStart, originalEnd, changes.getValue(payment.id).transfer)
+            } else segment(payment.startDay, originalEnd, knownCost)
             if (payment.id in successor) remainder[payment.id] = knownCost - used
         }
         return PlanCosts(segments, changes)
@@ -178,7 +217,8 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
         }
         val term = selectedTerm ?: recordedTerm ?: return null
         if (upgrade || end(last) != start || term != recordedTerm) return Billing.advance(start, term.unit, term.count)
-        var anchor = last.startDay
+        var anchor = if (last.upgrade?.compensationMethod == UpgradeCompensationMethod.DAYS && last.upgrade.resetRenewalAnchor)
+            requireNotNull(last.endDay) else last.startDay
         if (last.upgrade == null) {
             for (earlier in candidates.drop(1)) {
                 if (earlier.endDay != anchor || end(earlier) != anchor) break

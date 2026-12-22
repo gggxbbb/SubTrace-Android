@@ -181,6 +181,11 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
                     }
                     is LedgerEventPayload.CashRefund -> booking(payload.booking)
                     is LedgerEventPayload.PlanPrice -> booking(payload.booking)
+                    is LedgerEventPayload.EntitlementChange -> when (val credit = payload.compensation) {
+                        is UpgradeCompensation.MoneyCredit -> booking(credit.booking)
+                        is UpgradeCompensation.DaysCredit -> { booking(credit.booking); booking(credit.referenceBooking) }
+                        UpgradeCompensation.None -> Unit
+                    }
                     is BundleAllocate -> payload.members.forEach { requireFact(it.price) }
                     is MerchantSpend -> requireFact(payload.credit)
                     is MerchantCredit -> booking(payload.booking)

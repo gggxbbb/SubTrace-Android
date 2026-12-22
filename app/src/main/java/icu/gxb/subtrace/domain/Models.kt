@@ -70,10 +70,18 @@ data class SubscriptionCategory(val id: String, val name: String) {
 data class ServiceTerm(val unit: CycleUnit, val count: Int = 1)
 
 @Serializable
+enum class UpgradeCompensationMethod { MONEY, DAYS, NONE, UNKNOWN }
+
+@Serializable
 data class PlanUpgrade(
     val sourcePaymentId: String?,
     val previousPlan: String,
     val merchantCredit: Money? = null,
+    val compensationMethod: UpgradeCompensationMethod = if (merchantCredit == null) UpgradeCompensationMethod.UNKNOWN else UpgradeCompensationMethod.MONEY,
+    val compensatedDays: Int? = null,
+    val referencePrice: Money? = null,
+    val resetRenewalAnchor: Boolean = false,
+    val additionalSources: List<String> = emptyList(),
 )
 
 @Serializable

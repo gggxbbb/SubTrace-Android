@@ -839,7 +839,13 @@ private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef
             "套餐" to it.planName.orEmpty(),
             "原套餐" to it.upgrade?.previousPlan.orEmpty(),
             "升级生效日" to it.upgrade?.let { _ -> dateText(it.startDay) }.orEmpty(),
+            "折算补偿方式" to it.upgrade?.compensationMethod?.let(::compensationMethodText).orEmpty(),
             "商户抵扣" to it.upgrade?.merchantCredit?.let(::historyMoney).orEmpty(),
+            "折算天数" to it.upgrade?.compensatedDays?.toString().orEmpty(),
+            "新套餐标准周期价" to it.upgrade?.referencePrice?.let(::historyMoney).orEmpty(),
+            "续费日期规则" to it.upgrade?.takeIf { change -> change.compensatedDays != null }?.let { change ->
+                if (change.resetRenewalAnchor) "按延长后到期日" else "保持原计费周期"
+            }.orEmpty(),
             "所选期限" to it.term?.let { term -> "${term.count} ${cycleText(term.unit)}" }.orEmpty(),
             "金额" to (it.amount?.let(::historyMoney) ?: if (it.source == PaymentSource.BUNDLE) "按联合会员分摊条件计算" else ""),
             "退款金额" to it.refund?.let(::historyMoney).orEmpty(),

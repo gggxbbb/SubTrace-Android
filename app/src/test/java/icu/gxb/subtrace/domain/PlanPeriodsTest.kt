@@ -52,11 +52,13 @@ class PlanPeriodsTest {
     }
 
     @Test
-    fun blankCreditCarriesKnownCostAndBlankCashCreatesNoCashAmount() {
+    fun unknownCreditPreservesUnknownTransferAndBlankCashCreatesNoCashAmount() {
         val dates = standard(null, null)
         val result = requireNotNull(Billing.upgradeBreakdown(subscription, listOf(lite, dates), dates.id))
-        amount("50", result.cost)
-        amount("50", result.transfer)
+        amount("50", result.remaining)
+        assertNull(result.cost)
+        assertNull(result.transfer)
+        assertNull(result.loss)
         assertNull(result.discount)
         assertNull(dates.amount)
         val zero = standard("0", "0")
@@ -82,7 +84,7 @@ class PlanPeriodsTest {
         val old = lite.copy(startDay = 0, endDay = 20, paidDay = 0)
         val middle = standard("150", "50").copy(startDay = 10, endDay = 30, paidDay = 9)
         val last = middle.copy(id = "pro", planName = "Pro", paidDay = 20, startDay = 20, endDay = 25,
-            amount = money("75"), upgrade = PlanUpgrade(middle.id, "Standard", null))
+            amount = money("75"), upgrade = PlanUpgrade(middle.id, "Standard", money("100")))
         val separate = old.copy(id = "other", startDay = 5, endDay = 35, amount = money("30"), planName = "附加包")
         val rows = listOf(last, middle, old)
         val ledger = LedgerState(mapOf(subscription.id to subscription), rows.associateBy(Payment::id))
@@ -140,7 +142,7 @@ class PlanPeriodsTest {
     @Test
     fun prepaidRightsCarryTheirEntireCostAndUnpricedRightsRemainSelectable() {
         val future = lite.copy(paidDay = 1, startDay = 20, endDay = 40)
-        val next = standard("10", null).copy(paidDay = 2, startDay = 5, endDay = 15)
+        val next = standard("10", "100").copy(paidDay = 2, startDay = 5, endDay = 15)
         val purchased = listOf(future, next)
         val state = LedgerState(mapOf(subscription.id to subscription), purchased.associateBy(Payment::id))
         Billing.validate(state)

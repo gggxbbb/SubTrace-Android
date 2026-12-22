@@ -44,6 +44,7 @@ import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
+import icu.gxb.subtrace.domain.UpgradeCompensationMethod
 import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.platform.newId
@@ -518,7 +519,9 @@ class SubscriptionFlowTest {
                 enterText("新套餐名称", "Standard")
                 clickText("一年")
                 enterText("本次实付（可留空）", "150")
-                enterText("商户抵扣（可留空）", "50")
+                clickText("折算补偿方式")
+                clickText("金额抵扣")
+                enterText("商户抵扣金额", "50")
                 compose.activityRule.scenario.recreate()
                 waitFor("新套餐成本")
                 clickText("保存")
@@ -539,6 +542,56 @@ class SubscriptionFlowTest {
                 assertEquals(listOf(source), runBlocking { store.state.first() }.payments.values.filter { it.subscriptionId == id })
             } finally {
                 runBlocking { store.update("清理升级验收订阅") { it.copy(subscriptions = it.subscriptions - id,
+                    payments = it.payments.filterValues { entry -> entry.subscriptionId != id }) } }
+            }
+        }
+    }
+
+    @Test
+    fun durationUpgradeSavesTheConfirmedDaysAndSeparatePeriodCosts() {
+        val day = BeijingCalendar.today()
+        val id = newId()
+        val subscription = Subscription(id, "时长折算 ${id.take(8)}", startDay = day, mode = TrackingMode.MANUAL)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            val state = runBlocking { store.state.first() }
+            val source = Payment(newId(), id, day, day, day + 60, state.money("100", state.fx.baseCurrency, null), planName = "Lite")
+            runBlocking {
+                store.update("登记原套餐") { it.copy(subscriptions = it.subscriptions + (id to subscription), payments = it.payments + (source.id to source)) }
+            }
+            try {
+                waitForDirectory()
+                val row = hasText(subscription.name) and hasClickAction()
+                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                compose.onNode(row).performClick()
+                clickText("记一笔")
+                clickText("折算升级")
+                enterText("新套餐名称", "Standard")
+                clickText("一年")
+                enterText("本次实付（可留空）", "300")
+                clickText("折算补偿方式")
+                clickText("折算时长")
+                enterText("折算天数", "60")
+                enterText("新套餐标准周期价（可留空）", "300")
+                waitFor("新套餐成本")
+                clickText("保存")
+                waitFor("记一笔")
+                val entries = runBlocking { store.state.first() }.payments.values.filter { it.subscriptionId == id }
+                val upgraded = entries.single { it.upgrade != null }
+                val compensation = requireNotNull(upgraded.upgrade)
+                assertEquals(UpgradeCompensationMethod.DAYS, compensation.compensationMethod)
+                assertEquals(60, compensation.compensatedDays)
+                assertEquals("300", compensation.referencePrice?.amount)
+                val nominalEnd = java.time.LocalDate.ofEpochDay(day).plusYears(1).toEpochDay()
+                assertEquals(nominalEnd + 60, upgraded.endDay)
+                val result = requireNotNull(Billing.upgradeBreakdown(subscription, entries, upgraded.id))
+                val expectedTransfer = "18000".toBigDecimal().divide((nominalEnd - day).toBigDecimal(), 2, java.math.RoundingMode.HALF_UP)
+                assertEquals(0, expectedTransfer.compareTo(requireNotNull(result.transfer).setScale(2, java.math.RoundingMode.HALF_UP)))
+                clickText("撤销")
+                waitFor("已撤销")
+                assertEquals(listOf(source), runBlocking { store.state.first() }.payments.values.filter { it.subscriptionId == id })
+            } finally {
+                runBlocking { store.update("清理时长折算验收订阅") { it.copy(subscriptions = it.subscriptions - id,
                     payments = it.payments.filterValues { entry -> entry.subscriptionId != id }) } }
             }
         }

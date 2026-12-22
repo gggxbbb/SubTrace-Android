@@ -3,12 +3,17 @@ package icu.gxb.subtrace.data.eventlog
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BundlePart
+import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.Rate
 import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.domain.ServiceTerm
 import icu.gxb.subtrace.domain.TrackingMode
+import icu.gxb.subtrace.domain.UpgradeCompensationMethod
 import icu.gxb.subtrace.domain.money
+import icu.gxb.subtrace.domain.savePayment
 import icu.gxb.subtrace.domain.switchBase
 import icu.gxb.subtrace.platform.newId
 import java.io.File
@@ -62,6 +67,31 @@ class ScreenEventPlannerTest {
         assertEquals(2, compiled.entitlements.size)
         assertEquals(2, state(repository).payments.size)
         assertEquals(bundle.id, state(repository).bundles.values.single().id)
+    }
+
+    @Test fun dayCompensationRoundTripsWithSeparateCashAndExtensionCosts() = runBlocking {
+        val path = folder.root.resolve("day-compensation.jsonl")
+        val writer = LedgerId(newId())
+        val repository = LedgerRepository(path, writer)
+        repository.open()
+        val subscription = Subscription(newId(), "影音", startDay = day, mode = TrackingMode.MANUAL)
+        val source = Payment(newId(), subscription.id, day, day, day + 60, Money("100", "CNY"), planName = "Lite")
+        commit(repository, state(repository).copy(subscriptions = mapOf(subscription.id to subscription), payments = mapOf(source.id to source)))
+        val target = Payment(newId(), subscription.id, day, day, day + 425, Money("300", "CNY"), planName = "Standard",
+            term = ServiceTerm(CycleUnit.YEAR), upgrade = PlanUpgrade(source.id, "Lite", compensationMethod = UpgradeCompensationMethod.DAYS,
+                compensatedDays = 60, referencePrice = Money("300", "CNY"), resetRenewalAnchor = true))
+        commit(repository, state(repository).savePayment(target, null))
+        val reopened = LedgerRepository(path, writer)
+        reopened.open()
+        assertEquals(target, state(reopened).payments.getValue(target.id))
+        val compiled = ready(reopened)
+        val upgrade = compiled.upgrades.single()
+        assertEquals("49.32", upgrade.transferred.known.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString())
+        assertEquals("50.68", upgrade.loss.known.setScale(2, java.math.RoundingMode.HALF_UP).toPlainString())
+        assertEquals("299.18", LedgerQueries(compiled).report(day + 1, day + 365).amortized.known
+            .setScale(2, java.math.RoundingMode.HALF_UP).toPlainString())
+        val extended = LedgerQueries(compiled).report(day + 365, day + 425).amortized
+        assertEquals(0, upgrade.transferred.known.compareTo(extended.known))
     }
 
     @Test fun historicalRateSurvivesDisplayCurrencySwitchAndRateRemoval() = runBlocking {

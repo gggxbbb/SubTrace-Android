@@ -1,5 +1,8 @@
 package icu.gxb.subtrace.data.eventlog
 
+import icu.gxb.subtrace.domain.FieldDefinition
+import icu.gxb.subtrace.domain.FieldTemplate
+import icu.gxb.subtrace.domain.FieldType
 import icu.gxb.subtrace.platform.newId
 import java.io.File
 import java.time.LocalDate
@@ -66,8 +69,8 @@ class LedgerRepositoryTest {
         second.open()
         val common = first.exportBackup(directory.resolve("common.jsonl"))
         val replace = second.previewImport(common, day)
-        assertEquals(LedgerImportKind.DIFFERENT, replace.kind)
-        second.applyImport(second.safetyBackup(replace, directory.resolve("safety.jsonl")))
+        assertEquals(LedgerImportKind.FRESH, replace.kind)
+        second.applyImport(replace)
         val local = LedgerId(newId())
         val remote = LedgerId(newId())
         first.commit(requireNotNull(first.preview("添加分类", day, listOf(event(CategoryCreate(local, "影音"))))))
@@ -84,6 +87,38 @@ class LedgerRepositoryTest {
         second.applyImport(forward)
         assertEquals(ready(first).ledger.facts.head, ready(second).ledger.facts.head)
         assertEquals(ready(first).ledger.categories, ready(second).ledger.categories)
+        val replacement = LedgerRepository(directory.resolve("replacement.jsonl"), LedgerId(newId()))
+        replacement.open()
+        val different = first.previewImport(replacement.exportBackup(directory.resolve("replacement-backup.jsonl")), day)
+        assertEquals(LedgerImportKind.DIFFERENT, different.kind)
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { first.applyImport(different) } }
+        first.applyImport(first.safetyBackup(different, directory.resolve("safety.jsonl")))
+        assertTrue(ready(first).ledger.categories.isEmpty())
+        directory.deleteRecursively()
+        Unit
+    }
+
+    @Test fun historyChecksAFieldValueAgainstItsHistoricalNames() = runBlocking {
+        val directory = File("build/journal-repository-tests/${newId()}").apply { mkdirs() }
+        val repository = LedgerRepository(directory.resolve("ledger.jsonl"), LedgerId(newId()))
+        repository.open()
+        val template = FieldTemplate(newId(), "服务器", listOf(FieldDefinition(newId(), "备注", FieldType.TEXT)))
+        val field = template.fields.single()
+        val defined = event(TemplateDefine(template))
+        val subscription = LedgerId(newId())
+        val saved = requireNotNull(repository.preview("登记服务", day, listOf(defined,
+            event(SubscriptionCreate(subscription, SubscriptionProfile("服务", BusinessDate(day.toString())))),
+            event(TemplateSelect(subscription, template.id)), event(FieldValue(subscription, template.id, field.id, "sample-local-value")))))
+        repository.commit(saved)
+        val labeled = template.copy(fields = listOf(field.copy(name = "API 密钥")))
+        val renamed = event(TemplateEdit(labeled, LedgerId(defined.id)))
+        val labelPreview = requireNotNull(repository.preview("更改字段名称", day, listOf(renamed)))
+        assertEquals(setOf("自定义字段 · API 密钥"), labelPreview.credentials)
+        repository.commit(labelPreview, credentialsConfirmed = true)
+        val reset = requireNotNull(repository.preview("恢复字段名称", day, listOf(event(TemplateEdit(template, LedgerId(renamed.id))))))
+        repository.commit(reset, credentialsConfirmed = true)
+        val backup = repository.exportBackup(directory.resolve("backup.jsonl"))
+        assertEquals(setOf("自定义字段 · API 密钥"), backupCredentials(backup))
         directory.deleteRecursively()
         Unit
     }

@@ -30,9 +30,11 @@ internal fun containsSuspectedCredential(text: String, fieldName: String = ""): 
             val query = url.value.substringBefore('#').substringAfter('?', "")
             urlSensitiveParameter.findAll(query).any { looksLikeCredentialValue(it.groupValues[1]) }
         }) return true
-    return sensitiveFieldName.containsMatchIn(fieldName) && looksLikeCredentialValue(value)
+    return isSensitiveFieldName(fieldName) && looksLikeCredentialValue(value)
 }
 
-private fun looksLikeCredentialValue(value: String): Boolean =
+internal fun isSensitiveFieldName(name: String): Boolean = sensitiveFieldName.containsMatchIn(name)
+
+internal fun looksLikeCredentialValue(value: String): Boolean =
     value.any(Char::isLetterOrDigit) && value.lowercase() !in placeholders &&
         !value.startsWith('<') && !value.startsWith('{')

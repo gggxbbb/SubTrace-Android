@@ -1,6 +1,8 @@
 package icu.gxb.subtrace.data.eventlog
 
 import icu.gxb.subtrace.domain.containsSuspectedCredential
+import icu.gxb.subtrace.domain.isSensitiveFieldName
+import icu.gxb.subtrace.domain.looksLikeCredentialValue
 import icu.gxb.subtrace.platform.newId
 import java.io.File
 import java.io.IOException
@@ -173,7 +175,7 @@ internal class LedgerRepository(
             var conflicts = emptyList<LedgerMergeConflict>()
             var adopted = emptyList<FactAdopt>()
             val prepared = when (kind) {
-                LedgerImportKind.CURRENT, LedgerImportKind.FORWARD, LedgerImportKind.DIFFERENT -> null
+                LedgerImportKind.FRESH, LedgerImportKind.CURRENT, LedgerImportKind.FORWARD, LedgerImportKind.DIFFERENT -> null
                 LedgerImportKind.OLDER -> {
                     val source = requireNotNull(incoming.compiled.facts.head)
                     val ids = base.ledger.facts.facts.keys + incoming.compiled.facts.facts.keys
@@ -308,6 +310,7 @@ private fun credentialsChanged(before: CompiledLedger, after: CompiledLedger): S
         if (previous == fact) continue
         inspect(LedgerEventCodec.encode(fact.id, fact.payload).data, "记录")
     }
+    val historicalNames = fieldNames(before.facts.activeFacts.map { it.payload } + after.facts.activeFacts.map { it.payload })
     for (subscription in after.subscriptions.values) {
         val previous = before.subscriptions[subscription.id]
         for ((template, values) in subscription.fieldValues) {
@@ -315,14 +318,30 @@ private fun credentialsChanged(before: CompiledLedger, after: CompiledLedger): S
                 val definition = after.templates[template]?.fields?.firstOrNull { it.id == field } ?: continue
                 val oldDefinition = before.templates[template]?.fields?.firstOrNull { it.id == field }
                 if (previous?.fieldValues?.get(template)?.get(field) == value && definition == oldDefinition) continue
-                if (containsSuspectedCredential(value, definition.name)) add("自定义字段")
+                for (name in historicalNames[template to field].orEmpty() + definition.name) {
+                    if (containsSuspectedCredential(value, name)) add(fieldCredentialLocation(name))
+                }
             }
         }
     }
 }
 
-private fun backupCredentials(backup: EventBackup): Set<String> = buildSet {
-    val templates = mutableMapOf(icu.gxb.subtrace.domain.domainFieldTemplate.id to icu.gxb.subtrace.domain.domainFieldTemplate)
+internal fun backupCredentials(backup: EventBackup): Set<String> = buildSet {
+    val types = mutableMapOf<LedgerId, String>()
+    val names = mutableMapOf<Pair<String, String>, MutableSet<String>>()
+    val populatedFields = mutableSetOf<Pair<String, String>>()
+    fun record(payload: LedgerEventPayload) {
+        val template = when (payload) {
+            is TemplateDefine -> payload.template
+            is TemplateEdit -> payload.template
+            else -> null
+        }
+        if (template != null) for (field in template.fields) names.getOrPut(template.id to field.id, ::linkedSetOf).add(field.name)
+        if (payload is FieldValue && payload.value?.trim()?.let(::looksLikeCredentialValue) == true) {
+            populatedFields.add(payload.templateId to payload.fieldId)
+        }
+    }
+    record(TemplateDefine(icu.gxb.subtrace.domain.domainFieldTemplate))
     fun inspect(value: JsonElement, name: String) {
         when (value) {
             is JsonObject -> for ((key, child) in value) if (key != "argbZlib") inspect(child, key)
@@ -336,16 +355,33 @@ private fun backupCredentials(backup: EventBackup): Set<String> = buildSet {
             for (event in revision.events) {
                 inspect(event.data, "记录")
                 val payload = LedgerEventCodec.decode(event)
-                when (payload) {
-                    is TemplateDefine -> templates[payload.template.id] = payload.template
-                    is TemplateEdit -> templates[payload.template.id] = payload.template
-                    is FieldValue -> {
-                        val definition = templates[payload.templateId]?.fields?.firstOrNull { it.id == payload.fieldId }
-                        if (definition != null && payload.value != null && containsSuspectedCredential(payload.value, definition.name)) add("历史自定义字段")
-                    }
-                    else -> Unit
+                if (payload is FactCorrect) {
+                    val type = types[payload.target] ?: continue
+                    record(LedgerEventCodec.decode(FactEvent(payload.target.value, type, 1, payload.replacement)))
+                } else if (payload is TemplateDefine || payload is TemplateEdit || payload is FieldValue) {
+                    types[LedgerId(event.id)] = event.type
+                    record(payload)
                 }
             }
         }
     }
+    for (field in populatedFields) for (name in names[field].orEmpty()) {
+        if (isSensitiveFieldName(name)) add(fieldCredentialLocation(name))
+    }
 }
+
+private fun fieldNames(payloads: Sequence<LedgerEventPayload>): Map<Pair<String, String>, Set<String>> {
+    val names = mutableMapOf<Pair<String, String>, MutableSet<String>>()
+    for (payload in sequenceOf(TemplateDefine(icu.gxb.subtrace.domain.domainFieldTemplate)) + payloads) {
+        val template = when (payload) {
+            is TemplateDefine -> payload.template
+            is TemplateEdit -> payload.template
+            else -> continue
+        }
+        for (field in template.fields) names.getOrPut(template.id to field.id, ::linkedSetOf).add(field.name)
+    }
+    return names
+}
+
+private fun fieldCredentialLocation(name: String): String =
+    if (containsSuspectedCredential(name)) "自定义字段" else "自定义字段 · $name"

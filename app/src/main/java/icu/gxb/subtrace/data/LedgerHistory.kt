@@ -15,6 +15,7 @@ import icu.gxb.subtrace.domain.SubscriptionCategory
 import icu.gxb.subtrace.domain.domainFieldTemplate
 import icu.gxb.subtrace.domain.withCategoryIdentities
 import icu.gxb.subtrace.data.eventlog.EventBackup
+import icu.gxb.subtrace.data.eventlog.backupCredentials
 import icu.gxb.subtrace.data.eventlog.LedgerImportPreview
 import icu.gxb.subtrace.data.eventlog.LedgerPreview
 import kotlinx.serialization.Serializable
@@ -116,7 +117,10 @@ class LedgerBackup internal constructor(
         ?.let { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() } ?: 0L
     val revisionCount: Int get() = legacyArchive?.revisions?.size ?: requireNotNull(eventBackup).inspection.revisions.size
     val headId: String? get() = legacyArchive?.headId ?: eventBackup?.inspection?.head
-    internal val credentialLocations: Set<String> = legacyArchive?.let { backupCredentialLocations(it.revisions) }.orEmpty()
+    internal val credentialLocations: Set<String> by lazy {
+        legacyArchive?.let { backupCredentialLocations(it.revisions) }
+            ?: eventBackup?.let(::backupCredentials).orEmpty()
+    }
 }
 
 class ImportPreview internal constructor(

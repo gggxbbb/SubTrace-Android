@@ -55,8 +55,10 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     private suspend fun ready(): RepositoryState.Ready {
         open()
         val result = status.first { it !is RepositoryState.Loading }
-        return result as? RepositoryState.Ready ?: error("账本需要恢复后才能操作")
+        return result as? RepositoryState.Ready ?: throw IOException("账本需要恢复后才能操作")
     }
+
+    suspend fun awaitState(): LedgerState = withContext(Dispatchers.Default) { screen(ready().ledger) }
 
     private fun today(ledger: CompiledLedger) = LocalDate.now(ledger.timezone)
     private fun screen(ledger: CompiledLedger) = ScreenLedgerProjection(ledger, today(ledger).toEpochDay()).state()
@@ -168,6 +170,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         val base = ready()
         val preview = repository.previewImport(requireNotNull(backup.eventBackup) { "请选择新版 JSONL 备份" }, today(base.ledger))
         val kind = when (preview.kind) {
+            LedgerImportKind.FRESH -> ImportKind.FRESH
             LedgerImportKind.CURRENT -> ImportKind.CURRENT
             LedgerImportKind.OLDER -> ImportKind.OLDER
             LedgerImportKind.FORWARD -> ImportKind.NEWER

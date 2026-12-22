@@ -1,6 +1,6 @@
 package icu.gxb.subtrace.data.eventlog
 
-internal enum class LedgerImportKind { CURRENT, FORWARD, OLDER, DIVERGED, DIFFERENT }
+internal enum class LedgerImportKind { FRESH, CURRENT, FORWARD, OLDER, DIVERGED, DIFFERENT }
 internal enum class MergeChoice { LOCAL, INCOMING }
 
 internal data class LedgerMergeConflict(val fact: LedgerId, val local: EffectiveFact?, val incoming: EffectiveFact?)
@@ -22,7 +22,10 @@ internal object LedgerImports {
     fun classify(current: RepositoryState.Ready, incoming: EventBackup): Pair<LedgerImportKind, LedgerId?> {
         val local = current.inspection
         val remote = incoming.inspection
-        if (local.header.ledgerId != remote.header.ledgerId) return LedgerImportKind.DIFFERENT to null
+        if (local.header.ledgerId != remote.header.ledgerId) {
+            val fresh = local.revisions.size == 1 && current.ledger.facts.facts.values.singleOrNull()?.payload is LedgerEventPayload.LedgerInit
+            return (if (fresh) LedgerImportKind.FRESH else LedgerImportKind.DIFFERENT) to null
+        }
         val localVersions = local.revisions.associateBy { it.header.id }
         val remoteVersions = remote.revisions.associateBy { it.header.id }
         val writerSequences = local.revisions.associate { (it.header.writerId to it.header.sequence) to it.header.id }

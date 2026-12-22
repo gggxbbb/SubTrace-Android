@@ -69,6 +69,7 @@ class LedgerStore private constructor(
     val history: Flow<List<Revision>> = eventStore?.history ?: observeHistory { it }
     val snapshot: Flow<LedgerSnapshot> = eventStore?.snapshot ?: observeHistory { LedgerSnapshot(currentRecords().toState(), it) }
     internal val repositoryStatus get() = eventStore?.status
+    internal suspend fun awaitState(): LedgerState = requireNotNull(eventStore).awaitState()
     internal suspend fun retryLoad() = requireNotNull(eventStore).retryLoad()
     internal suspend fun exportRaw(resolver: android.content.ContentResolver, uri: android.net.Uri) = requireNotNull(eventStore).exportRaw(resolver, uri)
     internal suspend fun recoverTail() = requireNotNull(eventStore).recoverTail()

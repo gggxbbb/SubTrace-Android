@@ -123,11 +123,11 @@ class ExchangeWorker(context: Context, parameters: WorkerParameters) : Coroutine
     override suspend fun doWork(): Result = try {
         LedgerStore.open(applicationContext).use { store -> ExchangeUpdates.refresh(store, applicationContext) }
         Result.success()
-    } catch (error: IOException) {
-        android.util.Log.w("SubTrace", "汇率请求失败，将重新尝试", error)
-        Result.retry()
-    } catch (error: IllegalArgumentException) {
-        android.util.Log.w("SubTrace", "汇率配置或响应无效", error)
+    } catch (_: IOException) {
+        android.util.Log.w("SubTrace", "汇率任务读取账本或网络请求失败")
+        if (runAttemptCount < 3) Result.retry() else Result.failure()
+    } catch (_: IllegalArgumentException) {
+        android.util.Log.w("SubTrace", "汇率配置或响应无效")
         Result.failure()
     }
 }

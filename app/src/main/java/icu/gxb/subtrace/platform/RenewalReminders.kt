@@ -54,6 +54,7 @@ import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PlanPeriods
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.Subscription
+import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -61,7 +62,6 @@ import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -167,7 +167,7 @@ class RenewalReminderWorker(context: Context, params: WorkerParameters) : Corout
         RenewalReminders.createChannel(context)
         if (!RenewalReminders.notificationsEnabled(context)) return@withContext Result.success()
 
-        deliveryLock.withLock {
+        val result = deliveryLock.withLock {
             val store = LedgerStore.open(context)
             try {
                 val now = ZonedDateTime.now()
@@ -175,12 +175,16 @@ class RenewalReminderWorker(context: Context, params: WorkerParameters) : Corout
                 val timing = RenewalReminders.timing(context)
                 val scheduledAt = inputData.getLong(RenewalReminders.SCHEDULED_AT, 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
                 val eligibleDay = timing.deliverySlot(now, scheduledAt)?.withZoneSameInstant(BeijingCalendar.zone)?.toLocalDate()?.toEpochDay()
-                publishRenewalNotifications(context, store.state.first(), today, timing, eligibleDay)
+                publishRenewalNotifications(context, store.awaitState(), today, timing, eligibleDay)
+                Result.success()
+            } catch (_: IOException) {
+                android.util.Log.w("SubTrace", "提醒任务无法读取账本")
+                if (runAttemptCount < 3) Result.retry() else Result.failure()
             } finally {
                 store.close()
             }
         }
-        Result.success()
+        result
     }
 
     private companion object {

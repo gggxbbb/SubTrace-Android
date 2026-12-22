@@ -374,6 +374,7 @@ object Billing {
             require(payment.planName == null || payment.planName.isNotBlank()) { "请填写套餐名称" }
             require(payment.term == null || payment.term.count > 0) { "购买期限必须大于零" }
             payment.upgrade?.merchantCredit?.let(::validateMoney)
+            payment.upgrade?.sourceTransfers?.values?.forEach(::validateMoney)
             payment.amount?.let(::validateMoney)
             validateRefund(payment.refund, payment.amount != null)
             validateRefundDay(payment.lifetime, payment.paidDay, payment.refundDay, payment.refund)

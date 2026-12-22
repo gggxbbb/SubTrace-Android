@@ -187,7 +187,10 @@ internal fun PreparedScreenChange.describeEntries(ids: Set<String>): String {
             "服务成本 ${ledgerValueText(LedgerQueries(ledger).entitlementCost(id), currency)}",
             upgrade?.let { "转入 ${amount(it.transferred)}" },
             upgrade?.let { "损失 ${amount(it.loss)}" },
-        ) + allocations + refunds).joinToString(" · ")
+        ) + allocations + refunds + upgrade?.sources.orEmpty().takeIf { it.size > 1 }.orEmpty().map { source ->
+            val old = ledger.entitlements.getValue(source.entitlement)
+            "${ledger.plans.getValue(old.definition.plan).name} ${dateText(old.definition.start)}：剩余 ${amount(source.remaining)}，转入 ${amount(source.transferred)}，损失 ${amount(source.loss)}"
+        }).joinToString(" · ")
     }
     return ids.map(::LedgerId).sortedBy { after.entitlements[it]?.definition?.start ?: before.entitlements[it]?.definition?.start }.joinToString("\n\n") { id ->
         listOfNotNull(describe(before, id)?.let { "原记录　$it" },

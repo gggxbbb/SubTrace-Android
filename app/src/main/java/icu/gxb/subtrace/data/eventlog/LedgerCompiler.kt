@@ -458,15 +458,31 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
             is UpgradeCompensation.DaysCredit -> if (credit.confirmedValue != null) exchange.value(id, credit.confirmedValue, credit.booking)
                 else dayCredit(id, target, day, credit)
         }
-        val transfer = if (merchant.complete && merchant.known.signum() == 0) LedgerValue.ZERO
-            else if (oldTotal.complete && merchant.complete) LedgerValue(minOf(oldTotal.known, merchant.known))
-            else LedgerValue(BigDecimal.ZERO, oldTotal.unknown + merchant.unknown + UnknownValue(id, UnknownReason.COMPENSATION))
-        val loss = if (!transfer.complete) LedgerValue(BigDecimal.ZERO, oldTotal.unknown + transfer.unknown) else oldTotal - transfer
+        val assigned = change.sourceTransfers.associate { allocation -> allocation.source to exchange.value(id, allocation.amount, allocation.booking) }
+        val assignedTotal = assigned.values.totalValue()
+        require(!merchant.complete || !assignedTotal.complete || assignedTotal.known <= merchant.known) { "指定转入金额合计超过商户补偿金额" }
+        var budget = merchant
+        val sources = remainders.map { (source, remainder) ->
+            val explicit = assigned[source]
+            if (explicit?.complete == true && remainder.complete) require(explicit.known <= remainder.known) { "指定转入金额超过旧权益剩余成本" }
+            val limit = explicit ?: budget
+            val transferred = when {
+                limit.complete && limit.known.signum() == 0 || remainder.complete && remainder.known.signum() == 0 -> LedgerValue.ZERO
+                limit.complete && remainder.complete -> LedgerValue(minOf(remainder.known, limit.known))
+                else -> LedgerValue(BigDecimal.ZERO, remainder.unknown + limit.unknown + UnknownValue(id, UnknownReason.COMPENSATION))
+            }
+            if (assigned.isEmpty()) budget = if (budget.complete && transferred.complete) budget - transferred
+                else LedgerValue(BigDecimal.ZERO, budget.unknown + transferred.unknown)
+            val loss = if (!transferred.complete) LedgerValue(BigDecimal.ZERO, remainder.unknown + transferred.unknown) else remainder - transferred
+            LedgerUpgradeSource(source, remainder, transferred, loss)
+        }
+        val transfer = sources.map { it.transferred }.totalValue()
+        val loss = sources.map { it.loss }.totalValue()
         val discount = if (merchant.complete && transfer.complete) LedgerValue(maxOf(BigDecimal.ZERO, merchant.known - transfer.known))
             else LedgerValue(BigDecimal.ZERO, merchant.unknown + transfer.unknown)
         placeEntitlement(change.target, id, transfer, true)
         entries.add(LedgerCostEntry(id, target.subscription, day, loss, AllocationTargetKind.LOSS))
-        upgrades.add(LedgerUpgrade(id, change.target, oldTotal, transfer, loss, discount))
+        upgrades.add(LedgerUpgrade(id, change.target, oldTotal, transfer, loss, discount, sources))
     }
 
     private fun dayCredit(id: LedgerId, timeline: EntitlementTimeline, day: Long, credit: UpgradeCompensation.DaysCredit): LedgerValue {

@@ -462,7 +462,8 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
                 UpgradeCompensationMethod.NONE -> UpgradeCompensation.None
                 UpgradeCompensationMethod.UNKNOWN -> UpgradeCompensation.MoneyCredit(RecordedAmount.Pending)
             }
-            replace(previousChange, LedgerEventPayload.EntitlementChange(sources, entitlement, date(payment.startDay), credit))
+            val sourceTransfers = upgrade.sourceTransfers.map { (sourceId, value) -> UpgradeSourceTransfer(LedgerId(sourceId), amount(value), booking(value)) }
+            replace(previousChange, LedgerEventPayload.EntitlementChange(sources, entitlement, date(payment.startDay), credit, sourceTransfers))
         }
     }
 

@@ -45,7 +45,9 @@ internal data class LedgerAllocation(val fact: LedgerId, val cash: LedgerId, val
     val original: RecordedAmount.Known? = null)
 
 internal data class LedgerUpgrade(val fact: LedgerId, val target: LedgerId, val remaining: LedgerValue,
-    val transferred: LedgerValue, val loss: LedgerValue, val discount: LedgerValue)
+    val transferred: LedgerValue, val loss: LedgerValue, val discount: LedgerValue, val sources: List<LedgerUpgradeSource> = emptyList())
+
+internal data class LedgerUpgradeSource(val entitlement: LedgerId, val remaining: LedgerValue, val transferred: LedgerValue, val loss: LedgerValue)
 
 internal data class LedgerMerchantBalance(val id: LedgerId, val subscription: LedgerId, val on: Long,
     val expires: Long?, val source: CreditSource, val original: RecordedAmount, val balance: LedgerValue,

@@ -124,15 +124,16 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             val source = ledger.entitlements.getValue(it.sources.first())
             val name = ledger.plans.getValue(source.definition.plan).name
             val additional = it.sources.drop(1).map(LedgerId::value)
+            val transfers = it.sourceTransfers.associate { transfer -> transfer.source.value to requireNotNull(money(transfer.amount, transfer.booking)) }
             when (val credit = it.compensation) {
                 is UpgradeCompensation.MoneyCredit -> {
                     val value = money(credit.amount, credit.booking)
                     PlanUpgrade(source.id.value, name, value, if (value != null) UpgradeCompensationMethod.MONEY else UpgradeCompensationMethod.UNKNOWN,
-                        additionalSources = additional)
+                        additionalSources = additional, sourceTransfers = transfers)
                 }
                 is UpgradeCompensation.DaysCredit -> PlanUpgrade(source.id.value, name, credit.confirmedValue?.let { value -> money(value, credit.booking) },
                     UpgradeCompensationMethod.DAYS, credit.days, credit.referencePrice?.let { value -> money(value, credit.referenceBooking) },
-                    credit.resetRenewalAnchor, additional)
+                    credit.resetRenewalAnchor, additional, transfers)
                 UpgradeCompensation.None -> PlanUpgrade(source.id.value, name, compensationMethod = UpgradeCompensationMethod.NONE, additionalSources = additional)
             }
         }

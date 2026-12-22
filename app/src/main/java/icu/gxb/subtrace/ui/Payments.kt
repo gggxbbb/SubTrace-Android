@@ -157,6 +157,11 @@ internal fun PaymentDetail(
             val currencyCode = ledger.exchange.display.code.value
             DetailLine("旧权益转入成本", ledgerValueText(ledger.exchange.displayValue(change.transferred), currencyCode))
             DetailLine("升级未抵扣成本", ledgerValueText(ledger.exchange.displayValue(change.loss), currencyCode))
+            if (change.sources.size > 1) for (part in change.sources) {
+                val old = ledger.entitlements.getValue(part.entitlement)
+                val label = "${ledger.plans.getValue(old.definition.plan).name} · ${dateText(old.definition.start)}"
+                DetailLine(label, "剩余 ${ledgerValueText(ledger.exchange.displayValue(part.remaining), currencyCode)} · 转入 ${ledgerValueText(ledger.exchange.displayValue(part.transferred), currencyCode)} · 损失 ${ledgerValueText(ledger.exchange.displayValue(part.loss), currencyCode)}")
+            }
             if (!change.discount.complete || change.discount.known.signum() > 0) {
                 DetailLine("商户额外优惠", ledgerValueText(ledger.exchange.displayValue(change.discount), currencyCode))
             }
@@ -235,6 +240,20 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     var additionalSourceKeys by rememberSaveable(id) { mutableStateOf(ArrayList(originalChange?.additionalSources.orEmpty())) }
     val additionalOptions = sources.filter { it.paymentId != null && it.paymentId != selected?.paymentId }
     val additionalSources = additionalSourceKeys.filter { key -> additionalOptions.any { it.paymentId == key } }
+    val sourceIds = listOfNotNull(selected?.paymentId) + additionalSources
+    val transferCurrency = state.fx.baseCurrency
+    val previousTransfers = originalChange?.sourceTransfers.orEmpty()
+    val originalTransferInputs = previousTransfers.mapValues { (_, money) ->
+        if (money.currency == transferCurrency) money.amount else state.fx.display(money.base.toBigDecimal())
+            .setScale(currencyFractionDigits(transferCurrency), RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+    }
+    var specifyTransfers by rememberSaveable(id) { mutableStateOf(previousTransfers.isNotEmpty()) }
+    var transferInputs by rememberSaveable(id) { mutableStateOf(HashMap(originalTransferInputs)) }
+    fun sourceTransfers() = sourceIds.associateWith { source ->
+        val input = transferInputs[source].orEmpty()
+        previousTransfers[source]?.takeIf { input == originalTransferInputs[source] }
+            ?: state.money(input, transferCurrency, "")
+    }
     val periods = remember(subscription, primaryRelated) { PlanPeriods(subscription, primaryRelated) }
     val originalPlanName = payment?.let(periods::explicitName).orEmpty()
     val trial = renewalProof?.takeIf { it.kind == LedgerNoticeKind.FIRST_CHARGE }?.let {
@@ -343,6 +362,8 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             inputError { state.money(credit, creditCurrency, creditBase, previousCredit) }
         else -> null
     }
+    val manualTransfers = upgrading && specifyTransfers && sourceIds.size > 1 && compensationMethod in setOf(UpgradeCompensationMethod.MONEY, UpgradeCompensationMethod.DAYS)
+    val transferError = if (manualTransfers) inputError { sourceTransfers() } else null
     val referenceError = if (dayCredit && referencePrice.isNotBlank()) inputError { state.money(referencePrice, referenceCurrency, referenceBase, previousReference) } else null
     val refundDateError = "退款日期须在付款日期当天或之后".takeIf { refund.isNotBlank() && refundDay < paymentDate }
     var confirmedFxDifference by rememberSaveable(id, amount, currency, base, refund, refundCurrency, refundBase) { mutableStateOf(false) }
@@ -378,7 +399,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     state.money(it, creditCurrency, creditBase, previousCredit)
                 }, method, creditDays.takeIf { dayCredit }, referencePrice.takeIf { dayCredit && it.isNotBlank() }?.let {
                     state.money(it, referenceCurrency, referenceBase, previousReference)
-                }, dayCredit && resetRenewalAnchor, additionalSources)
+                }, dayCredit && resetRenewalAnchor, additionalSources, if (manualTransfers) sourceTransfers() else emptyMap())
         } else null
         val cash = if (onlyExpiry || dayCredit && onlyCompensatedDuration && amount.isBlank()) null else actualCash()
         return Payment(entryId, subscription.id, cash?.paidDay, start, selectedEnd,
@@ -392,7 +413,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     GuardFormBack(id, actions.busy, back, amount, currency, base, refund, refundCurrency, refundBase, source, note,
         paidDay, startOverride, endOverride, termUnit, termCount, upgradeRequested, sourceKey, previousPlanOverride, nextPlan,
         credit, creditCurrency, creditBase, invoice, lifetime, refundDay, compensationMethod, compensatedDays, referencePrice, referenceCurrency,
-        referenceBase, resetRenewalAnchor, onlyCompensatedDuration, additionalSourceKeys, cashMode, pendingReminder)
+        referenceBase, resetRenewalAnchor, onlyCompensatedDuration, additionalSourceKeys, cashMode, pendingReminder, specifyTransfers, transferInputs)
     var review by remember(id) { mutableStateOf<Pair<PreparedScreenChange, String>?>(null) }
     val operation = when {
         payment != null -> "编辑服务记录"
@@ -408,7 +429,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             }
         }, transform = preview::applyTo)
     val liveRow = if (upgrading && currentDraft && sourceError == null && planError == null && endError == null &&
-        moneyError == null && refundError == null && refundDateError == null && compensationError == null && referenceError == null && creditError == null) makeRow() else null
+        moneyError == null && refundError == null && refundDateError == null && compensationError == null && referenceError == null && creditError == null && transferError == null) makeRow() else null
     var livePrepared by remember(state, compiled, liveRow) { mutableStateOf<PreparedScreenChange?>(null) }
     var liveError by remember(state, compiled, liveRow) { mutableStateOf<String?>(null) }
     LaunchedEffect(state, compiled, liveRow) {
@@ -526,6 +547,22 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     if (dayCredit) "商户确认的折算金额（可留空）" else "商户抵扣金额", credit, { credit = it; creditBase = "" }, creditCurrency,
                     { creditCurrency = it; creditBase = "" }, creditBase, { creditBase = it },
                     currencyLabel = "抵扣币种", error = creditError.takeIf { submitted }, modifier = errors.field("credit"), compactCurrency = true)
+                if (sourceIds.size > 1 && compensationMethod in setOf(UpgradeCompensationMethod.MONEY, UpgradeCompensationMethod.DAYS)) {
+                    Column(errors.field("sourceTransfers"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SelectField("旧权益转入分配", specifyTransfers, listOf(false, true),
+                            { if (it) "分别指定转入金额" else "按所选权益顺序分配" }) { specifyTransfers = it }
+                        for (key in sourceIds) {
+                            val item = sources.first { it.paymentId == key }
+                            val title = "${item.planName} · ${dateText(item.startDay)}"
+                            val remaining = compiled?.let { LedgerQueries(it).remainingCost(LedgerId(key), start) }
+                            if (remaining != null) DetailLine(title, "剩余 ${ledgerValueText(remaining, transferCurrency)}")
+                            if (specifyTransfers) TextField("$title 转入金额（$transferCurrency）", transferInputs[key].orEmpty(), { value ->
+                                transferInputs = HashMap(transferInputs + (key to value))
+                            }, KeyboardType.Decimal)
+                        }
+                        if (submitted && transferError != null) SubscriptionFieldError(transferError)
+                    }
+                }
                 if (compensationMethod == UpgradeCompensationMethod.MONEY && amount.isNotBlank()) {
                     TextButton(onClick = { showInvoice = !showInvoice }) { Text("按成交金额计算抵扣") }
                     if (showInvoice) {
@@ -547,7 +584,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     }
                 }
                 if (currentDraft && selected != null && planError == null && sourceError == null && endError == null &&
-                    moneyError == null && refundError == null && compensationError == null && referenceError == null &&
+                    moneyError == null && refundError == null && compensationError == null && referenceError == null && transferError == null &&
                     (creditError == null || compensationMethod == UpgradeCompensationMethod.MONEY && credit.isBlank())) {
                     val row = makeRow()
                     if (compensationMethod == UpgradeCompensationMethod.MONEY && credit.isBlank() && compiled != null) {
@@ -621,6 +658,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                 compensationError != null -> "compensation"
                 referenceError != null -> "referencePrice"
                 creditError != null -> "credit"
+                transferError != null -> "sourceTransfers"
                 refundError != null -> "refund"
                 refundDateError != null -> "refundDate"
                 else -> null

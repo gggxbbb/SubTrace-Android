@@ -204,10 +204,13 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
                         booking(payload.booking)
                         historical.plans[payload.plan]?.let { entitlementOwner(it.subscription, it.id) }
                     }
-                    is LedgerEventPayload.EntitlementChange -> when (val credit = payload.compensation) {
-                        is UpgradeCompensation.MoneyCredit -> booking(credit.booking)
-                        is UpgradeCompensation.DaysCredit -> { booking(credit.booking); booking(credit.referenceBooking) }
-                        UpgradeCompensation.None -> Unit
+                    is LedgerEventPayload.EntitlementChange -> {
+                        payload.sourceTransfers.forEach { booking(it.booking) }
+                        when (val credit = payload.compensation) {
+                            is UpgradeCompensation.MoneyCredit -> booking(credit.booking)
+                            is UpgradeCompensation.DaysCredit -> { booking(credit.booking); booking(credit.referenceBooking) }
+                            UpgradeCompensation.None -> Unit
+                        }
                     }
                     is BundleAllocate -> payload.members.forEach { requireFact(it.price) }
                     is MerchantSpend -> { requireFact(payload.credit); requireFact(payload.entitlement); booking(payload.booking) }

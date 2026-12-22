@@ -116,6 +116,7 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
                 val old = byId[source]
                 require(old != null && old.id != payment.id && canSurrender(old, payment.startDay)) { "所选旧权益无法在该日期折算升级" }
             }
+            require(change.sourceTransfers.isEmpty() || change.sourceTransfers.keys == (listOfNotNull(change.sourcePaymentId) + change.additionalSources).toSet()) { "请确认每项旧权益的转入金额" }
             when (change.compensationMethod) {
                 UpgradeCompensationMethod.MONEY -> require(change.merchantCredit != null) { "请填写商户抵扣金额" }
                 UpgradeCompensationMethod.DAYS -> {
@@ -167,7 +168,8 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
                         price.base.toBigDecimal().multiply(requireNotNull(change.compensatedDays).toBigDecimal()).divide(nominal.toBigDecimal(), MathContext.DECIMAL128)
                     }
                 }
-                val transfer = if (credit?.signum() == 0) BigDecimal.ZERO else if (credit != null && remaining != null) remaining.max(BigDecimal.ZERO).min(credit) else null
+                val transfer = if (change.sourceTransfers.isNotEmpty()) change.sourceTransfers.values.sumOf { it.base.toBigDecimal() }.takeIf { remaining != null }
+                    else if (credit?.signum() == 0) BigDecimal.ZERO else if (credit != null && remaining != null) remaining.max(BigDecimal.ZERO).min(credit) else null
                 val loss = if (remaining != null && transfer != null) remaining - transfer else null
                 val discount = if (credit != null && transfer != null) credit - transfer else null
                 if (transfer != null && transfer.signum() > 0) cost = (cash ?: BigDecimal.ZERO) + transfer

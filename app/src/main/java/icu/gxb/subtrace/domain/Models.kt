@@ -92,6 +92,7 @@ data class PlanUpgrade(
     val referencePrice: Money? = null,
     val resetRenewalAnchor: Boolean = false,
     val additionalSources: List<String> = emptyList(),
+    val sourceTransfers: Map<String, Money> = emptyMap(),
 )
 
 @Serializable

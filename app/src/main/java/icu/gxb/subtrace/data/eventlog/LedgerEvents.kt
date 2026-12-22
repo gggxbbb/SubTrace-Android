@@ -162,6 +162,9 @@ internal sealed interface UpgradeCompensation {
 }
 
 @Serializable
+internal data class UpgradeSourceTransfer(val source: LedgerId, val amount: RecordedAmount.Known, val booking: BookingEvidence? = null)
+
+@Serializable
 @JsonClassDiscriminator("kind")
 internal sealed interface AllocationAmount {
     @Serializable @SerialName("full")
@@ -281,8 +284,11 @@ internal sealed interface LedgerEventPayload {
 
     @Serializable @SerialName("entitlement.change")
     data class EntitlementChange(val sources: List<LedgerId>, val target: LedgerId, val on: BusinessDate,
-        val compensation: UpgradeCompensation) : LedgerEventPayload {
-        init { require(sources.isNotEmpty() && sources.distinct().size == sources.size && target !in sources) { "套餐变更的权益来源无效" } }
+        val compensation: UpgradeCompensation, val sourceTransfers: List<UpgradeSourceTransfer> = emptyList()) : LedgerEventPayload {
+        init {
+            require(sources.isNotEmpty() && sources.distinct().size == sources.size && target !in sources) { "套餐变更的权益来源无效" }
+            require(sourceTransfers.isEmpty() || sourceTransfers.map { it.source }.let { ids -> ids.size == sources.size && ids.toSet() == sources.toSet() }) { "请确认每项旧权益的转入金额" }
+        }
     }
 
     @Serializable @SerialName("entitlement.pause")

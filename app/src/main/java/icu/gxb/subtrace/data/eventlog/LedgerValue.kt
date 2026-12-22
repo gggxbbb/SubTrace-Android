@@ -30,6 +30,18 @@ internal data class LedgerValue(val known: BigDecimal, val unknown: Set<UnknownV
 
 internal fun Iterable<LedgerValue>.totalValue(): LedgerValue = fold(LedgerValue.ZERO, LedgerValue::plus)
 
+/** 对实际原币本金累计折算，最后一份消耗包含尾差。 */
+internal fun principalPortion(basis: LedgerValue, original: BigDecimal, before: BigDecimal, after: BigDecimal): LedgerValue {
+    require(original.signum() >= 0 && before.signum() >= 0 && before <= after && after <= original) { "累计本金超出原金额" }
+    if (original.signum() == 0 || before.compareTo(after) == 0) return LedgerValue.ZERO
+    fun cumulative(value: BigDecimal) = when {
+        value.signum() == 0 -> BigDecimal.ZERO
+        value.compareTo(original) == 0 -> basis.known
+        else -> basis.known.multiply(value).divide(original, 18, RoundingMode.HALF_UP)
+    }
+    return LedgerValue(cumulative(after) - cumulative(before), basis.unknown)
+}
+
 internal data class CurrencyPosition(val code: CurrencyCode, val unitsPerDisplay: BigDecimal)
 
 /** 入账依据和显示币种分离，历史资金始终以固定单位计算。 */

@@ -134,7 +134,7 @@ internal fun HistoricalLedgerScreen(actions: LedgerActions, revisionId: String, 
                 ConnectedChoices(listOf("账目", "报表"), section, { it }) { section = it }
             }
             if (section == "报表") {
-                ReportScreen(ledger, compiled, actions, day, openPayment = { show(RecordKind.PAYMENT, it) }, openBundle = {
+                ReportScreen(ledger, compiled, actions, day, openPayment = { show(RecordKind.PAYMENT, it) }, openCashFact = { show(RecordKind.FACT, it) }, openBundle = {
                     show(if (it in ledger.bundles) RecordKind.BUNDLE else RecordKind.BUNDLE_RECEIPT, it)
                 }) { show(RecordKind.SUBSCRIPTION, it) }
             } else {

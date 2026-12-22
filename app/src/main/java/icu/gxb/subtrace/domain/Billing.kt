@@ -363,6 +363,7 @@ object Billing {
             require(id == payment.id && id.isNotBlank()) { "付费记录标识无效" }
             require(payment.subscriptionId in state.subscriptions) { "付费记录所属的订阅不存在" }
             payment.paidDay?.let(::validDay)
+            (payment.cashIssue as? CashIssue.Pending)?.reminderDay?.let(::validDay)
             require(payment.paidDay != null || payment.amount == null) { "请填写付款日期" }
             require(!payment.lifetime || (!payment.onlyExpiry && payment.term == null)) { "终身权益采用独立服务期限" }
             if (payment.onlyExpiry) {

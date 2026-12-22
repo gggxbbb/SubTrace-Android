@@ -36,7 +36,7 @@ internal data class LedgerCash(
 
 internal data class LedgerRefund(val id: LedgerId, val payment: LedgerId, val on: Long,
     val original: RecordedAmount, val value: LedgerValue, val principal: LedgerValue,
-    val exchangeDifference: LedgerValue, val purpose: RefundPurpose, val entitlement: LedgerId?)
+    val exchangeDifference: LedgerValue, val purpose: RefundPurpose, val entitlement: LedgerId?, val owner: LedgerId? = null)
 
 internal data class LedgerCostEntry(val fact: LedgerId, val subscription: LedgerId?, val date: Long,
     val value: LedgerValue, val kind: AllocationTargetKind, val entitlement: LedgerId? = null)
@@ -49,7 +49,8 @@ internal data class LedgerUpgrade(val fact: LedgerId, val target: LedgerId, val 
 
 internal data class LedgerMerchantBalance(val id: LedgerId, val subscription: LedgerId, val on: Long,
     val expires: Long?, val source: CreditSource, val original: RecordedAmount, val balance: LedgerValue,
-    val giftRemaining: RecordedAmount.Known? = null)
+    val giftRemaining: RecordedAmount.Known? = null, val principal: LedgerValue = balance,
+    val remainingOriginal: RecordedAmount.Known? = original as? RecordedAmount.Known)
 
 internal data class CompiledLedger(
     val facts: CompiledFacts,

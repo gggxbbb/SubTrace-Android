@@ -141,6 +141,13 @@ internal data class MerchantSpend(val credit: LedgerId, val entitlement: LedgerI
 @Serializable @SerialName("merchant.expire")
 internal data class MerchantExpire(val credit: LedgerId, val on: BusinessDate) : LedgerEventPayload
 
+@Serializable @SerialName("merchant.withdraw")
+internal data class MerchantWithdraw(val credit: LedgerId, val on: BusinessDate, val amount: RecordedAmount,
+    val booking: BookingEvidence? = null, val principalReduction: DecimalValue? = null,
+    val confirmedExchangeDifference: DecimalValue? = null) : LedgerEventPayload {
+    init { require(principalReduction?.number?.signum() != -1) { "余额提取本金无效" } }
+}
+
 @Serializable @SerialName("bundle.define")
 internal data class BundleDefine(val bundle: LedgerId, val name: String) : LedgerEventPayload {
     init { require(name.isNotBlank()) { "联合会员名称不能为空" } }

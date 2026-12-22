@@ -49,6 +49,8 @@ import icu.gxb.subtrace.data.eventlog.priceOn
 import icu.gxb.subtrace.data.eventlog.LedgerQueries
 import icu.gxb.subtrace.data.eventlog.RemainingDaily
 import icu.gxb.subtrace.data.eventlog.RepositoryState
+import icu.gxb.subtrace.data.eventlog.RefundPurpose
+import icu.gxb.subtrace.data.eventlog.totalValue
 import icu.gxb.subtrace.data.PlanChangePreview
 import icu.gxb.subtrace.data.previewPlanChange
 import icu.gxb.subtrace.domain.Billing
@@ -115,7 +117,14 @@ internal fun SubscriptionDetail(
     val remaining by produceState<List<RemainingDaily>>(emptyList(), compiled, id, today) {
         value = withContext(Dispatchers.Default) { queries.remainingDailySegments(owner, today) }
     }
-    val (shares, personal) = remember(payments) { payments.filter { it.amount != null || it.refund != null }.partition { it.source == PaymentSource.BUNDLE } }
+    val personal = compiled.cash.values.filter { it.subscription == owner && it.bundle == null }
+    val personalIds = personal.mapTo(mutableSetOf()) { it.id }
+    val shares = compiled.allocations.filter { allocation -> compiled.cash[allocation.cash]?.bundle != null &&
+        compiled.entitlements[allocation.destination.reference]?.subscription == owner }
+    val personalRefunds = compiled.refunds.values.filter { refund ->
+        refund.purpose != RefundPurpose.MERCHANT_BALANCE && (refund.payment in personalIds || refund.owner == owner) }
+    val shareRefunds = compiled.refunds.values.filter { refund -> refund.purpose != RefundPurpose.MERCHANT_BALANCE &&
+        shares.any { it.cash == refund.payment && it.destination.reference == refund.entitlement } }
     val currentPlan = Billing.currentPlanDetails(subscription, payments, today)
     val currentPlanId = compiled.entitlements.values.filter { it.subscription == owner && it.activeOn(today) &&
         compiled.plans[it.definition.plan]?.name == currentPlan.name }.maxByOrNull { it.definition.start }?.definition?.plan
@@ -155,8 +164,10 @@ internal fun SubscriptionDetail(
         if (personal.isNotEmpty() || shares.isNotEmpty()) Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (personal.isNotEmpty()) AmountFigure("已记录实付", displayAmount(state.fx.display(personal.sumOf(Billing::paidNet)), state.fx.baseCurrency), large = false)
-                if (shares.isNotEmpty()) AmountFigure("联合会员分摊", displayAmount(state.fx.display(shares.sumOf(Billing::paidNet)), state.fx.baseCurrency), large = false)
+                if (personal.isNotEmpty()) AmountFigure("已记录实付", ledgerValueText(compiled.exchange.displayValue(
+                    personal.map { it.value }.totalValue() - personalRefunds.map { it.value }.totalValue()), state.fx.baseCurrency), large = false)
+                if (shares.isNotEmpty()) AmountFigure("联合会员分摊", ledgerValueText(compiled.exchange.displayValue(
+                    shares.map { it.amount }.totalValue() - shareRefunds.map { it.value }.totalValue()), state.fx.baseCurrency), large = false)
                 todayCost?.let { DetailLine("今日已记录成本", ledgerValueText(it, state.fx.baseCurrency)) }
             }
         }
@@ -170,6 +181,7 @@ internal fun SubscriptionDetail(
             }
             FilledTonalButton(onClick = { history(RecordKind.SUBSCRIPTION, id) }, shapes = ButtonDefaults.shapes()) { Text("修改历史") }
             FilledTonalButton(onClick = { navigate(Screen(Page.ENTITLEMENTS, id)) }, shapes = ButtonDefaults.shapes()) { Text("权益管理") }
+            FilledTonalButton(onClick = { navigate(Screen(Page.FUNDS, id)) }, shapes = ButtonDefaults.shapes()) { Text("资金明细") }
             LinkedAppOpenButton(subscription.linkedPackage)
         }
         FormGroup("服务信息") {
@@ -320,22 +332,26 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     var amount by rememberSaveable(id) { mutableStateOf("") }
     var currency by rememberSaveable(id) { mutableStateOf(state.fx.baseCurrency) }
     var base by rememberSaveable(id) { mutableStateOf("") }
+    var cashMode by rememberSaveable(id) { mutableStateOf<CashEntryMode?>(null) }
+    var pendingReminder by rememberSaveable(id) { mutableStateOf<Long?>(null) }
     var firstSource by rememberSaveable(id) { mutableStateOf(PaymentSource.MANUAL) }
     var plan by rememberLedgerText(id) { originalPlan }
     val editedPlan = plan.trim()
     val planChanged = editedPlan != originalPlan
     val requiredPlan = planRow?.upgrade != null
     val planError = "请输入套餐名称".takeIf { requiredPlan && editedPlan.isEmpty() }
-    val onlyExpiry = !lifetime && startOverride == null && termUnit == null && amount.isBlank()
+    val onlyExpiry = !lifetime && startOverride == null && termUnit == null && amount.isBlank() && cashMode == null
     val nameError = "请输入订阅名称".takeIf { name.isBlank() }
     val endError = if (entryForm && !lifetime) serviceEndError(start, end, onlyExpiry, existing?.expiryDay) else null
-    val moneyError = if (amount.isBlank()) null else inputError { state.money(amount, currency, base) }
+    fun actualCash() = ordinaryCashDraft(state, cashMode, paidDay, amount, currency, base, pendingReminder)
+    val moneyError = inputError { actualCash() }
     val standardError = if (standard.isBlank()) null else inputError { state.money(standard, standardCurrency, standardBase, existing?.standardPrice) }
     val reminderError = inputError { parseReminders(reminderDays) }
     var submitted by rememberSaveable(id) { mutableStateOf(false) }
     val errors = rememberFormErrors(id)
     GuardFormBack(id, actions.busy, back, name, category, linkedPackage, chosenIcon, standard, standardCurrency, standardBase,
-        reminderDays, paidDay, startOverride, endOverride, termUnit, amount, currency, base, firstSource, plan, templateId, fieldValues, lifetime)
+        reminderDays, paidDay, startOverride, endOverride, termUnit, amount, currency, base, firstSource, plan, templateId, fieldValues, lifetime,
+        cashMode, pendingReminder)
     var confirmation by remember(id) { mutableStateOf<Pair<PlanChangePreview, String>?>(null) }
     suspend fun commit(preview: PlanChangePreview) {
         val description = if (existing == null) "新建订阅 ${name.trim()}" else "编辑订阅 ${name.trim()}"
@@ -343,7 +359,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         actions.changed()
         val saved = preview.after.subscriptions.getValue(subscriptionId)
         val rows = preview.after.payments.values.filter { it.subscriptionId == subscriptionId }
-        if (saved.status == SubscriptionStatus.ACTIVE && saved.remindDays.isNotEmpty() && renewalSchedule(saved, rows, today) != null) {
+        if (pendingReminder != null || saved.status == SubscriptionStatus.ACTIVE && saved.remindDays.isNotEmpty() && renewalSchedule(saved, rows, today) != null) {
             actions.requestReminderPermission()
         }
         back()
@@ -360,8 +376,12 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 if (lifetime) DateField("权益开始日期", start) { startOverride = it }
                 else ServiceEndField(end, termUnit, endError.takeIf { submitted }, errors.field("end"),
                     chooseDate = { endOverride = it; termUnit = null }, chooseUnit = { termUnit = it; endOverride = null })
-                MoneyFields("本次实付（可留空）", amount, { amount = it; base = "" }, currency, { currency = it; base = "" },
-                    base, { base = it }, error = moneyError.takeIf { submitted }, modifier = errors.field("money"), compactCurrency = true)
+                MoneyFields("本次实付（可留空）", amount, { amount = it; base = ""; cashMode = null; pendingReminder = null },
+                    currency, { currency = it; base = ""; if (cashMode == CashEntryMode.UNCONVERTED) cashMode = null },
+                    base, { base = it }, error = moneyError.takeIf { submitted }, modifier = errors.field("money"), compactCurrency = true,
+                    showConversion = cashMode != CashEntryMode.UNCONVERTED)
+                CashIssueOptions(amount, currency, cashMode, pendingReminder,
+                    { cashMode = it; if (it != CashEntryMode.PENDING) pendingReminder = null }, { pendingReminder = it })
             }
         }
         SubscriptionTemplateFields(templates, templateId, fieldValues[templateId].orEmpty(),
@@ -373,7 +393,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         if (more) FormGroup {
             if (entryForm) {
                 if (!lifetime) DateField("服务开始日期", startOverride ?: start.takeUnless { onlyExpiry }) { startOverride = it }
-                if (amount.isNotBlank()) {
+                if (amount.isNotBlank() || cashMode != null) {
                     DateField("付款日期", paidDay) { paidDay = it }
                     SelectField("付款来源", firstSource, individualPaymentSources, ::paymentSourceText) { firstSource = it }
                 }
@@ -441,11 +461,11 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 expiryDay = if (legacyDate && !materialize) end else null,
             )
             val entryStart = if (materialize && onlyExpiry) requireNotNull(existing).startDay else start
+            val cash = actualCash()
             val entry = if (existing == null || materialize) Payment(entryId, subscriptionId,
-                paidDay.takeUnless { lifetime && amount.isBlank() }, entryStart, end,
-                amount.takeIf(String::isNotBlank)?.let { state.money(it, currency, base) }, source = firstSource,
+                cash?.paidDay, entryStart, end, cash?.booked, source = firstSource,
                 onlyExpiry = onlyExpiry, term = termUnit?.takeUnless { lifetime }?.let { ServiceTerm(it) },
-                planName = editedPlan.ifBlank { null }, lifetime = lifetime) else null
+                planName = editedPlan.ifBlank { null }, lifetime = lifetime, cashIssue = cash?.cashIssue()) else null
             actions.run {
                 val preview = state.previewPlanChange(subscriptionId) { current ->
                     val saved = current.applyFormCategories(state, listOfNotNull(choice))

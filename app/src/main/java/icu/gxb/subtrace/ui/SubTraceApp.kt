@@ -136,6 +136,7 @@ import icu.gxb.subtrace.data.RevisionReceipt
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.eventlog.RepositoryState
+import icu.gxb.subtrace.data.eventlog.LedgerId
 import icu.gxb.subtrace.data.eventlog.backupPolicy
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.BusinessSettings
@@ -166,6 +167,7 @@ import java.io.IOException
 internal enum class Page(val title: String) {
     SUBSCRIPTIONS("订阅"), SUBSCRIPTION("订阅详情"), EDIT_SUBSCRIPTION("编辑订阅"),
     ENTITLEMENTS("权益管理"),
+    FUNDS("资金明细"),
     PAYMENT("付费详情"), EDIT_PAYMENT("编辑付费"), BUNDLES("联合会员"),
     BUNDLE("联合会员详情"), EDIT_BUNDLE("编辑联合会员"), REPORTS("报表"),
     SETTINGS("设置"), HISTORY("修改历史"), HISTORICAL_LEDGER("历史账本"), CATEGORIES("分类管理"),
@@ -403,7 +405,8 @@ internal fun SubTraceApp(
     val backupDirectory by AutomaticBackups.state(context).collectAsStateWithLifecycle()
     val snackbar = actions.snackbar
     val scope = rememberCoroutineScope()
-    val repositoryState = store.repositoryStatus.collectAsStateWithLifecycle().value
+    val liveRepositoryState = store.repositoryStatus.collectAsStateWithLifecycle()
+    val repositoryState = liveRepositoryState.value
     if (repositoryState !is RepositoryState.Ready) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
@@ -482,16 +485,21 @@ internal fun SubTraceApp(
             home = Page.SUBSCRIPTIONS
             homeInitialized = true
             val id = requestedSubscription.subscriptionId
-            if (proof != null && !compiled.matchesNotice(id, proof)) actions.tell("提醒对应的权益或日期已更新")
+            val validProof = proof != null && compiled.matchesNotice(id, proof)
+            if (proof != null && !validProof) actions.tell("提醒对应的权益或日期已更新")
             val subscription = ledger.subscriptions[id]
             val detail = Screen(Page.SUBSCRIPTION, id)
             val day = requestedSubscription.registerFor
             val register = day != null && compiled.matchesReminder(id, day, proof)
-            val target = if (register) Screen(Page.EDIT_PAYMENT, related = id, renewalDay = day, renewalProof = proof) else detail
+            val target = when {
+                register -> Screen(Page.EDIT_PAYMENT, related = id, renewalDay = day, renewalProof = proof)
+                validProof && proof?.kind == icu.gxb.subtrace.data.eventlog.LedgerNoticeKind.CASH_PENDING -> Screen(Page.FUNDS, id, proof.fact)
+                else -> detail
+            }
             if (subscriptions.last() != target) {
                 while (subscriptions.size > 1) subscriptions.removeAt(subscriptions.lastIndex)
                 if (subscription != null) subscriptions.add(detail)
-                if (register) subscriptions.add(target)
+                if (target != detail) subscriptions.add(target)
             }
             requestHandled()
         }
@@ -716,6 +724,7 @@ internal fun SubTraceApp(
                             val contentKey = if (primaryDetail) "${tabHome.name}-detail" else route.toString()
                             NavEntry(navKey, contentKey = contentKey, metadata = metadata + paneAnimation) {
                                 val ledger = state ?: return@NavEntry
+                                val currentCompiled = (liveRepositoryState.value as? RepositoryState.Ready)?.ledger ?: return@NavEntry
                                 val rootPage = route.page == tabHome
                                 val bottom = padding.calculateBottomPadding()
                                 val listInset = if (rootPage && !bottomNavigation) bottom else 0.dp
@@ -734,7 +743,7 @@ internal fun SubTraceApp(
                                         LocalCredentialNotice provides credentialNotice,
                                     ) {
                                         when (route.page) {
-                                            Page.SUBSCRIPTIONS -> SubscriptionList(repositoryState.ledger, businessDay, selectedId, pages = pages, create = create, compactOverview = compactOverview,
+                                            Page.SUBSCRIPTIONS -> SubscriptionList(currentCompiled, businessDay, selectedId, pages = pages, create = create, compactOverview = compactOverview,
                                                 onPreferencesChanged = { preferences -> actions.updatePresentation("修改订阅列表偏好") { it.copy(directory = preferences) } }) {
                                                 openDetail(Page.SUBSCRIPTION, it)
                                             }
@@ -743,6 +752,7 @@ internal fun SubTraceApp(
                                             }
                                             Page.EDIT_SUBSCRIPTION -> SubscriptionForm(ledger, route.id, actions, back, reminderPermission)
                                             Page.ENTITLEMENTS -> ServiceLifecycleScreen(ledger, route.id, actions)
+                                            Page.FUNDS -> FundsScreen(ledger, route.id, route.related, actions)
                                             Page.PAYMENT -> PaymentDetail(ledger, route.id, actions, navigate, back, showHistory)
                                             Page.EDIT_PAYMENT -> PaymentForm(ledger, route.id, route.related, actions, back,
                                                 route.renewalDay, route.renewalProof)
@@ -751,8 +761,12 @@ internal fun SubTraceApp(
                                                 BundleDetail(ledger, id, actions, navigate, back, showHistory, closeDetail)
                                             }
                                             Page.EDIT_BUNDLE -> BundleForm(ledger, route.id, actions, back)
-                                            Page.REPORTS -> ReportScreen(ledger, repositoryState.ledger, actions, businessDay, pages = pages,
+                                            Page.REPORTS -> ReportScreen(ledger, currentCompiled, actions, businessDay, pages = pages,
                                                 onPeriodLabel = { reportPeriod = it },
+                                                openCashFact = { fact ->
+                                                    val owner = currentCompiled.cashFactOwner(LedgerId(fact))
+                                                    if (owner != null) navigate(Screen(Page.FUNDS, owner.value, fact)) else showHistory(RecordKind.FACT, fact)
+                                                },
                                                 onPreferencesChanged = { preferences -> actions.updatePresentation("修改报表偏好") { it.copy(reports = preferences) } },
                                                 openPayment = { if (it in ledger.payments) navigate(Screen(Page.PAYMENT, it)) else showHistory(RecordKind.PAYMENT, it) },
                                                 openBundle = {

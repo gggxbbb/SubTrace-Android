@@ -114,6 +114,8 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
         schedules[subscription].orEmpty().filter { it.second.from.day.toEpochDay() <= today }
             .maxWithOrNull(compareBy({ it.second.from.day }, { it.first.position }))
 
+    fun billingRuleOn(subscription: LedgerId, day: Long): LedgerEventPayload.PlanSchedule? = effectiveSchedule(subscription, day)?.second
+
     fun estimatedRenewalDate(subscription: LedgerId, today: Long): Long? =
         effectiveSchedule(subscription, today)?.second?.takeIf { it.estimated }
             ?.let { schedule -> schedule.term.endFrom(schedule.anchor.origin.day, schedule.anchor).toEpochDay() }

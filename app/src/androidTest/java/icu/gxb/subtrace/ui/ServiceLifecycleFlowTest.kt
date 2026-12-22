@@ -40,6 +40,58 @@ import org.junit.Test
 class ServiceLifecycleFlowTest {
     @get:Rule val compose = createEmptyComposeRule()
 
+    @Test fun ordinaryPendingPaymentAndTwoRefundsUseOneOriginalCashFact() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        LedgerStore.open(context).use { store ->
+            val today = runBlocking { store.awaitState().businessToday() }
+            val id = newId()
+            val owner = LedgerId(id)
+            val name = "资金验收 ${id.takeLast(8)}"
+            val subscription = Subscription(id, name, startDay = today)
+            runBlocking { store.update("登记资金验收订阅") { it.copy(subscriptions = it.subscriptions + (id to subscription)) } }
+            fun compiled() = runBlocking { store.awaitCompiled() }
+            try {
+                val intent = Intent(context, MainActivity::class.java).putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, id)
+                ActivityScenario.launch<MainActivity>(intent).use {
+                    await("记一笔")
+                    compose.onNodeWithText("记一笔").performScrollTo().performClick()
+                    await("实付金额待确认")
+                    compose.onNodeWithText("实付金额待确认").performScrollTo().performClick()
+                    compose.onNodeWithText("补录提醒日期（可留空）").performScrollTo().performClick()
+                    compose.onNodeWithText("确定").performClick()
+                    compose.onNodeWithText("一个月").performScrollTo().performClick()
+                    compose.onNodeWithText("保存").performClick()
+                    compose.waitUntil(15_000) { compiled().cash.values.any { it.subscription == owner } }
+                    val cash = compiled().cash.values.single { it.subscription == owner }
+                    assertEquals(RecordedAmount.Pending, cash.original)
+                    await("资金明细")
+                    compose.onNodeWithText("资金明细").performScrollTo().performClick()
+                    await("补录金额")
+                    compose.onNodeWithText("补录金额").performScrollTo().performClick()
+                    compose.onNode(hasText("金额状态") and hasClickAction()).performScrollTo().performClick()
+                    compose.onNode(hasText("金额已知") and hasAnyAncestor(isPopup())).performClick()
+                    compose.onNode(hasText("实付金额") and hasSetTextAction()).performScrollTo().performTextReplacement("60")
+                    previewAndSave()
+                    compose.waitUntil(15_000) { compiled().cash[cash.id]?.value?.complete == true }
+                    assertEquals(0, compiled().cash.getValue(cash.id).value.known.compareTo("60".toBigDecimal()))
+                    repeat(2) { index ->
+                        await("登记退款")
+                        compose.onNodeWithText("登记退款").performScrollTo().performClick()
+                        compose.onNode(hasText("退款金额") and hasSetTextAction()).performScrollTo().performTextReplacement(if (index == 0) "10" else "5")
+                        previewAndSave()
+                        compose.waitUntil(15_000) { compiled().refunds.values.count { it.payment == cash.id } == index + 1 }
+                    }
+                    assertEquals(2, compiled().refunds.values.count { it.payment == cash.id })
+                    assertEquals(1, compiled().cash.values.count { it.subscription == owner })
+                }
+            } finally {
+                runBlocking { store.update("移除资金验收订阅") { it.copy(subscriptions = it.subscriptions - id, payments = it.payments.filterValues { payment -> payment.subscriptionId != id }) } }
+            }
+        }
+    }
+
     @Test fun createsTrialPendingAddonAndFuturePlanThenCancelsRenewal() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext

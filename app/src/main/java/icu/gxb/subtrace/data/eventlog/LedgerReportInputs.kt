@@ -65,8 +65,12 @@ internal class LedgerReportInputs(private val ledger: CompiledLedger) {
         }
         for (refund in ledger.refunds.values.filter { it.on in interval && it.purpose != RefundPurpose.MERCHANT_BALANCE }) {
             val payment = ledger.cash.getValue(refund.payment)
+            if (refund.purpose == RefundPurpose.MERCHANT_WITHDRAWAL) {
+                if (included(refund.owner)) add(ReportCashMovement(payment, refund, null, null, refund.value))
+                continue
+            }
             val purchase = purchases[payment.id]
-            val owner = refund.entitlement?.let { ledger.entitlements.getValue(it).subscription } ?: payment.subscription
+            val owner = refund.owner ?: refund.entitlement?.let { ledger.entitlements.getValue(it).subscription } ?: payment.subscription
             if (owner != null || purchase == null) {
                 if (included(owner)) add(ReportCashMovement(payment, refund, purchase, refund.entitlement ?: entitlement(payment), refund.value))
             } else {

@@ -115,7 +115,12 @@ data class Payment(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val term: ServiceTerm? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val lifetime: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val refundDay: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val cashIssue: CashIssue? = null,
 ) {
+    init {
+        require(cashIssue == null || paidDay != null && amount == null && !onlyExpiry) { "待确认的付款须对应已发生的现金变动" }
+        require(cashIssue !is CashIssue.Pending || cashIssue.reminderDay == null || cashIssue.reminderDay >= requireNotNull(paidDay)) { "金额补录提醒日期无效" }
+    }
     val refundedBase: String get() = refund?.base ?: "0"
 }
 

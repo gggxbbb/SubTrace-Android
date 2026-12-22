@@ -59,7 +59,7 @@ internal class CompiledReports(private val ledger: CompiledLedger) {
     private fun payment(row: ReportCashMovement): ReportPayment {
         val timeline = row.entitlement?.let(ledger.entitlements::get)
         val label = row.purchase?.let { bundleNames.getValue(it.bundle) }
-            ?: name(timeline?.subscription ?: row.payment.subscription, timeline?.definition?.plan)
+            ?: name(row.refund?.owner ?: timeline?.subscription ?: row.payment.subscription, timeline?.definition?.plan)
         val original = row.original as? RecordedAmount.Known
         val amount = original?.value?.number ?: BigDecimal.ZERO
         return ReportPayment(row.day, label, if (row.refund == null) amount else -amount, original?.currency?.value ?: "", display(row.signedValue).known,
@@ -67,7 +67,9 @@ internal class CompiledReports(private val ledger: CompiledLedger) {
             refundOfPaymentId = row.refund?.let { row.entitlement?.value ?: it.payment.value }, factId = row.id.value,
             originalKnown = original != null, unknownCount = row.value.unknown.size, partialPurchase = row.partial,
             excludedBase = display(row.excluded).known, pendingBase = display(row.pendingBalance).known,
-            pendingUnknown = !row.unallocated.complete, excludedUnknown = !row.excluded.complete)
+            pendingUnknown = !row.unallocated.complete, excludedUnknown = !row.excluded.complete,
+            merchantWithdrawal = row.refund?.purpose == RefundPurpose.MERCHANT_WITHDRAWAL,
+            merchantDeposit = row.refund == null && row.payment.source == CashSource.PREDEPOSIT)
     }
 
     fun calculate(from: Long, to: Long): Report {

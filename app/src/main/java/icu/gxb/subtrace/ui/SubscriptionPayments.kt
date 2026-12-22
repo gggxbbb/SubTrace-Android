@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.CashIssue
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PlanPeriods
@@ -170,13 +171,19 @@ internal fun SubscriptionPayments(
             }
             SegmentedListItem(onClick = { open(payment.id) }, modifier = Modifier.fillMaxWidth(),
                 shapes = ListItemDefaults.segmentedShapes(index, visible.size),
-                overlineContent = if (payment.amount != null) {{ Text(heading) }} else null,
+                overlineContent = if (payment.amount != null || payment.paidDay != null && !payment.onlyExpiry) {{ Text(heading) }} else null,
                 supportingContent = { Text(dates) },
-            ) { Text(payment.amount?.let(::moneyText) ?: heading, style = MaterialTheme.typography.titleMedium) }
+            ) { Text(payment.amount?.let(::moneyText) ?: paymentCashStatus(payment) ?: heading, style = MaterialTheme.typography.titleMedium) }
         }
     }
     if (matches.size > visibleCount) TextButton(onClick = { visibleCount += 20 }) { Text("更多服务记录") }
 }
 
 internal fun paymentAmountText(payment: Payment): String =
-    moneyText(payment.amount)
+    payment.amount?.let(::moneyText) ?: paymentCashStatus(payment) ?: moneyText(null)
+
+internal fun paymentCashStatus(payment: Payment): String? = when (val issue = payment.cashIssue) {
+    is CashIssue.Pending -> "实付金额待确认"
+    is CashIssue.Unconverted -> "${issue.currency} ${issue.amount} · 折算待确认"
+    null -> "实付金额未知".takeIf { payment.paidDay != null && !payment.onlyExpiry && payment.amount == null }
+}

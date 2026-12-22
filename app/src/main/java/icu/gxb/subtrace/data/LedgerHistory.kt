@@ -13,6 +13,8 @@ import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.data.eventlog.MerchantCredit
 import icu.gxb.subtrace.data.eventlog.MerchantSpend
 import icu.gxb.subtrace.data.eventlog.MerchantExpire
+import icu.gxb.subtrace.data.eventlog.MerchantWithdraw
+import icu.gxb.subtrace.data.eventlog.CashSource
 import icu.gxb.subtrace.data.eventlog.effectivePlanPrices
 import icu.gxb.subtrace.data.eventlog.recordKey
 import icu.gxb.subtrace.data.eventlog.backupCredentials
@@ -197,11 +199,13 @@ internal fun CompiledLedger.serviceFactRecords(): Map<RecordRef, JsonObject> = b
             is LedgerEventPayload.PlanSchedule -> payload.subscription.takeIf { plans[payload.plan]?.implicit != true || subscriptions[it]?.profile?.registeredOn != payload.from }
             is LedgerEventPayload.RenewalCancel -> payload.subscription.takeIf { payload.effective.day.isAfter(fact.position.instant.atZone(timezone).toLocalDate()) }
             is LedgerEventPayload.RenewalResume -> payload.subscription.takeIf { payload.effective.day.isAfter(fact.position.instant.atZone(timezone).toLocalDate()) }
-            is LedgerEventPayload.CashPay -> cashOwner(fact.id).takeIf { payload.amount == RecordedAmount.Pending || payload.amount is RecordedAmount.Known && payload.booking == null && payload.amount.currency != exchange.initial.code }
+            is LedgerEventPayload.CashPay -> cashOwner(fact.id).takeIf { payload.source == CashSource.PREDEPOSIT || payload.amount == RecordedAmount.Pending ||
+                payload.amount is RecordedAmount.Known && payload.booking == null && payload.amount.currency != exchange.initial.code }
             is LedgerEventPayload.CashRefund -> entitlement?.let(::entitlementOwner) ?: cashOwner(payload.payment)
             is MerchantCredit -> payload.subscription
             is MerchantSpend -> entitlement?.let(::entitlementOwner)
             is MerchantExpire -> merchantBalances[payload.credit]?.subscription
+            is MerchantWithdraw -> merchantBalances[payload.credit]?.subscription
             else -> null
         } ?: continue
         if (subscriptions[owner]?.removed != false) continue

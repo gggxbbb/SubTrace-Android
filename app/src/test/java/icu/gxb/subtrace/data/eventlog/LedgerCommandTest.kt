@@ -4,6 +4,8 @@ import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.serviceFactRecords
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.CashIssue
+import icu.gxb.subtrace.domain.BookingTerms
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
@@ -110,5 +112,87 @@ class LedgerCommandTest {
         val loss = ended.entries.single { it.kind == AllocationTargetKind.LOSS }
         assertEquals(day, loss.date)
         assertEquals(0, loss.value.known.compareTo("60".toBigDecimal()))
+    }
+
+    @Test fun ordinaryPendingPaymentCanBeCorrectedAndRefundedInSeparateMovements() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("refunds.jsonl"), id())
+        val owner = id()
+        val entitlement = id()
+        val pending = Payment(entitlement.value, owner.value, day, day, day + 30,
+            cashIssue = CashIssue.Pending(day + 1))
+        initialize(repository, LedgerState(subscriptions = mapOf(owner.value to Subscription(owner.value, "待补录", startDay = day)),
+            payments = mapOf(pending.id to pending)))
+        val original = ready(repository)
+        val cash = original.cash.values.single().id
+        assertEquals(RecordedAmount.Pending, original.cash.getValue(cash).original)
+        assertTrue(LedgerQueries(original).notices(day).any { it.kind == LedgerNoticeKind.CASH_PENDING })
+        fun amount(value: String, on: Long) = CashDraft(on, RecordedAmount.Known(DecimalValue(value), CurrencyCode("CNY")), Money(value, "CNY"))
+        val corrected = commit(repository, LedgerCommand.CorrectCash(owner, cash, amount("60", day)), day + 1)
+        assertEquals(setOf(cash), corrected.cash.keys)
+        assertFalse(LedgerQueries(corrected).notices(day + 1).any { it.kind == LedgerNoticeKind.CASH_PENDING })
+        val first = commit(repository, LedgerCommand.Refund(owner, cash, entitlement, id(), amount("10", day + 2), RefundPurpose.PRICE_REDUCTION), day + 2)
+        assertEquals(1, first.refunds.size)
+        val ended = commit(repository, LedgerCommand.Refund(owner, cash, entitlement, id(), amount("20", day + 12), RefundPurpose.EARLY_END,
+            actualEnd = day + 10), day + 12)
+        assertEquals(2, ended.refunds.size)
+        assertEquals(day + 10, ended.entitlements.getValue(entitlement).actualEnd)
+        assertEquals(0, ended.refunds.values.map { it.principal }.totalValue().known.compareTo("30".toBigDecimal()))
+        assertTrue(ended.entries.any { it.kind == AllocationTargetKind.LOSS && it.date == day + 10 })
+        val backup = repository.exportBackup(folder.root.resolve("refunds-export.jsonl"))
+        assertEquals(ended.refunds, backup.compiled.refunds)
+    }
+
+    @Test fun predepositGiftSpendingWithdrawalAndExpiryKeepActualCashSeparate() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("merchant.jsonl"), id())
+        val owner = id()
+        val entitlement = id()
+        val deposit = id()
+        val gift = id()
+        initialize(repository, LedgerState(subscriptions = mapOf(owner.value to Subscription(owner.value, "余额", startDay = day))))
+        fun amount(value: String, on: Long) = CashDraft(on, RecordedAmount.Known(DecimalValue(value), CurrencyCode("CNY")), Money(value, "CNY"))
+        val funded = commit(repository, LedgerCommand.AddCredit(owner, deposit, amount("100", day), CreditSource.PREDEPOSIT, day + 30))
+        assertEquals(1, funded.cash.size)
+        val gifted = commit(repository, LedgerCommand.AddCredit(owner, gift, amount("20", day), CreditSource.GIFT, day + 30))
+        assertEquals(1, gifted.cash.size)
+        commit(repository, LedgerCommand.RegisterService(owner, entitlement, ServiceRegistrationKind.ADDON, "附加权益", day, day + 30, free = true))
+        val spent = commit(repository, LedgerCommand.SpendCredit(owner, deposit, entitlement, amount("40", day + 1)), day + 1)
+        assertEquals(0, spent.merchantBalances.getValue(deposit).balance.known.compareTo("60".toBigDecimal()))
+        val giftSpent = commit(repository, LedgerCommand.SpendCredit(owner, gift, entitlement, amount("10", day + 1)), day + 1)
+        assertEquals(0, LedgerQueries(giftSpent).entitlementCost(entitlement).known.compareTo("40".toBigDecimal()))
+        val withdrawn = commit(repository, LedgerCommand.WithdrawCredit(owner, deposit, amount("25", day + 2)), day + 2)
+        assertEquals(0, withdrawn.merchantBalances.getValue(deposit).balance.known.compareTo("35".toBigDecimal()))
+        assertEquals(RefundPurpose.MERCHANT_WITHDRAWAL, withdrawn.refunds.values.single().purpose)
+        val expired = commit(repository, LedgerCommand.ExpireCredit(owner, deposit, day + 30), day + 30)
+        assertEquals(0, expired.merchantBalances.getValue(deposit).balance.known.signum())
+        assertTrue(expired.entries.any { it.kind == AllocationTargetKind.LOSS && it.date == day + 30 && it.value.known.compareTo("35".toBigDecimal()) == 0 })
+        assertEquals(1, expired.cash.size)
+        assertEquals(1, expired.refunds.size)
+    }
+
+    @Test fun knownForeignPrincipalRetainsBothOriginalAmountsAndConfirmedExchangeDifference() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("foreign-refund.jsonl"), id())
+        val owner = id()
+        val entitlement = id()
+        val payment = Payment(entitlement.value, owner.value, day, day, day + 30, cashIssue = CashIssue.Unconverted("10", "USD"))
+        initialize(repository, LedgerState(subscriptions = mapOf(owner.value to Subscription(owner.value, "外币", startDay = day)),
+            payments = mapOf(payment.id to payment)))
+        val initial = ready(repository)
+        val cash = initial.cash.values.single()
+        assertEquals(RecordedAmount.Known(DecimalValue("10"), CurrencyCode("USD")), cash.original)
+        assertTrue(cash.value.unknown.any { it.reason == UnknownReason.EXCHANGE })
+        val booked = Money("10", "USD", BookingTerms("CNY", settled = "70"))
+        val corrected = commit(repository, LedgerCommand.CorrectCash(owner, cash.id, CashDraft(day, cash.original, booked)))
+        assertEquals(0, corrected.cash.getValue(cash.id).value.known.compareTo("70".toBigDecimal()))
+        val returned = CashDraft(day + 1, RecordedAmount.Known(DecimalValue("15"), CurrencyCode("CNY")), Money("15", "CNY"))
+        val refundId = id()
+        val command = LedgerCommand.Refund(owner, cash.id, entitlement, refundId, returned, RefundPurpose.PRICE_REDUCTION, DecimalValue("2"))
+        val failure = runCatching { commit(repository, command, day + 1) }.exceptionOrNull()
+        assertTrue(failure is IllegalArgumentException)
+        val refunded = commit(repository, command.copy(confirmExchangeDifference = true), day + 1)
+        val refund = refunded.refunds.getValue(refundId)
+        assertEquals(0, refund.principal.known.compareTo("14".toBigDecimal()))
+        assertEquals(0, refund.exchangeDifference.known.compareTo("1".toBigDecimal()))
+        assertEquals(1, refunded.refunds.size)
+        assertEquals(0, refunded.entries.single { it.kind == AllocationTargetKind.EXCHANGE_ADJUSTMENT }.value.known.compareTo("-1".toBigDecimal()))
     }
 }

@@ -152,6 +152,7 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
             is LedgerEventPayload.AllocationAdjust -> if (payload.allocation in selected) selected.add(fact.id)
             is MerchantCredit -> if (payload.reference in selected) selected.add(fact.id)
             is MerchantSpend -> if (payload.credit in selected) selected.add(fact.id)
+            is MerchantWithdraw -> if (payload.credit in selected) selected.add(fact.id)
             is MerchantExpire -> if (payload.credit in selected) selected.add(fact.id)
             else -> Unit
         }
@@ -212,6 +213,7 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
                     is MerchantSpend -> { requireFact(payload.credit); requireFact(payload.entitlement); booking(payload.booking) }
                     is MerchantCredit -> { booking(payload.booking); requireFact(payload.reference) }
                     is MerchantExpire -> requireFact(payload.credit)
+                    is MerchantWithdraw -> { requireFact(payload.credit); booking(payload.booking) }
                     is SettingSet -> if (payload.key.startsWith("fx.rate.")) (payload.value as? SettingValue.TextValue)?.value?.takeIf { it.isNotBlank() }?.let { requireFact(LedgerId(it)) }
                     else -> Unit
                 }

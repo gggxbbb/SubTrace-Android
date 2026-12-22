@@ -121,6 +121,7 @@ internal enum class RefundPurpose {
     @SerialName("early_end") EARLY_END,
     @SerialName("past_service") PAST_SERVICE,
     @SerialName("merchant_balance") MERCHANT_BALANCE,
+    @SerialName("merchant_withdrawal") MERCHANT_WITHDRAWAL,
 }
 
 @Serializable
@@ -221,6 +222,7 @@ internal sealed interface LedgerEventPayload {
     ) : LedgerEventPayload {
         init {
             require(principalReduction?.number?.signum() != -1) { "退款本金无效" }
+            require(purpose != RefundPurpose.MERCHANT_WITHDRAWAL) { "商户余额提取须使用独立事件" }
         }
     }
 

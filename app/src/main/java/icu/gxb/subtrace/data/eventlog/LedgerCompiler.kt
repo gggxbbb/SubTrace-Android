@@ -67,7 +67,6 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         }
         val usedPrincipal = mutableMapOf<LedgerId, BigDecimal>()
         val records = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.CashRefund)?.let { fact.id to it } }
-            .sortedWith(compareBy({ it.second.on.day }, { it.first.value }))
         for ((id, refund) in records) {
             val payment = requireNotNull(cash[refund.payment]) { "退款引用的付款不存在" }
             require(refund.on.day.toEpochDay() >= payment.on) { "退款日期早于付款日期" }
@@ -76,11 +75,11 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
             val returned = refund.amount as? RecordedAmount.Known
             val principal = refund.principalReduction?.number ?: returned?.takeIf { original?.currency == it.currency }?.value?.number
             val principalValue = if (original != null && principal != null) {
-                val used = usedPrincipal.getOrDefault(payment.id, BigDecimal.ZERO) + principal
+                val before = usedPrincipal.getOrDefault(payment.id, BigDecimal.ZERO)
+                val used = before + principal
                 require(used <= original.value.number) { "累计退款本金超过原付款" }
                 usedPrincipal[payment.id] = used
-                if (original.value.number.signum() == 0) LedgerValue.ZERO else LedgerValue(
-                    payment.value.known.multiply(principal).divide(original.value.number, 18, RoundingMode.HALF_UP), payment.value.unknown)
+                principalPortion(payment.value, original.value.number, before, used)
             } else {
                 require(original == null || returned == null || original.currency == returned.currency) { "跨币种退款需要确认原币本金" }
                 LedgerValue.unknown(id, UnknownReason.PENDING)
@@ -283,6 +282,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
                 is LedgerEventPayload.EntitlementChange -> event.on.day.toEpochDay()
                 is LedgerEventPayload.AllocationTransfer -> event.on.day.toEpochDay()
                 is MerchantSpend -> event.on.day.toEpochDay()
+                is MerchantWithdraw -> event.on.day.toEpochDay()
                 is MerchantExpire -> event.on.day.toEpochDay()
                 else -> null
             }
@@ -290,7 +290,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         }.sortedWith(compareBy({ it.first }, {
             when (it.second.payload) {
                 is LedgerEventPayload.CashRefund -> 0
-                is MerchantSpend -> 1
+                is MerchantSpend, is MerchantWithdraw -> 1
                 is MerchantExpire -> 3
                 else -> 2
             }
@@ -301,6 +301,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
                 is LedgerEventPayload.CashRefund -> applyRefund(refunds.getValue(fact.id))
                 is LedgerEventPayload.AllocationTransfer -> applyTransfer(fact.id, day, payload)
                 is MerchantSpend -> spendMerchantBalance(fact.id, payload)
+                is MerchantWithdraw -> withdrawMerchantBalance(fact.id, payload)
                 is MerchantExpire -> expireMerchantBalance(fact.id, payload)
                 else -> Unit
             }
@@ -352,27 +353,72 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         val day = spend.on.day.toEpochDay()
         require(day >= credit.on && (credit.expires == null || day < credit.expires)) { "余额使用日期超出有效期" }
         require(timelines[spend.entitlement]?.subscription == credit.subscription) { "商户余额与权益属于不同订阅" }
-        val value = exchange.value(id, spend.amount, spend.booking)
         if (credit.source == CreditSource.GIFT) {
             val gift = credit.giftRemaining
             val spent = spend.amount as? RecordedAmount.Known
             require(gift != null && spent != null && gift.currency == spent.currency) { "赠金权益需要确认同币种已使用金额" }
             require(spent.value.number <= gift.value.number) { "赠金使用超过余额" }
-            merchantBalances[credit.id] = credit.copy(giftRemaining = gift.copy(value = DecimalValue((gift.value.number - spent.value.number).stripTrailingZeros().toPlainString())))
+            val remaining = gift.copy(value = DecimalValue((gift.value.number - spent.value.number).stripTrailingZeros().toPlainString()))
+            merchantBalances[credit.id] = credit.copy(giftRemaining = remaining, remainingOriginal = remaining)
             placeEntitlement(spend.entitlement, id, LedgerValue.ZERO, false)
         } else {
-            require(!value.complete || !credit.balance.complete || value.known <= credit.balance.known) { "消费超过商户余额" }
-            merchantBalances[credit.id] = credit.copy(balance = credit.balance - value)
+            val spent = spend.amount as? RecordedAmount.Known
+            val original = credit.remainingOriginal
+            val value = if (original != null) {
+                require(spent != null && spent.currency == original.currency) { "余额消费须确认原余额币种和金额" }
+                consumeCredit(credit, spent.value.number)
+            } else {
+                val unavailable = exchange.value(id, spend.amount, spend.booking)
+                require(!unavailable.complete || !credit.balance.complete || unavailable.known <= credit.balance.known) { "消费超过商户余额" }
+                merchantBalances[credit.id] = credit.copy(balance = credit.balance - unavailable)
+                unavailable
+            }
             placeEntitlement(spend.entitlement, id, value, false)
         }
     }
 
+    private fun consumeCredit(credit: LedgerMerchantBalance, principal: BigDecimal): LedgerValue {
+        val original = credit.original as? RecordedAmount.Known ?: error("余额本金尚未确认")
+        val remaining = requireNotNull(credit.remainingOriginal)
+        require(principal.signum() >= 0 && principal <= remaining.value.number) { "消费超过商户余额" }
+        val used = original.value.number - remaining.value.number
+        val value = principalPortion(credit.principal, original.value.number, used, used + principal)
+        val remainingAmount = remaining.value.number - principal
+        merchantBalances[credit.id] = credit.copy(balance = if (remainingAmount.signum() == 0) LedgerValue.ZERO else credit.balance - value,
+            remainingOriginal = remaining.copy(value = DecimalValue(remainingAmount.stripTrailingZeros().toPlainString())))
+        return value
+    }
+
+    private fun withdrawMerchantBalance(id: LedgerId, withdraw: MerchantWithdraw) {
+        val credit = requireNotNull(merchantBalances[withdraw.credit]) { "找不到商户余额批次" }
+        require(credit.source != CreditSource.GIFT) { "商户赠金不能登记现金提取" }
+        val day = withdraw.on.day.toEpochDay()
+        require(day >= credit.on && (credit.expires == null || day < credit.expires)) { "余额提取日期超出有效期" }
+        val original = requireNotNull(credit.remainingOriginal) { "请先确认原余额本金" }
+        val returned = withdraw.amount as? RecordedAmount.Known
+        val principal = withdraw.principalReduction?.number ?: returned?.takeIf { it.currency == original.currency }?.value?.number
+        val value = exchange.value(id, withdraw.amount, withdraw.booking)
+        val withdrawn = consumeCredit(credit, requireNotNull(principal) { "余额提取须确认原币本金" })
+        val difference = value - withdrawn
+        if (difference.complete && difference.known.signum() != 0) require(withdraw.confirmedExchangeDifference?.number?.compareTo(difference.known) == 0) { "余额提取汇兑差额需要确认" }
+        val source = projection.state.facts.getValue(credit.id).payload as MerchantCredit
+        val payment = if (credit.source == CreditSource.PREDEPOSIT) requireNotNull(source.reference)
+            else refunds.getValue(requireNotNull(source.reference)).payment
+        refunds[id] = LedgerRefund(id, payment, day, withdraw.amount, value, withdrawn, difference, RefundPurpose.MERCHANT_WITHDRAWAL, null, credit.subscription)
+        if (difference.known.signum() != 0 || !difference.complete) entries.add(LedgerCostEntry(id, credit.subscription, day,
+            LedgerValue.ZERO - difference, AllocationTargetKind.EXCHANGE_ADJUSTMENT))
+    }
+
+    private val expiredCredits = mutableSetOf<LedgerId>()
+
     private fun expireMerchantBalance(id: LedgerId, expire: MerchantExpire) {
         val credit = requireNotNull(merchantBalances[expire.credit]) { "找不到商户余额批次" }
+        require(expiredCredits.add(credit.id)) { "商户余额已确认过期" }
         val day = expire.on.day.toEpochDay()
         require(credit.expires != null && day >= credit.expires) { "商户余额尚未到期" }
         if (credit.source != CreditSource.GIFT) entries.add(LedgerCostEntry(id, credit.subscription, day, credit.balance, AllocationTargetKind.LOSS))
-        merchantBalances[credit.id] = credit.copy(balance = LedgerValue.ZERO, giftRemaining = credit.giftRemaining?.copy(value = DecimalValue("0")))
+        merchantBalances[credit.id] = credit.copy(balance = LedgerValue.ZERO, giftRemaining = credit.giftRemaining?.copy(value = DecimalValue("0")),
+            remainingOriginal = credit.remainingOriginal?.copy(value = DecimalValue("0")))
     }
 
     private fun applyTransfer(id: LedgerId, day: Long, transfer: LedgerEventPayload.AllocationTransfer) {
@@ -441,11 +487,26 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         else costs.filter { it.entitlement == entitlement }.map { it.remaining(day) }.totalValue()
     }
 
+    private val memberRefundPrincipal = mutableMapOf<Pair<LedgerId, LedgerId>, BigDecimal>()
+
     private fun applyRefund(refund: LedgerRefund) {
         val payment = cash.getValue(refund.payment)
         val candidates = allocations.filter { it.cash == refund.payment }.mapNotNull { it.destination.reference?.takeIf(timelines::containsKey) }.distinct()
         val entitlement = refund.entitlement ?: candidates.singleOrNull()
         require(entitlement == null || entitlement in candidates) { "退款对应的权益与原付款分配不一致" }
+        if (entitlement != null && payment.bundle != null) {
+            val source = projection.state.facts.getValue(refund.id).payload as LedgerEventPayload.CashRefund
+            val original = payment.original as? RecordedAmount.Known
+            val returned = source.amount as? RecordedAmount.Known
+            val principal = source.principalReduction?.number ?: returned?.takeIf { it.currency == original?.currency }?.value?.number
+            val allocated = allocations.filter { it.cash == payment.id && it.destination.reference == entitlement }.mapNotNull { it.original }
+            if (principal != null && allocated.isNotEmpty() && allocated.all { it.currency == original?.currency }) {
+                val key = payment.id to entitlement
+                val total = memberRefundPrincipal.getOrDefault(key, BigDecimal.ZERO) + principal
+                require(total <= allocated.sumOf { it.value.number }) { "成员累计退款本金超过原始分摊份额" }
+                memberRefundPrincipal[key] = total
+            }
+        }
         val subscription = entitlement?.let { timelines.getValue(it).subscription } ?: payment.subscription
         var unadjusted = refund.principal
         if (entitlement == null && unadjusted.complete) {
@@ -458,6 +519,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         }
         if (entitlement != null && entitlement !in settledEnds && refund.purpose != RefundPurpose.PAST_SERVICE) {
             val timeline = timelines.getValue(entitlement)
+            val basisDay = if (refund.purpose == RefundPurpose.EARLY_END) requireNotNull(timeline.actualEnd) { "提前终止退款须确认权益结束" } else refund.on
             if (timeline.lifetime) {
                 entries.add(LedgerCostEntry(refund.id, subscription, refund.on, LedgerValue.ZERO - refund.principal, AllocationTargetKind.LIFETIME, entitlement))
                 unadjusted = LedgerValue.ZERO
@@ -466,14 +528,14 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
                 val replacements = mutableListOf<EntitlementCost>()
                 for (cost in selected) {
                     if (!unadjusted.complete || !cost.amount.complete) continue
-                    val future = cost.remaining(refund.on)
+                    val future = cost.remaining(basisDay)
                     if (future.known.signum() <= 0) continue
                     val reduction = minOf(future.known, unadjusted.known)
-                    val before = cost.currentDays.mapNotNull { it.intersection(DayRange(Long.MIN_VALUE, refund.on)) }
-                    val after = cost.plannedDays.mapNotNull { it.intersection(DayRange(refund.on, Long.MAX_VALUE)) }
+                    val before = cost.currentDays.mapNotNull { it.intersection(DayRange(Long.MIN_VALUE, basisDay)) }
+                    val after = cost.plannedDays.mapNotNull { it.intersection(DayRange(basisDay, Long.MAX_VALUE)) }
                     replacements.add(cost.copy(currentDays = before, retired = true))
                     if (after.isNotEmpty()) {
-                        val effectiveAfter = cost.currentDays.mapNotNull { it.intersection(DayRange(refund.on, Long.MAX_VALUE)) }
+                        val effectiveAfter = cost.currentDays.mapNotNull { it.intersection(DayRange(basisDay, Long.MAX_VALUE)) }
                         replacements.add(EntitlementCost(entitlement, refund.payment, LedgerValue(future.known - reduction), after, effectiveAfter))
                     }
                     costs.remove(cost)

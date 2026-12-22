@@ -168,6 +168,7 @@ internal fun ReportScreen(
     onPreferencesChanged: (ReportPreferences) -> Unit = {},
     openPayment: (String) -> Unit = {},
     openBundle: (String) -> Unit = {},
+    openCashFact: (String) -> Unit = {},
     openSubscription: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -390,14 +391,14 @@ internal fun ReportScreen(
                 itemsIndexed(report.payments, key = { index, _ -> page.paymentKeys[index] }) { index, payment ->
                     SegmentedListItem(
                         onClick = {
-                            payment.paymentId?.let(openPayment) ?: payment.bundleId?.let(openBundle)
+                            payment.paymentId?.let(openPayment) ?: payment.bundleId?.let(openBundle) ?: payment.factId?.let(openCashFact)
                         },
                         shapes = ListItemDefaults.segmentedShapes(index, report.payments.size),
                         modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
                         trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
                         supportingContent = {
                             val date = dateText(payment.day)
-                            val event = if (payment.refundOfPaymentId == null) date else "退款 · $date"
+                            val event = if (payment.movementLabel == "付款") date else "${payment.movementLabel} · $date"
                             val original = when {
                                 !payment.originalKnown -> "原币金额未知"
                                 payment.partialPurchase -> "整单 ${displayAmount(payment.amount, payment.currency)}"

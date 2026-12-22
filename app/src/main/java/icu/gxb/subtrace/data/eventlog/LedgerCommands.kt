@@ -1,6 +1,7 @@
 package icu.gxb.subtrace.data.eventlog
 
 import icu.gxb.subtrace.domain.Money
+import java.math.BigDecimal
 
 internal data class CashDraft(
     val paidDay: Long,
@@ -17,6 +18,30 @@ internal data class CashDraft(
 }
 
 internal enum class ServiceRegistrationKind { TRIAL, GRACE, ADDON, PARALLEL, SWITCH }
+
+internal fun CompiledLedger.refundPrincipal(payment: LedgerCash, returned: RecordedAmount, explicit: DecimalValue?, refund: LedgerId): LedgerValue {
+    val original = payment.original as? RecordedAmount.Known
+    val principal = explicit?.number ?: (returned as? RecordedAmount.Known)?.takeIf { it.currency == original?.currency }?.value?.number
+    if (original == null || principal == null) return LedgerValue.unknown(refund, UnknownReason.PENDING)
+    val already = facts.activeFacts.mapNotNull { it.payload as? LedgerEventPayload.CashRefund }.filter { it.payment == payment.id }.mapNotNull {
+        it.principalReduction?.number ?: (it.amount as? RecordedAmount.Known)?.takeIf { amount -> amount.currency == original.currency }?.value?.number
+    }.fold(BigDecimal.ZERO, BigDecimal::add)
+    return principalPortion(payment.value, original.value.number, already, already + principal)
+}
+
+internal fun CompiledLedger.withdrawPrincipal(credit: LedgerMerchantBalance, returned: RecordedAmount, explicit: DecimalValue?, day: Long): LedgerValue {
+    val original = requireNotNull(credit.original as? RecordedAmount.Known) { "请先确认商户余额原币本金" }
+    val principal = requireNotNull(explicit?.number ?: (returned as? RecordedAmount.Known)?.takeIf { it.currency == original.currency }?.value?.number) { "请填写原币提取本金" }
+    val before = facts.activeFacts.mapNotNull { fact ->
+        when (val payload = fact.payload) {
+            is MerchantSpend -> (payload.amount as? RecordedAmount.Known)?.value?.number?.takeIf { payload.credit == credit.id && payload.on.day.toEpochDay() <= day }
+            is MerchantWithdraw -> (payload.principalReduction?.number ?: (payload.amount as? RecordedAmount.Known)?.value?.number)
+                ?.takeIf { payload.credit == credit.id && payload.on.day.toEpochDay() <= day }
+            else -> null
+        }
+    }.fold(BigDecimal.ZERO, BigDecimal::add)
+    return principalPortion(credit.principal, original.value.number, before, before + principal)
+}
 
 internal sealed interface LedgerCommand {
     val subscription: LedgerId
@@ -47,4 +72,21 @@ internal sealed interface LedgerCommand {
     data class SchedulePlan(override val subscription: LedgerId, val planName: String, val day: Long, val term: BillingPeriod) : LedgerCommand
 
     data class Renewal(override val subscription: LedgerId, val day: Long, val enabled: Boolean) : LedgerCommand
+
+    data class CorrectCash(override val subscription: LedgerId, val cash: LedgerId, val change: CashDraft) : LedgerCommand
+
+    data class Refund(override val subscription: LedgerId, val payment: LedgerId, val entitlement: LedgerId?, val refund: LedgerId,
+        val returned: CashDraft, val purpose: RefundPurpose, val principalReduction: DecimalValue? = null,
+        val confirmExchangeDifference: Boolean = false, val actualEnd: Long? = null, val balanceExpiry: Long? = null) : LedgerCommand
+
+    data class AddCredit(override val subscription: LedgerId, val credit: LedgerId, val amount: CashDraft,
+        val source: CreditSource, val expiry: Long?) : LedgerCommand
+
+    data class SpendCredit(override val subscription: LedgerId, val credit: LedgerId, val entitlement: LedgerId,
+        val amount: CashDraft) : LedgerCommand
+
+    data class WithdrawCredit(override val subscription: LedgerId, val credit: LedgerId, val amount: CashDraft,
+        val principalReduction: DecimalValue? = null, val confirmExchangeDifference: Boolean = false) : LedgerCommand
+
+    data class ExpireCredit(override val subscription: LedgerId, val credit: LedgerId, val day: Long) : LedgerCommand
 }

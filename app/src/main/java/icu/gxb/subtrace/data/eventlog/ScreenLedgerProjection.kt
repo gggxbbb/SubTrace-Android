@@ -8,6 +8,7 @@ import icu.gxb.subtrace.domain.BundleMemberFact
 import icu.gxb.subtrace.domain.BundleReceipt
 import icu.gxb.subtrace.domain.CurrencySwitch
 import icu.gxb.subtrace.domain.CycleUnit
+import icu.gxb.subtrace.domain.CashIssue
 import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
@@ -110,7 +111,13 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
                 Money(original.value.value, original.currency.value, BookingTerms("CNY", settled = value.known.stripTrailingZeros().toPlainString()))
             } }
         } else payload?.let { money(it.amount, it.booking) }
-        val refund = ledger.refunds.values.filter { (payment != null && it.payment == payment.id && (it.entitlement == null || it.entitlement == timeline.id)) }.maxByOrNull { it.on }
+        val cashIssue = if (purchase == null && amount == null && payload != null) when (val original = payload.amount) {
+            RecordedAmount.Pending -> CashIssue.Pending(payload.pendingReminder?.day?.toEpochDay())
+            is RecordedAmount.Known -> CashIssue.Unconverted(original.value.value, original.currency.value)
+            RecordedAmount.UserUnknown -> null
+        } else null
+        val refund = ledger.refunds.values.filter { payment != null && it.payment == payment.id && (it.entitlement == null || it.entitlement == timeline.id) &&
+            it.purpose == RefundPurpose.PRICE_REDUCTION }.maxWithOrNull(compareBy({ it.on }, { ledger.facts.facts.getValue(it.id).position }))
         val refundPayload = refund?.let { ledger.facts.facts[it.id]?.payload as? LedgerEventPayload.CashRefund }
         val change = facts.mapNotNull { it.payload as? LedgerEventPayload.EntitlementChange }.firstOrNull { it.target == timeline.id }
         val upgrade = change?.let {
@@ -143,12 +150,16 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             confirmedRefundExcess = refundPayload?.confirmedExchangeDifference?.value,
             planName = plan.name.takeUnless { plan.implicit && upgrade == null }, upgrade = upgrade,
             onlyExpiry = definition.source == EntitlementSource.HOLD, term = definition.period?.let { ServiceTerm(it.unit.screenUnit(), it.count) },
-            lifetime = timeline.lifetime, refundDay = refund?.on)
+            lifetime = timeline.lifetime, refundDay = refund?.on, cashIssue = cashIssue)
     }
 
     fun money(amount: RecordedAmount, booking: BookingEvidence?): Money? {
         val known = amount as? RecordedAmount.Known ?: return null
-        if (booking == null) return if (known.currency.value == "CNY") Money(known.value.value, known.currency.value) else null
+        if (booking == null) return when {
+            known.currency.value == "CNY" -> Money(known.value.value, known.currency.value)
+            known.value.number.signum() == 0 -> Money(known.value.value, known.currency.value, BookingTerms("CNY", settled = "0"))
+            else -> null
+        }
         val prior = switchesAt(booking.currencyVersion)
         val quote = booking.quote?.let { id -> (ledger.facts.facts[id]?.payload as? LedgerEventPayload.FxQuote)?.let { rate ->
             Rate(rate.from.value, rate.rate.value, false, rate.to.value, switchesAt(rate.currencyVersion), rate.foreignUnitsPerBase, rate.marketEvidence())

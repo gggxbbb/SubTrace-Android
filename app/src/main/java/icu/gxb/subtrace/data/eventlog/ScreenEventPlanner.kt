@@ -4,6 +4,7 @@ import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundleReceipt
 import icu.gxb.subtrace.domain.CycleUnit
+import icu.gxb.subtrace.domain.CashIssue
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
@@ -74,12 +75,105 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
                     else LedgerEventPayload.RenewalCancel(command.subscription, date(command.day))
                 add(change)
             }
+            is LedgerCommand.CorrectCash -> correctCash(command)
+            is LedgerCommand.Refund -> registerRefund(command)
+            is LedgerCommand.AddCredit -> addCredit(command)
+            is LedgerCommand.SpendCredit -> {
+                ownedCredit(command.subscription, command.credit)
+                ownedEntitlement(command.subscription, command.entitlement)
+                requireActualDay(command.amount.paidDay)
+                add(MerchantSpend(command.credit, command.entitlement, date(command.amount.paidDay), command.amount.original, command.amount.booked?.let(::booking)))
+            }
+            is LedgerCommand.WithdrawCredit -> withdrawCredit(command)
+            is LedgerCommand.ExpireCredit -> {
+                ownedCredit(command.subscription, command.credit)
+                requireActualDay(command.day)
+                replace(current { it is MerchantExpire && it.credit == command.credit }, MerchantExpire(command.credit, date(command.day)))
+            }
         }
         return events.toList()
     }
 
     private fun ownedEntitlement(subscription: LedgerId, entitlement: LedgerId): EntitlementTimeline =
         requireNotNull(ledger.entitlements[entitlement]?.takeIf { it.subscription == subscription }) { "找不到所属权益" }
+
+    private fun ownedCredit(subscription: LedgerId, credit: LedgerId): LedgerMerchantBalance =
+        requireNotNull(ledger.merchantBalances[credit]?.takeIf { it.subscription == subscription }) { "找不到所属商户余额" }
+
+    private fun requireActualDay(day: Long) = require(day <= on.toEpochDay()) { "实际资金日期不能晚于今日" }
+
+    private fun draftValue(id: LedgerId, draft: CashDraft): LedgerValue = draft.booked?.let { LedgerValue(it.base.toBigDecimal()) }
+        ?: ledger.exchange.value(id, draft.original)
+
+    private fun correctCash(command: LedgerCommand.CorrectCash) {
+        val cash = requireNotNull(ledger.cash[command.cash]?.takeIf { it.subscription == command.subscription }) { "找不到所属付款" }
+        val fact = ledger.facts.facts.getValue(cash.id)
+        val previous = fact.payload as LedgerEventPayload.CashPay
+        val change = command.change
+        requireActualDay(change.paidDay)
+        replace(fact, previous.copy(on = date(change.paidDay), amount = change.original, booking = change.booked?.let(::booking),
+            pendingReminder = change.pendingReminderDay?.let(::date)))
+        for (credit in facts.filter { (it.payload as? MerchantCredit)?.reference == cash.id && (it.payload as MerchantCredit).source == CreditSource.PREDEPOSIT }) {
+            val prior = credit.payload as MerchantCredit
+            replace(credit, prior.copy(amount = change.original, booking = change.booked?.let(::booking),
+                on = if (prior.on == previous.on) date(change.paidDay) else prior.on))
+        }
+    }
+
+    private fun registerRefund(command: LedgerCommand.Refund) {
+        val payment = requireNotNull(ledger.cash[command.payment]) { "找不到原付款" }
+        val entitlement = command.entitlement?.let { ownedEntitlement(command.subscription, it) }
+        require(payment.subscription == command.subscription || entitlement != null && ledger.allocations.any { it.cash == payment.id && it.destination.reference == entitlement.id }) {
+            "退款与原付款的订阅归属不一致"
+        }
+        val draft = command.returned
+        requireActualDay(draft.paidDay)
+        val value = draftValue(command.refund, draft)
+        val refundPrincipal = ledger.refundPrincipal(payment, draft.original, command.principalReduction, command.refund)
+        val difference = value - refundPrincipal
+        val confirmed = confirmedDifference(difference, command.confirmExchangeDifference)
+        if (command.purpose == RefundPurpose.EARLY_END) {
+            val target = requireNotNull(entitlement) { "请确认提前结束的权益" }
+            val day = requireNotNull(command.actualEnd) { "请填写实际权益结束日" }
+            requireActualDay(day)
+            val fact = ledger.facts.facts.getValue(target.id)
+            replace(current { it is LedgerEventPayload.EntitlementEnd && it.entitlement == target.id }, LedgerEventPayload.EntitlementEnd(target.id, fact.version, date(day)))
+        }
+        val evidence = draft.booked?.let(::booking)
+        add(LedgerEventPayload.CashRefund(payment.id, date(draft.paidDay), draft.original, evidence,
+            command.principalReduction, command.purpose, entitlement?.id, confirmed), command.refund)
+        if (command.purpose == RefundPurpose.MERCHANT_BALANCE) {
+            add(MerchantCredit(command.subscription, draft.original, date(draft.paidDay), command.balanceExpiry?.let(::date),
+                CreditSource.REFUND, command.refund, evidence))
+        }
+    }
+
+    private fun confirmedDifference(difference: LedgerValue, confirmed: Boolean): DecimalValue? {
+        if (!difference.complete || difference.known.signum() == 0) return null
+        require(confirmed) { "请确认退款或提取的汇兑差额" }
+        return DecimalValue(difference.known.stripTrailingZeros().toPlainString())
+    }
+
+    private fun addCredit(command: LedgerCommand.AddCredit) {
+        val draft = command.amount
+        requireActualDay(draft.paidDay)
+        require(command.source != CreditSource.REFUND) { "退款余额须关联原付款" }
+        require(command.source != CreditSource.GIFT || draft.original is RecordedAmount.Known) { "赠金须确认原币及金额" }
+        val evidence = draft.booked?.let(::booking)
+        val payment = if (command.source == CreditSource.PREDEPOSIT) add(LedgerEventPayload.CashPay(command.subscription, on = date(draft.paidDay),
+            amount = draft.original, booking = evidence, source = CashSource.PREDEPOSIT, note = draft.note, pendingReminder = draft.pendingReminderDay?.let(::date))) else null
+        add(MerchantCredit(command.subscription, draft.original, date(draft.paidDay), command.expiry?.let(::date), command.source, payment, evidence), command.credit)
+    }
+
+    private fun withdrawCredit(command: LedgerCommand.WithdrawCredit) {
+        val credit = ownedCredit(command.subscription, command.credit)
+        require(credit.source != CreditSource.GIFT) { "商户赠金不能登记现金提取" }
+        val draft = command.amount
+        requireActualDay(draft.paidDay)
+        val withdrawn = ledger.withdrawPrincipal(credit, draft.original, command.principalReduction, draft.paidDay)
+        val confirmed = confirmedDifference(draftValue(command.credit, draft) - withdrawn, command.confirmExchangeDifference)
+        add(MerchantWithdraw(credit.id, date(draft.paidDay), draft.original, draft.booked?.let(::booking), command.principalReduction, confirmed))
+    }
 
     private fun anchor(day: Long, term: BillingPeriod): CycleAnchor = LocalDate.ofEpochDay(day).let { start ->
         CycleAnchor(date(start), start.dayOfMonth, start.monthValue.takeIf { term.unit == PeriodUnit.YEAR }, start.dayOfMonth == start.lengthOfMonth())
@@ -108,14 +202,12 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
                 }
                 LedgerEventPayload.EntitlementGrant(owner, plan, EntitlementKind.FINITE, date(command.start), date(command.end),
                     command.term, command.term?.let { anchor(command.start, it) }, coverage,
-                    declaredAmount = RecordedAmount.UserUnknown.takeIf { command.cash == null && !command.free && !otherFunding })
+                    declaredAmount = if (command.cash != null || otherFunding) null else if (command.free) zero else RecordedAmount.UserUnknown)
             }
         }
         if (previous != null) ownedEntitlement(owner, command.entitlement)
         replace(previous, payload, command.entitlement)
-        val cash = command.cash ?: if (command.free && command.kind in setOf(ServiceRegistrationKind.ADDON, ServiceRegistrationKind.PARALLEL, ServiceRegistrationKind.SWITCH)) {
-            CashDraft(on.toEpochDay(), zero)
-        } else null
+        val cash = command.cash
         if (cash != null) {
             require(cash.paidDay <= on.toEpochDay()) { "实际付款日期不能晚于今日" }
             val paid = replace(oldCash, LedgerEventPayload.CashPay(owner, on = date(cash.paidDay), amount = cash.original,
@@ -294,13 +386,20 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         val id = LedgerId(payment.id)
         val plan = planFor(subscription, payment.planName)
         val previous = ledger.facts.facts[id]?.takeIf { it.active }
+        val previousGrant = previous?.payload as? LedgerEventPayload.EntitlementGrant
         val payload = if (payment.onlyExpiry) LedgerEventPayload.EntitlementHold(LedgerId(subscription.id), plan, date(payment.startDay),
             null, date(requireNotNull(payment.endDay))) else {
             val term = payment.term?.let { BillingPeriod(it.unit.eventUnit(), it.count) }
             val coverage = ledger.entitlements[id]?.definition?.coverage ?: CoverageKind.PRIMARY
-            LedgerEventPayload.EntitlementGrant(LedgerId(subscription.id), plan,
-                if (payment.lifetime) EntitlementKind.LIFETIME else EntitlementKind.FINITE, date(payment.startDay), payment.endDay?.let(::date), term,
-                coverage = coverage, adjustmentReason = if (payment.upgrade?.compensationMethod == UpgradeCompensationMethod.DAYS) "商户折算时长" else null)
+            when (val original = previous?.payload) {
+                is LedgerEventPayload.EntitlementTrial -> original.copy(plan = plan, start = date(payment.startDay), end = date(requireNotNull(payment.endDay)))
+                is LedgerEventPayload.EntitlementGrace -> original.copy(plan = plan, start = date(payment.startDay), end = date(requireNotNull(payment.endDay)))
+                else -> LedgerEventPayload.EntitlementGrant(LedgerId(subscription.id), plan,
+                    if (payment.lifetime) EntitlementKind.LIFETIME else EntitlementKind.FINITE, date(payment.startDay), payment.endDay?.let(::date), term,
+                    previousGrant?.anchor?.takeUnless { payment.lifetime }, coverage,
+                    adjustmentReason = if (payment.upgrade?.compensationMethod == UpgradeCompensationMethod.DAYS) "商户折算时长" else previousGrant?.adjustmentReason,
+                    declaredAmount = previousGrant?.declaredAmount?.takeIf { payment.paidDay == null })
+            }
         }
         if (old == null || old.startDay != payment.startDay || old.endDay != payment.endDay || old.planName != payment.planName || old.term != payment.term || old.lifetime != payment.lifetime || old.onlyExpiry != payment.onlyExpiry ||
             old.upgrade?.compensationMethod != payment.upgrade?.compensationMethod) {
@@ -314,20 +413,33 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         val previousAllocation = ledger.allocations.firstOrNull { it.destination.reference == entitlement && it.destination.kind in setOf(AllocationTargetKind.ENTITLEMENT, AllocationTargetKind.LIFETIME) }
         val oldCash = previousAllocation?.cash?.let { ledger.facts.facts[it]?.takeIf { fact -> fact.active } }
         val oldAssignment = current { it is LedgerEventPayload.AllocationAssign && it.destination.reference == entitlement }
-        val cash = if (bundle != null) bundleCash.getValue(bundle) else if (payment.onlyExpiry || payment.paidDay == null) {
+        val previousPayment = screen.payments[payment.id]
+        val cashChanged = previousPayment == null || previousPayment.paidDay != payment.paidDay || previousPayment.amount != payment.amount ||
+            previousPayment.cashIssue != payment.cashIssue || previousPayment.note != payment.note || previousPayment.source != payment.source ||
+            previousPayment.onlyExpiry != payment.onlyExpiry || previousPayment.lifetime != payment.lifetime
+        val cash = if (bundle != null) bundleCash.getValue(bundle) else if (!cashChanged) oldCash?.id else if (payment.onlyExpiry || payment.paidDay == null) {
             void(oldAssignment)
             void(oldCash)
             null
         } else {
+            val original = when (val issue = payment.cashIssue) {
+                is CashIssue.Pending -> RecordedAmount.Pending
+                is CashIssue.Unconverted -> RecordedAmount.Known(DecimalValue(issue.amount), CurrencyCode(issue.currency))
+                null -> payment.amount?.let(::amount) ?: RecordedAmount.UserUnknown
+            }
             val paid = replace(oldCash, LedgerEventPayload.CashPay(subscription = LedgerId(payment.subscriptionId), on = date(payment.paidDay),
-                amount = payment.amount?.let(::amount) ?: RecordedAmount.UserUnknown, booking = payment.amount?.let(::booking), source = payment.source.eventSource(), note = payment.note))
+                amount = original, booking = payment.amount?.let(::booking), source = payment.source.eventSource(), note = payment.note,
+                pendingReminder = (payment.cashIssue as? CashIssue.Pending)?.reminderDay?.let(::date)))
             replace(oldAssignment, LedgerEventPayload.AllocationAssign(paid, AllocationDestination(
                 if (payment.lifetime) AllocationTargetKind.LIFETIME else AllocationTargetKind.ENTITLEMENT, entitlement), AllocationAmount.Full))
             paid
         }
-        val previousRefund = current { it is LedgerEventPayload.CashRefund && it.entitlement == entitlement }
+        val previousRefund = facts.filter { (it.payload as? LedgerEventPayload.CashRefund)?.let { refund ->
+            refund.entitlement == entitlement && refund.purpose == RefundPurpose.PRICE_REDUCTION } == true
+        }.maxWithOrNull(compareBy({ (it.payload as LedgerEventPayload.CashRefund).on.day }, { it.position }))
         val refund = payment.refund
-        if (refund == null) void(previousRefund) else {
+        val refundChanged = previousPayment?.refund != refund || previousPayment?.refundDay != payment.refundDay || previousPayment?.confirmedRefundExcess != payment.confirmedRefundExcess
+        if (refundChanged && refund == null) void(previousRefund) else if (refundChanged && refund != null) {
             require(cash != null) { "退款缺少原付款" }
             val original = requireNotNull(payment.amount) { "退款缺少原币本金" }
             val principal = if (original.currency == refund.currency) null else DecimalValue(
@@ -337,7 +449,6 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         }
         val previousChange = current { it is LedgerEventPayload.EntitlementChange && it.target == entitlement }
         val upgrade = payment.upgrade
-        val previousPayment = screen.payments[payment.id]
         if (upgrade == null) void(previousChange) else {
             if (previousPayment?.upgrade == upgrade && previousPayment?.startDay == payment.startDay) return
             val source = requireNotNull(upgrade.sourcePaymentId) { "请选择原服务记录" }

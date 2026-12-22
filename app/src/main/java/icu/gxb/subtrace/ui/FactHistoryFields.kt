@@ -8,6 +8,7 @@ import icu.gxb.subtrace.data.eventlog.LedgerEventPayload
 import icu.gxb.subtrace.data.eventlog.MerchantCredit
 import icu.gxb.subtrace.data.eventlog.MerchantExpire
 import icu.gxb.subtrace.data.eventlog.MerchantSpend
+import icu.gxb.subtrace.data.eventlog.MerchantWithdraw
 import icu.gxb.subtrace.data.eventlog.PauseMode
 import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.data.eventlog.RefundPurpose
@@ -24,6 +25,7 @@ internal fun refundPurposeText(purpose: RefundPurpose): String = when (purpose) 
     RefundPurpose.EARLY_END -> "提前结束权益"
     RefundPurpose.PAST_SERVICE -> "已享受服务退款"
     RefundPurpose.MERCHANT_BALANCE -> "退款转商户余额"
+    RefundPurpose.MERCHANT_WITHDRAWAL -> "提取商户余额"
 }
 
 internal fun creditSourceText(source: CreditSource): String = when (source) {
@@ -56,6 +58,7 @@ internal fun factHistoryTitle(record: LedgerFactHistoryRecord): String = when (v
     is MerchantCredit -> "商户余额"
     is MerchantSpend -> "使用商户余额"
     is MerchantExpire -> "商户余额失效"
+    is MerchantWithdraw -> "提取商户余额"
     else -> error("不支持的历史事件类型")
 }
 
@@ -99,6 +102,11 @@ internal fun factHistoryFields(record: LedgerFactHistoryRecord): Map<String, Str
         }
         is MerchantSpend -> { put("消费日期", payload.on.value); put("消费原币", recordedAmountText(payload.amount)) }
         is MerchantExpire -> put("失效日期", payload.on.value)
+        is MerchantWithdraw -> {
+            put("提取日期", payload.on.value); put("提取原币", recordedAmountText(payload.amount))
+            payload.principalReduction?.let { put("原余额本金", it.value) }
+            payload.confirmedExchangeDifference?.let { put("确认的账本汇兑差额", it.value) }
+        }
         else -> error("不支持的历史事件类型")
     }
     put("事件身份", record.event.id)

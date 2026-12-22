@@ -99,7 +99,16 @@ data class ReportPayment(
     val pendingBase: BigDecimal = BigDecimal.ZERO,
     val pendingUnknown: Boolean = false,
     val excludedUnknown: Boolean = false,
-)
+    val merchantWithdrawal: Boolean = false,
+    val merchantDeposit: Boolean = false,
+) {
+    val movementLabel: String get() = when {
+        merchantWithdrawal -> "提取商户余额"
+        merchantDeposit -> "商户预存"
+        refundOfPaymentId != null -> "退款"
+        else -> "付款"
+    }
+}
 
 object Reports {
     fun calculate(input: LedgerState, startDay: Long, endExclusive: Long): Report {
@@ -271,7 +280,7 @@ object Reports {
 
     fun paymentsCsv(report: Report): String = csv(
         listOf("日期", "名称", "原币金额", "币种", "折算主币金额（${report.baseCurrency}）", "金额状态", "归属范围",
-            "未计入份额（${report.baseCurrency}）", "未计入份额状态", "待分摊余额（${report.baseCurrency}）", "余额归属状态", "流水标识"),
+            "未计入份额（${report.baseCurrency}）", "未计入份额状态", "待分摊余额（${report.baseCurrency}）", "余额归属状态", "流水标识", "资金变动类型"),
         report.payments.map { payment ->
             listOf(
                 LocalDate.ofEpochDay(payment.day).toString(),
@@ -286,6 +295,7 @@ object Reports {
                 payment.pendingBase.takeIf { it.signum() != 0 }?.csvAmount(report.baseCurrency).orEmpty(),
                 if (payment.pendingUnknown) "归属未知" else "",
                 payment.factId.orEmpty(),
+                payment.movementLabel,
             )
         },
     )

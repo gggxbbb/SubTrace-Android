@@ -359,7 +359,9 @@ class SubscriptionFlowTest {
         clickText("清除付费筛选")
         waitFor("¥29.00")
         clickText("记一笔")
-        clickText("采用 ¥29.00")
+        compose.waitUntil(15_000) { compose.onAllNodes(hasText("本次实付（可留空）") and hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(compose.onAllNodes(hasText("采用 ¥29.00")).fetchSemanticsNodes().isEmpty())
+        enterText("本次实付（可留空）", "29.00")
         val firstEnd = requireNotNull(first.endDay)
         val nextEnd = requireNotNull(Billing.renewalEnd(subscription, listOf(first), firstEnd))
         compose.onNode(hasText("服务开始日期") and hasText(dateText(firstEnd))).performScrollTo().assertIsDisplayed()

@@ -23,6 +23,7 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
                 selectFacts { it is LedgerEventPayload.FxSwitch || it is SettingSet && it.key.startsWith("fx.") }
             }
             RecordKind.BACKUP_SETTINGS -> settings(setOf(BACKUP_ENABLED, BACKUP_INTERVAL, BACKUP_RETENTION, BACKUP_ENCRYPTED))
+            RecordKind.PLAN_PRICE -> selectFacts { it is LedgerEventPayload.PlanPrice && it.recordKey() == record.id }
         }
         financialFacts()
         dependencies()
@@ -181,7 +182,10 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
                         booking(payload.booking)
                     }
                     is LedgerEventPayload.CashRefund -> booking(payload.booking)
-                    is LedgerEventPayload.PlanPrice -> booking(payload.booking)
+                    is LedgerEventPayload.PlanPrice -> {
+                        booking(payload.booking)
+                        historical.plans[payload.plan]?.let { entitlementOwner(it.subscription, it.id) }
+                    }
                     is LedgerEventPayload.EntitlementChange -> when (val credit = payload.compensation) {
                         is UpgradeCompensation.MoneyCredit -> booking(credit.booking)
                         is UpgradeCompensation.DaysCredit -> { booking(credit.booking); booking(credit.referenceBooking) }

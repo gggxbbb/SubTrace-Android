@@ -3,6 +3,10 @@ package icu.gxb.subtrace.data
 import icu.gxb.subtrace.data.eventlog.EventBackup
 import icu.gxb.subtrace.data.eventlog.LedgerImportPreview
 import icu.gxb.subtrace.data.eventlog.LedgerPreview
+import icu.gxb.subtrace.data.eventlog.CompiledLedger
+import icu.gxb.subtrace.data.eventlog.LedgerEventPayload
+import icu.gxb.subtrace.data.eventlog.effectivePlanPrices
+import icu.gxb.subtrace.data.eventlog.recordKey
 import icu.gxb.subtrace.data.eventlog.backupCredentials
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BackupPolicy
@@ -20,7 +24,7 @@ import kotlinx.serialization.json.jsonObject
 import java.time.OffsetDateTime
 
 @Serializable
-enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE, BACKUP_SETTINGS }
+enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE, BACKUP_SETTINGS, PLAN_PRICE }
 
 @Serializable
 data class RecordRef(val kind: RecordKind, val id: String)
@@ -31,6 +35,9 @@ enum class ChangeKind { ADDED, UPDATED, DELETED }
 enum class RevisionAction { UPDATE, RESTORE, REVERT, MERGE }
 
 data class RecordDiff(val record: RecordRef, val kind: ChangeKind, val before: String?, val after: String?)
+
+@Serializable
+internal data class PriceHistoryRecord(val subscriptionId: String, val planName: String, val price: LedgerEventPayload.PlanPrice)
 
 data class Revision(
     val id: String,
@@ -51,6 +58,11 @@ data class Revision(
         if (record == null) return changes
         if (record.kind == RecordKind.PAYMENT && relatedPayments.isNotEmpty()) {
             return changes.filter { it.record.kind == RecordKind.PAYMENT && it.record.id in relatedPayments }
+        }
+        if (record.kind == RecordKind.SUBSCRIPTION) return changes.filter { change ->
+            change.record == record || change.record.kind == RecordKind.PLAN_PRICE && listOfNotNull(change.before, change.after).any {
+                ledgerJson.decodeFromString<PriceHistoryRecord>(it).subscriptionId == record.id
+            }
         }
         if (record.kind != RecordKind.BUNDLE && record.kind != RecordKind.BUNDLE_RECEIPT) return changes.filter { it.record == record }
         val receipt = RecordRef(RecordKind.BUNDLE_RECEIPT, record.id)
@@ -132,6 +144,13 @@ internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
     if (backupPolicy != BackupPolicy()) put(RecordRef(RecordKind.BACKUP_SETTINGS, "ledger-backup"), ledgerJson.encodeToJsonElement(backupPolicy).jsonObject)
     bundleReceipts.forEach { (id, value) -> put(RecordRef(RecordKind.BUNDLE_RECEIPT, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
 }
+
+internal fun CompiledLedger.priceHistoryRecords(): Map<RecordRef, JsonObject> = facts.effectivePlanPrices()
+    .filter { subscriptions[plans.getValue(it.price.plan).subscription]?.removed == false }.associate { row ->
+        val plan = plans.getValue(row.price.plan)
+        RecordRef(RecordKind.PLAN_PRICE, row.price.recordKey()) to
+            ledgerJson.encodeToJsonElement(PriceHistoryRecord(plan.subscription.value, plan.name, row.price)).jsonObject
+    }
 
 internal fun recordDiffs(before: Map<RecordRef, JsonObject>, after: Map<RecordRef, JsonObject>): List<RecordDiff> =
     (before.keys + after.keys).filter { before[it] != after[it] }.sortedWith(compareBy({ it.kind.ordinal }, { it.id })).map { record ->

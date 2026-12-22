@@ -27,8 +27,8 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
     private val facts = ledger.facts.activeFacts.toList()
     private val queries = LedgerQueries(ledger)
     private val switches = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxSwitch)?.let { fact.id to CurrencySwitch(it.to.value, it.oldUnitsPerNew.value) } }
-    private val prices = facts.mapNotNull { (it.payload as? LedgerEventPayload.PlanPrice) }
-    private val schedules = facts.mapNotNull { (it.payload as? LedgerEventPayload.PlanSchedule) }
+    private val prices = ledger.facts.effectivePlanPrices()
+    private val schedules = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanSchedule)?.let { fact.position to it } }
     private val purchases = facts.mapNotNull { (it.payload as? BundlePurchase) }
     private val bundleRules = facts.mapNotNull { (it.payload as? BundleAllocate) }.groupBy { it.purchase }
     private val bundleNames = facts.mapNotNull { (it.payload as? BundleDefine) }.associate { it.bundle to it.name }
@@ -75,8 +75,9 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
         val profile = record.profile
         val plan = ledger.plans.values.firstOrNull { it.subscription == record.id && it.implicit }
             ?: ledger.plans.values.firstOrNull { it.subscription == record.id }
-        val rule = schedules.filter { it.subscription == record.id && it.from.day.toEpochDay() <= today }.maxByOrNull { it.from.day }
-        val price = prices.filter { it.plan == plan?.id && it.from.day.toEpochDay() <= today }.maxByOrNull { it.from.day }
+        val rule = schedules.filter { it.second.subscription == record.id && it.second.from.day.toEpochDay() <= today }
+            .maxWithOrNull(compareBy({ it.second.from.day }, { it.first }))?.second
+        val price = plan?.let { prices.priceOn(it.id, rule?.term ?: BillingPeriod(PeriodUnit.MONTH, 1), today)?.price }
         val icon = when (val reference = record.icon) {
             is IconReference.Brand -> SubscriptionIcon.Brand(reference.brand, reference.tone)
             is IconReference.Symbol -> SubscriptionIcon.Symbol(reference.symbol, reference.tone)
@@ -158,7 +159,7 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
         else switches.take(switches.indexOfFirst { it.first == version }.also { require(it >= 0) } + 1).map { it.second }
 }
 
-private fun PeriodUnit.screenUnit(): CycleUnit = when (this) {
+internal fun PeriodUnit.screenUnit(): CycleUnit = when (this) {
     PeriodUnit.DAY -> CycleUnit.DAY
     PeriodUnit.WEEK -> CycleUnit.WEEK
     PeriodUnit.MONTH -> CycleUnit.MONTH

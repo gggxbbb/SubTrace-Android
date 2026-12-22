@@ -11,17 +11,12 @@ data class BundlePart(
     val subscription: Subscription,
     val startDay: Long,
     val endDay: Long?,
-    val weight: Money? = null,
+    val weight: Money? = Billing.standardBundleWeight(subscription, startDay, endDay),
     val fixed: Money? = null,
     val lifetime: Boolean = false,
 )
 
 data class BundleAllocation(val amounts: List<Money?>, val unallocated: BigDecimal)
-
-internal data class BundleShareChange(
-    val bundleId: String, val bundleName: String, val paymentId: String, val memberName: String,
-    val previous: Money?, val amount: Money?, val refund: Money?, val refundExcess: String?,
-)
 
 private data class SplitRule(val subscriptionId: String, val weight: String?, val fixed: String?)
 
@@ -58,20 +53,56 @@ object Billing {
     private val currencyCode = Regex("[A-Z]{3}")
     private val paymentOrder = compareBy(Payment::startDay, Payment::endDay, Payment::id)
 
-    fun advance(anchorDay: Long, unit: CycleUnit, count: Int, steps: Long = 1): Long {
+    fun advance(anchorDay: Long, unit: CycleUnit, count: Int, steps: Long = 1, monthEnd: Boolean = false): Long {
         require(count > 0) { "计费周期必须大于零" }
         val anchor = LocalDate.ofEpochDay(anchorDay)
         val units = Math.multiplyExact(steps, count.toLong())
         return try {
-            when (unit) {
+            val shifted = when (unit) {
                 CycleUnit.DAY, CycleUnit.FIXED_DAYS -> anchor.plusDays(units)
                 CycleUnit.WEEK -> anchor.plusWeeks(units)
                 CycleUnit.MONTH -> anchor.plusMonths(units)
                 CycleUnit.YEAR -> anchor.plusYears(units)
-            }.toEpochDay()
+            }
+            (if (monthEnd && unit in setOf(CycleUnit.MONTH, CycleUnit.YEAR)) shifted.withDayOfMonth(shifted.lengthOfMonth()) else shifted).toEpochDay()
         } catch (error: DateTimeException) {
             throw IllegalArgumentException("计费周期超出可保存的日期范围", error)
         }
+    }
+
+    internal fun standardBundleWeight(subscription: Subscription, start: Long, end: Long?): Money? {
+        val price = subscription.standardPrice ?: return null
+        if (end == null || end <= start) return null
+        val amount = price.base.toBigDecimal()
+        val unit = subscription.cycleUnit
+        val count = subscription.cycleCount
+        require(count > 0) { "计费周期必须大于零" }
+        val weight = when (unit) {
+            CycleUnit.DAY, CycleUnit.FIXED_DAYS, CycleUnit.WEEK -> {
+                val days = count.toLong() * if (unit == CycleUnit.WEEK) 7 else 1
+                amount.multiply((end - start).toBigDecimal()).divide(days.toBigDecimal(), 18, java.math.RoundingMode.HALF_UP)
+            }
+            CycleUnit.MONTH, CycleUnit.YEAR -> {
+                val anchor = subscription.startDay
+                val origin = LocalDate.ofEpochDay(anchor)
+                val monthEnd = origin.dayOfMonth == origin.lengthOfMonth()
+                val months = ChronoUnit.MONTHS.between(LocalDate.ofEpochDay(anchor).withDayOfMonth(1), LocalDate.ofEpochDay(start).withDayOfMonth(1))
+                val interval = count.toLong() * if (unit == CycleUnit.YEAR) 12 else 1
+                var cycle = Math.floorDiv(months, interval)
+                if (advance(anchor, unit, count, cycle, monthEnd) > start) cycle--
+                var cursor = advance(anchor, unit, count, cycle, monthEnd)
+                var accumulated = BigDecimal.ZERO
+                while (cursor < end) {
+                    val next = advance(anchor, unit, count, ++cycle, monthEnd)
+                    val covered = minOf(end, next) - maxOf(start, cursor)
+                    if (covered > 0) accumulated = accumulated.add(amount.multiply(covered.toBigDecimal())
+                        .divide((next - cursor).toBigDecimal(), 18, java.math.RoundingMode.HALF_UP))
+                    cursor = next
+                }
+                accumulated
+            }
+        }
+        return Money(weight.stripTrailingZeros().toPlainString(), BASE_CURRENCY)
     }
 
     fun expiry(subscription: Subscription, payments: Collection<Payment>, today: Long = Long.MAX_VALUE): Long? {
@@ -116,7 +147,9 @@ object Billing {
     }
 
     fun suggestedEnd(cycleStartDay: Long, unit: CycleUnit, count: Int, startDay: Long): Long {
-        val directEnd = advance(startDay, unit, count)
+        val anchor = LocalDate.ofEpochDay(cycleStartDay)
+        val monthEnd = anchor.dayOfMonth == anchor.lengthOfMonth()
+        val directEnd = advance(startDay, unit, count, monthEnd = monthEnd && startDay == cycleStartDay)
         if (startDay <= cycleStartDay || (unit != CycleUnit.MONTH && unit != CycleUnit.YEAR)) return directEnd
         val firstMonth = LocalDate.ofEpochDay(cycleStartDay).withDayOfMonth(1)
         val enteredMonth = LocalDate.ofEpochDay(startDay).withDayOfMonth(1)
@@ -124,8 +157,8 @@ object Billing {
         val cycleMonths = count.toLong() * if (unit == CycleUnit.YEAR) 12 else 1
         if (elapsedMonths % cycleMonths != 0L) return directEnd
         val completed = elapsedMonths / cycleMonths
-        if (advance(cycleStartDay, unit, count, completed) != startDay) return directEnd
-        return advance(cycleStartDay, unit, count, completed + 1)
+        if (advance(cycleStartDay, unit, count, completed, monthEnd) != startDay) return directEnd
+        return advance(cycleStartDay, unit, count, completed + 1, monthEnd)
     }
 
     fun rechain(state: LedgerState, subscriptionId: String, paymentId: String): LedgerState {
@@ -150,7 +183,7 @@ object Billing {
 
     fun allocateBundle(totalMoney: Money, items: List<BundlePart>, rule: AllocationRule = AllocationRule.COMPLETE_PRICES): BundleAllocation =
         allocateFromRules(totalMoney, rule, items.map {
-            SplitRule(it.subscription.id, (it.weight ?: it.subscription.standardPrice)?.base, it.fixed?.base)
+            SplitRule(it.subscription.id, it.weight?.base, it.fixed?.base)
         })
 
     private fun allocateFromRules(totalMoney: Money, rule: AllocationRule, items: List<SplitRule>): BundleAllocation {
@@ -233,7 +266,7 @@ object Billing {
                 bundleId = bundle.id,
                 note = previous?.note.orEmpty(),
                 planName = previous?.planName,
-                bundleWeight = item.weight ?: subscription.standardPrice,
+                bundleWeight = item.weight,
                 bundleFixed = item.fixed,
             )
         }
@@ -250,7 +283,7 @@ object Billing {
         val receipt = BundleReceipt(
             bundle = bundle,
             members = members.associate { p ->
-                p.id to factOf(p).copy(weight = p.bundleWeight ?: state.subscriptions[p.subscriptionId]?.standardPrice)
+                p.id to factOf(p)
             },
         )
         return deriveBundleShares(state.copy(
@@ -284,7 +317,7 @@ object Billing {
         for ((id, rows) in groups) {
             val purchase = requireNotNull(state.bundles[id]) { "找不到分摊对应的联合会员" }
             val rules = rows.map { p ->
-                SplitRule(p.subscriptionId, (p.bundleWeight ?: state.subscriptions[p.subscriptionId]?.standardPrice)?.base,
+                SplitRule(p.subscriptionId, p.bundleWeight?.base,
                     p.bundleFixed?.base)
             }
             val allocation = allocateFromRules(purchase.total, purchase.allocationRule, rules)
@@ -431,42 +464,13 @@ object Billing {
 
     internal fun receiptUnallocated(receipt: BundleReceipt): BigDecimal = receiptAllocation(receipt).unallocated
 
-    internal fun priceAllocationChanges(state: LedgerState, subscription: Subscription): List<BundleShareChange> {
-        val existing = state.subscriptions[subscription.id] ?: return emptyList()
-        if (existing.standardPrice == subscription.standardPrice) return emptyList()
-        val projected = retainReceiptFacts(state.copy(subscriptions = state.subscriptions + (subscription.id to subscription)))
-        val changes = mutableListOf<BundleShareChange>()
-        fun compare(bundle: Bundle, paymentId: String, memberId: String, before: Money?, after: Money?, refund: Money?) {
-            if (before == after) return
-            val excess = refundExcess(after, refund)
-            requireRefundPrincipal(after, refund, excess)
-            val member = projected.subscriptions[memberId]?.name ?: "已移除的子订阅"
-            changes += BundleShareChange(bundle.id, bundle.name, paymentId, member, before, after, refund, excess)
-        }
-        for ((id, payment) in projected.payments) {
-            val bundle = payment.bundleId?.let(projected.bundles::getValue) ?: continue
-            compare(bundle, id, payment.subscriptionId, state.payments.getValue(id).amount, payment.amount, payment.refund)
-        }
-        for ((id, receipt) in projected.bundleReceipts) {
-            val previous = state.bundleReceipts.getValue(id)
-            if (previous == receipt) continue
-            val oldAmounts = receiptAllocation(previous).amounts
-            val newAmounts = receiptAllocation(receipt).amounts
-            receipt.members.entries.forEachIndexed { index, (paymentId, member) ->
-                compare(receipt.bundle, paymentId, member.subscriptionId, oldAmounts[index], newAmounts[index], member.refund)
-            }
-        }
-        return changes.sortedWith(compareBy(BundleShareChange::bundleId, BundleShareChange::paymentId))
-    }
-
     internal fun retainReceiptFacts(state: LedgerState): LedgerState {
         if (state.bundleReceipts.isEmpty()) return deriveBundleShares(state)
         val receipts = state.bundleReceipts.mapValues { (_, receipt) ->
             receipt.copy(members = receipt.members.mapValues { (id, saved) ->
                 val row = state.payments[id]
-                val weight = saved.weight ?: state.subscriptions[saved.subscriptionId]?.standardPrice
-                if (row == null) saved.copy(weight = weight) else saved.copy(
-                    weight = weight, refund = row.refund, startDay = row.startDay, endDay = row.endDay, note = row.note,
+                if (row == null) saved else saved.copy(
+                    refund = row.refund, startDay = row.startDay, endDay = row.endDay, note = row.note,
                     confirmedRefundExcess = row.confirmedRefundExcess, lifetime = row.lifetime, refundDay = row.refundDay)
             })
         }
@@ -490,7 +494,7 @@ object Billing {
             val previous = before.payments[id]
             val historical = restored?.payments?.get(id)
             if (payment.source != PaymentSource.BUNDLE) validateMoneyEdit(payment.amount, previous?.amount, historical?.amount)
-            validateMoneyEdit(payment.bundleWeight, previous?.bundleWeight, historical?.bundleWeight)
+            payment.bundleWeight?.let(::validateMoney)
             validateMoneyEdit(payment.bundleFixed, previous?.bundleFixed, historical?.bundleFixed)
             validateMoneyEdit(payment.refund, previous?.refund, historical?.refund)
             validateMoneyEdit(payment.upgrade?.merchantCredit, previous?.upgrade?.merchantCredit, historical?.upgrade?.merchantCredit)
@@ -510,7 +514,7 @@ object Billing {
                 val oldPayment = before.payments[paymentId]
                 val historicalMember = historical?.members?.get(paymentId)
                 val historicalPayment = restored?.payments?.get(paymentId)
-                validateMoneyEdit(member.weight, oldMember?.weight ?: oldPayment?.bundleWeight, historicalMember?.weight ?: historicalPayment?.bundleWeight)
+                member.weight?.let(::validateMoney)
                 validateMoneyEdit(member.fixed, oldMember?.fixed ?: oldPayment?.bundleFixed, historicalMember?.fixed ?: historicalPayment?.bundleFixed)
                 validateMoneyEdit(member.refund, oldMember?.refund ?: oldPayment?.refund, historicalMember?.refund ?: historicalPayment?.refund)
                 validateRefundEdit(member.refundFacts(allocation.amounts[index]),

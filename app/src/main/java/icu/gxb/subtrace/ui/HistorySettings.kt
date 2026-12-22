@@ -78,10 +78,13 @@ import icu.gxb.subtrace.data.eventlog.LedgerEventCodec
 import icu.gxb.subtrace.data.eventlog.LedgerId
 import icu.gxb.subtrace.data.eventlog.LedgerMergeConflict
 import icu.gxb.subtrace.data.eventlog.MergeChoice
+import icu.gxb.subtrace.data.eventlog.RecordedAmount
+import icu.gxb.subtrace.data.eventlog.screenUnit
 import icu.gxb.subtrace.domain.containsSuspectedCredential
 import icu.gxb.subtrace.data.PlanCostChange
 import icu.gxb.subtrace.data.PlanCostSnapshot
 import icu.gxb.subtrace.data.RecordDiff
+import icu.gxb.subtrace.data.PriceHistoryRecord
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.RestorePreview
@@ -819,6 +822,7 @@ internal fun RecordKind.title(): String = when (this) {
     RecordKind.RATE -> "汇率"
     RecordKind.FX_SETTINGS -> "主币与汇率设置"
     RecordKind.BACKUP_SETTINGS -> "自动备份设置"
+    RecordKind.PLAN_PRICE -> "套餐标准价"
     RecordKind.BUNDLE_RECEIPT -> "联合会员付款凭证"
 }
 
@@ -836,7 +840,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
-            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS -> Unit
+            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.PLAN_PRICE -> Unit
         }
     }
 }
@@ -858,6 +862,7 @@ internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): 
         RecordKind.RATE -> Json.decodeFromString<Rate>(payload).currency
         RecordKind.FX_SETTINGS -> Json.decodeFromString<FxSettings>(payload).baseCurrency
         RecordKind.BACKUP_SETTINGS -> "自动备份"
+        RecordKind.PLAN_PRICE -> Json.decodeFromString<PriceHistoryRecord>(payload).let { "${it.planName} · ${dateText(it.price.from.day.toEpochDay())}" }
         RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).bundle.name
     }
 }
@@ -870,6 +875,7 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>,
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
         RecordKind.RATE -> setOf("币种")
         RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS -> emptySet()
+        RecordKind.PLAN_PRICE -> setOf("套餐", "生效日")
         RecordKind.BUNDLE_RECEIPT -> setOf("名称")
     }
     val keys = before.keys + after.keys
@@ -989,6 +995,18 @@ private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef
     RecordKind.BACKUP_SETTINGS -> Json.decodeFromString<BackupPolicy>(payload).let {
         mapOf("自动备份" to if (it.enabled) "已启用" else "已关闭", "备份间隔" to "${it.intervalDays} 天", "保留数量" to "${it.retention} 份",
             "备份加密" to if (it.encrypted) "age 口令加密" else "明文")
+    }
+    RecordKind.PLAN_PRICE -> Json.decodeFromString<PriceHistoryRecord>(payload).let { record ->
+        val price = record.price
+        val original = when (val amount = price.amount) {
+            is RecordedAmount.Known -> displayAmount(amount.value.number, amount.currency.value)
+            RecordedAmount.UserUnknown -> "未知"
+            RecordedAmount.Pending -> "待确认"
+        }
+        mapOf("套餐" to record.planName, "生效日" to dateText(price.from.day.toEpochDay()),
+            "计费周期" to cycleFrequency(price.term.unit.screenUnit(), price.term.count), "标准价" to original,
+            "入账币种" to price.booking?.currency?.value.orEmpty(), "实际折算" to price.booking?.settled?.value.orEmpty(),
+            "汇率报价版本" to price.booking?.quote?.value.orEmpty())
     }
     RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).let {
         mapOf("名称" to it.bundle.name, "付款日" to dateText(it.bundle.paidDay), "总金额" to historyMoney(it.bundle.total),

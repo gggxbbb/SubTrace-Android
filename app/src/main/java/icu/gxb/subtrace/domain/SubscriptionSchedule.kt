@@ -34,7 +34,7 @@ internal fun renewalSchedule(subscription: Subscription, payments: Collection<Pa
     val nextLifetime = periods.nextLifetime(today)?.startDay
     val confirmed = periods.finiteExpiry(nextLifetime)
     val day = confirmed ?: if (subscription.mode == TrackingMode.CYCLE && subscription.estimateFirstRenewal) {
-        Billing.advance(subscription.startDay, subscription.cycleUnit, subscription.cycleCount)
+        Billing.suggestedEnd(subscription.startDay, subscription.cycleUnit, subscription.cycleCount, subscription.startDay)
     } else return null
     if (nextLifetime != null && day >= nextLifetime) return null
     return RenewalSchedule(day, estimated = confirmed == null)

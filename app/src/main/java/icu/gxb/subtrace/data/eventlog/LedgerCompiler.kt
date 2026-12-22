@@ -28,9 +28,15 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
     private val dayCompensation = changes.mapNotNull { (_, change) ->
         (change.compensation as? UpgradeCompensation.DaysCredit)?.let { change.target to it.days.toLong() }
     }.toMap()
+    private val prices = projection.state.effectivePlanPrices()
 
     fun compile(): CompiledLedger {
         backupPolicy(projection.settings)
+        for (fact in facts) {
+            val price = fact.payload as? LedgerEventPayload.PlanPrice ?: continue
+            require(price.plan in projection.plans) { "标准价引用的套餐不存在" }
+            exchange.value(fact.id, price.amount, price.booking)
+        }
         collectCash()
         collectDeclaredCosts()
         allocateCash()
@@ -419,11 +425,8 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         val term = timeline.definition.period ?: return LedgerValue.unknown(id, UnknownReason.COMPENSATION)
         val reference = credit.referencePrice
         val value = if (reference != null) exchange.value(id, reference, credit.referenceBooking) else {
-            val price = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanPrice)?.let { fact.id to it } }
-                .filter { (_, price) -> price.plan == timeline.definition.plan && price.from.day.toEpochDay() <= day && price.term == term }
-                .maxByOrNull { it.second.from.day }
-                ?: return LedgerValue.unknown(id, UnknownReason.COMPENSATION)
-            exchange.value(price.first, price.second.amount, price.second.booking)
+            val price = prices.priceOn(timeline.definition.plan, term, day) ?: return LedgerValue.unknown(id, UnknownReason.COMPENSATION)
+            exchange.value(price.fact.id, price.price.amount, price.price.booking)
         }
         val start = LocalDate.ofEpochDay(timeline.definition.start)
         val nominalDays = term.endFrom(start, timeline.definition.anchor).toEpochDay() - timeline.definition.start

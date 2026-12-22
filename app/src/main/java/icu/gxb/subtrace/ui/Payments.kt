@@ -38,6 +38,8 @@ import icu.gxb.subtrace.data.StalePreviewException
 import icu.gxb.subtrace.data.previewPlanChange
 import icu.gxb.subtrace.data.removePaymentWithUpgrades
 import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.BillingPeriod
+import icu.gxb.subtrace.data.eventlog.eventUnit
 import icu.gxb.subtrace.data.eventlog.LedgerQueries
 import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.data.eventlog.totalValue
@@ -218,9 +220,21 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val planNameEdited = payment != null && nextPlan.trim() != originalPlanName.trim()
     var previousPlanOverride by rememberOptionalLedgerText(id) { originalChange?.previousPlan }
     val previousPlan = previousPlanOverride ?: selected?.planName.orEmpty()
-    val suggestion = if (upgrading || lifetime) null else Billing.renewalAmount(subscription, related, start, ordinaryPlan)
+    val repositoryState by actions.store.repositoryStatus.collectAsStateWithLifecycle()
+    val compiled = (repositoryState as? RepositoryState.Ready)?.ledger
+    val suggestion = remember(compiled, subscription.id, ordinaryPlan, start, termUnit, termCount, upgrading, lifetime) {
+        if (upgrading || lifetime || compiled == null) null else {
+            val owner = LedgerId(subscription.id)
+            val prior = compiled.entitlements.values.filter { it.subscription == owner && it.definition.start <= start &&
+                compiled.plans[it.definition.plan]?.name == ordinaryPlan }.maxByOrNull { it.definition.start }
+            val plan = prior?.definition?.plan ?: compiled.plans.values.firstOrNull { it.subscription == owner && it.name == ordinaryPlan }?.id
+            val term = termUnit?.let { BillingPeriod(it.eventUnit(), termCount) } ?: prior?.definition?.period
+                ?: periods.currentPlan(start).term?.let { BillingPeriod(it.unit.eventUnit(), it.count) }
+            if (plan == null || term == null) null else LedgerQueries(compiled).suggestPrice(plan, term, start)?.amount
+        }
+    }
     var amount by rememberSaveable(id) { mutableStateOf(payment?.amount?.amount.orEmpty()) }
-    var currency by rememberSaveable(id) { mutableStateOf(payment?.amount?.currency ?: suggestion?.currency ?: state.fx.baseCurrency) }
+    var currency by rememberSaveable(id) { mutableStateOf(payment?.amount?.currency ?: suggestion?.currency?.value ?: state.fx.baseCurrency) }
     var base by rememberSaveable(id) { mutableStateOf(payment?.amount?.let(state.fx::inputBase).orEmpty()) }
     val previousCredit = originalChange?.merchantCredit
     var compensationMethod by rememberSaveable(id) { mutableStateOf(originalChange?.compensationMethod) }
@@ -354,8 +368,6 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             }
             preview.applyTo(current)
         }
-    val repositoryState by actions.store.repositoryStatus.collectAsStateWithLifecycle()
-    val compiled = (repositoryState as? RepositoryState.Ready)?.ledger
     val liveRow = if (upgrading && currentDraft && sourceError == null && planError == null && endError == null &&
         moneyError == null && refundError == null && refundDateError == null && compensationError == null && referenceError == null && creditError == null) makeRow() else null
     var livePrepared by remember(state, compiled, liveRow) { mutableStateOf<PreparedScreenChange?>(null) }
@@ -435,10 +447,10 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                 }, base, { base = it }, error = moneyError.takeIf { submitted }, modifier = errors.field("money"), compactCurrency = true)
                 if (payment == null && amount.isBlank() && suggestion != null) {
                     FilterChip(false, onClick = {
-                        amount = suggestion.amount; currency = suggestion.currency
+                        amount = suggestion.value.value; currency = suggestion.currency.value
                         base = ""
                         if (refund.isBlank()) refundCurrency = currency
-                    }, label = { Text("采用 ${displayAmount(suggestion.amount.toBigDecimal(), suggestion.currency)}") })
+                    }, label = { Text("采用 ${displayAmount(suggestion.value.number, suggestion.currency.value)}") })
                 }
                 if (lifetime) LifetimeEndField(selectedEnd, endError.takeIf { submitted }, errors.field("end")) { endOverride = it }
                 else ServiceEndField(selectedEnd, termUnit, endError.takeIf { submitted }, errors.field("end"),

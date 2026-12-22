@@ -187,6 +187,7 @@ internal fun SubscriptionDetail(
             if (lifetime == null) DetailLine("到期提醒", subscription.remindDays.takeIf { it.isNotEmpty() }?.joinToString("、") { "${it} 天" } ?: "关闭")
         }
         SubscriptionFieldDetails(state, subscription)
+        compiled?.let { PlanPriceSettings(it, state, subscription, today, actions) }
         Section("服务记录")
         SubscriptionPayments(state, subscription, payments, actions) { navigate(Screen(Page.PAYMENT, it)) }
         SettingsGroup("管理") {
@@ -423,11 +424,9 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 onlyExpiry = onlyExpiry, term = termUnit?.takeUnless { lifetime }?.let { ServiceTerm(it) },
                 planName = editedPlan.ifBlank { null }, lifetime = lifetime) else null
             actions.run {
-                val changes = if (updated.standardPrice == existing?.standardPrice || existing == null) emptyList()
-                    else withContext(Dispatchers.Default) { Billing.priceAllocationChanges(state, updated) }
                 val preview = state.previewPlanChange(subscriptionId) { current ->
                     val saved = current.applyFormCategories(state, listOfNotNull(choice))
-                        .saveSubscription(updated, existing, entry.takeIf { existing == null }, changes)
+                        .saveSubscription(updated, existing, entry.takeIf { existing == null })
                     if (planRow != null && planChanged) {
                         val row = saved.payments.getValue(planRow.id)
                         saved.savePayment(row.copy(planName = editedPlan.ifBlank { null }), row, planNameEdited = true)
@@ -442,21 +441,13 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                         saved.copy(payments = migrated + (entry.id to entry))
                     } else saved
                 }
-                val reviewLines = changes.map { change ->
-                    val before = change.previous?.let(::moneyText) ?: "—"
-                    val after = change.amount?.let(::moneyText) ?: "—"
-                    val difference = change.refundExcess?.let { "，退款折算后多出 ${displayAmount(state.fx.display(it.toBigDecimal()), state.fx.baseCurrency)}" }.orEmpty()
-                    "${change.bundleName} · ${change.memberName}　$before → $after$difference"
-                }
-                val message = (reviewLines + listOfNotNull(preview.describeEntries(preview.affectedPaymentIds).takeIf { preview.requiresReview })).joinToString("\n")
+                val message = preview.describeEntries(preview.affectedPaymentIds).takeIf { preview.requiresReview }.orEmpty()
                 if (message.isBlank()) commit(preview) else confirmation = preview to message
             }
         }
     }
     confirmation?.let { (preview, detail) ->
-        val allocationChanged = preview.before.subscriptions[subscriptionId]?.standardPrice != preview.after.subscriptions[subscriptionId]?.standardPrice
-        ConfirmDialog(if (allocationChanged) "标准价将调整联合会员分摊" else "核对服务变更", detail,
-            if (allocationChanged) "确认分摊" else "确认保存", { confirmation = null }) {
+        ConfirmDialog("核对服务变更", detail, "确认保存", { confirmation = null }) {
             confirmation = null
             actions.run { commit(preview) }
         }

@@ -69,10 +69,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.PlanChangePreview
 import icu.gxb.subtrace.data.previewBundleChange
+import icu.gxb.subtrace.data.eventlog.RepositoryState
+import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
 import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
@@ -300,6 +303,7 @@ private data class BundleMemberDraft(
     val previousWeight: Money? = null,
     val previousFixed: Money? = null,
     val lifetime: Boolean = false,
+    val automaticWeight: Boolean = false,
 )
 
 private val memberDraftSaver = listSaver<List<BundleMemberDraft>, String>(
@@ -320,6 +324,9 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     val today = BeijingCalendar.today()
     var name by rememberLedgerText(id) { existing?.name.orEmpty() }
     var paid by rememberSaveable(id) { mutableStateOf(existing?.paidDay ?: today) }
+    val compiled = (actions.store.repositoryStatus.collectAsStateWithLifecycle().value as? RepositoryState.Ready)?.ledger
+        ?: return EmptyPage("账本正在加载")
+    val pricingState = remember(compiled, paid) { ScreenLedgerProjection(compiled, paid).state() }
     var start by rememberSaveable(id) { mutableStateOf(existing?.startDay ?: today) }
     var end by rememberSaveable(id) { mutableStateOf(existing?.endDay ?: Billing.advance(today, CycleUnit.MONTH, 1)) }
     var amount by rememberSaveable(id) { mutableStateOf(existing?.total?.amount.orEmpty()) }
@@ -343,14 +350,14 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     val periodError = "到期日必须晚于服务起始日".takeIf { !allLifetime && end <= start }
     val memberErrors = remember(state, drafts, rule) { drafts.associate { it.id to it.fieldErrors(state, rule) } }
     val previousMembers = remember(state.payments, id) { state.payments.values.filter { it.bundleId == id }.associateBy(Payment::subscriptionId) }
-    val (allocation, allocationError) = remember(state, drafts, amount, currency, base, existing, amountError, memberErrors, rule) {
+    val (allocation, allocationError) = remember(state, pricingState, drafts, amount, currency, base, existing, amountError, memberErrors, rule) {
         var preview: BundleAllocation? = null
         val error = when {
             drafts.isEmpty() -> "请添加子订阅"
             amountError != null || memberErrors.values.any { it.isNotEmpty() } -> null
             else -> inputError {
                 val total = state.money(amount, currency, base, existing?.total)
-                val result = Billing.allocateBundle(total, drafts.map { it.part(state, rule) }, rule)
+                val result = Billing.allocateBundle(total, drafts.map { it.part(state, pricingState, rule) }, rule)
                 val retained = drafts.mapTo(mutableSetOf(), BundleMemberDraft::id)
                 for ((memberId, payment) in previousMembers) {
                     require(memberId in retained || payment.refund?.amount?.toBigDecimal()?.signum() != 1) {
@@ -395,7 +402,7 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     fun prepare(): PlanChangePreview {
         val bundle = Bundle(purchaseId, name.trim(), state.money(amount, currency, base, existing?.total),
             paid, start, end.takeUnless { allLifetime }, existing?.archived ?: false, rule)
-        val draftParts = drafts.map { it.part(state, rule) }
+        val draftParts = drafts.map { it.part(state, pricingState, rule) }
         val choices = draftParts.map(BundlePart::subscription).filter { it.id !in state.subscriptions && it.category.isNotBlank() }
             .associateBy(Subscription::category).mapValues { (name, _) ->
                 state.categories.values.firstOrNull { it.name == name } ?: SubscriptionCategory(newId(), name)
@@ -446,7 +453,8 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             key(draft.id) {
                 val issues = if (submitted) memberErrors.getValue(draft.id) else emptyMap()
                 val categories = remember(state.categories) { state.categories.values.map(SubscriptionCategory::name).sorted() }
-                MemberForm(draft, categories, state.fx.baseCurrency, share, rule, !draft.existing || drafts.size == 1,
+                val displayed = if (draft.automaticWeight) draft.copy(weight = draft.derivedWeight(pricingState)?.let(state.fx::inputBase).orEmpty()) else draft
+                MemberForm(displayed, categories, state.fx.baseCurrency, share, rule, !draft.existing || drafts.size == 1,
                     allowTypeChange = previousMembers[draft.id]?.refund == null,
                     issues, errors, attempts.takeIf { issues.isNotEmpty() },
                     { updated -> drafts = drafts.map { if (it.id == draft.id) updated else it } }) {
@@ -520,8 +528,7 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     }
     if (choosing) {
         MemberPicker(candidates, dismiss = { choosing = false }) { sub ->
-            drafts = drafts + BundleMemberDraft(sub.id, true, sub.name, start, end,
-                sub.standardPrice?.let(state.fx::inputBase).orEmpty(), previousWeight = sub.standardPrice)
+            drafts = drafts + BundleMemberDraft(sub.id, true, sub.name, start, end, automaticWeight = true)
             choosing = false
         }
     }
@@ -613,7 +620,7 @@ private fun MemberForm(draft: BundleMemberDraft, categories: List<String>, curre
                         }
                     }
                     if (rule != AllocationRule.EQUAL) {
-                        TextField("标准价（$currency）", draft.weight, { change(draft.copy(weight = it)) }, KeyboardType.Decimal,
+                        TextField("本次服务标准价（$currency）", draft.weight, { change(draft.copy(weight = it, automaticWeight = false)) }, KeyboardType.Decimal,
                             error = issues["weight"], modifier = field("weight"))
                     }
                     TextField("手填分摊（$currency）", draft.fixed, { change(draft.copy(fixed = it)) }, KeyboardType.Decimal,
@@ -641,7 +648,7 @@ private fun BundleMemberDraft.fieldErrors(state: LedgerState, rule: AllocationRu
     fun checkAmount(field: String, label: String, value: String, previous: Money?) {
         inputError { state.memberAmount(value, previous) }?.let { put(field, "$label：$it") }
     }
-    if (rule != AllocationRule.EQUAL) checkAmount("weight", "标准价", weight, previousWeight)
+    if (rule != AllocationRule.EQUAL && !automaticWeight) checkAmount("weight", "标准价", weight, previousWeight)
     checkAmount("fixed", "手填分摊金额", fixed, previousFixed)
 }
 
@@ -662,12 +669,20 @@ private fun LedgerState.memberAmount(input: String, previous: Money?): Money? {
     return money(input, fx.baseCurrency, null)
 }
 
-private fun BundleMemberDraft.part(state: LedgerState, rule: AllocationRule): BundlePart {
+private fun BundleMemberDraft.derivedWeight(pricingState: LedgerState): Money? {
+    if (lifetime) return null
+    val subscription = pricingState.subscriptions[id] ?: return null
+    val end = if (duration == null) endDay else durationEnd()
+    return Billing.standardBundleWeight(subscription, startDay, end)
+}
+
+private fun BundleMemberDraft.part(state: LedgerState, pricingState: LedgerState, rule: AllocationRule): BundlePart {
     val end = if (duration == null) endDay else requireNotNull(durationEnd()) { "请输入有效的权益天数" }
     require(validBundleMemberEnd(startDay, end, lifetime)) { "请核对子订阅的服务日期" }
     val sub = if (existing) requireNotNull(state.subscriptions[id]) { "找不到子订阅 $name" }
         else Subscription(id, name.trim(), if (state.categories.values.any { it.name == category }) category else category.trim(), startDay, TrackingMode.MANUAL)
-    val memberWeight = if (rule == AllocationRule.EQUAL) previousWeight else state.memberAmount(weight, previousWeight)
+    val memberWeight = if (automaticWeight) derivedWeight(pricingState)
+        else if (rule == AllocationRule.EQUAL) previousWeight else state.memberAmount(weight, previousWeight)
     return BundlePart(sub, startDay, end, memberWeight, state.memberAmount(fixed, previousFixed), lifetime)
 }
 

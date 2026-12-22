@@ -29,8 +29,19 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
     private val plans = ledger.plans.toMutableMap()
     private val quotes = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxQuote)?.let { fact.id to it } }.toMutableList()
     private val switches = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxSwitch)?.let { fact.id to icu.gxb.subtrace.domain.CurrencySwitch(it.to.value, it.oldUnitsPerNew.value) } }.toMutableList()
-    private val currentPlans = mutableMapOf<LedgerId, LedgerId>()
-    private val priceIds = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanPrice)?.let { it.plan to fact.id } }.toMap().toMutableMap()
+    private val previousPrices = ledger.facts.effectivePlanPrices()
+
+    fun planPriceChange(plan: LedgerId, effectiveDay: Long, term: BillingPeriod, original: RecordedAmount, value: Money?): List<FactEvent> {
+        require(plan in plans) { "找不到套餐" }
+        require(value == null || original == amount(value)) { "标准价与入账金额不一致" }
+        appendPrice(LedgerEventPayload.PlanPrice(plan, date(effectiveDay), original, term, value?.let(::booking)))
+        return events.toList()
+    }
+
+    private fun appendPrice(price: LedgerEventPayload.PlanPrice) {
+        val previous = previousPrices.firstOrNull { it.price.plan == price.plan && it.price.term == price.term && it.price.from == price.from }
+        if (previous?.price != price) add(price)
+    }
 
     fun plan(requested: LedgerState): List<FactEvent> {
         val target = requested.withCategoryIdentities()
@@ -116,11 +127,11 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
             add(LedgerEventPayload.PlanSchedule(id, plan, date(start), BillingPeriod(subscription.cycleUnit.eventUnit(), subscription.cycleCount),
                 CycleAnchor(date(start), start.dayOfMonth, start.monthValue.takeIf { subscription.cycleUnit == CycleUnit.YEAR }, start.dayOfMonth == start.lengthOfMonth()), subscription.estimateFirstRenewal))
         }
-        if (subscription.standardPrice != old?.standardPrice) {
+        if (subscription.standardPrice != old?.standardPrice || (subscription.standardPrice != null && old != null &&
+                (old.cycleUnit != subscription.cycleUnit || old.cycleCount != subscription.cycleCount))) {
             val value = subscription.standardPrice
-            if (value == null) {
-                priceIds[plan]?.let { existing -> void(ledger.facts.facts[existing]); priceIds.remove(plan) }
-            } else priceIds[plan] = add(LedgerEventPayload.PlanPrice(plan, date(on), amount(value), BillingPeriod(subscription.cycleUnit.eventUnit(), subscription.cycleCount), booking(value)))
+            appendPrice(LedgerEventPayload.PlanPrice(plan, date(on), value?.let(::amount) ?: RecordedAmount.UserUnknown,
+                BillingPeriod(subscription.cycleUnit.eventUnit(), subscription.cycleCount), value?.let(::booking)))
         }
         if (subscription.templateId != old?.templateId) add(TemplateSelect(id, subscription.templateId))
         for ((group, values) in subscription.fieldValues) {
@@ -157,7 +168,6 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         val id = LedgerId(newId())
         val version = add(LedgerEventPayload.PlanDefine(owner, id, name ?: subscription.name, name == null))
         plans[id] = LedgerPlan(id, owner, version, name ?: subscription.name, name == null)
-        if (name == null) currentPlans[owner] = id
         return id
     }
 
@@ -247,16 +257,14 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
             val entitlement = LedgerId(memberId)
             val row = paymentsById[memberId]
             val historical = receipt?.members?.get(memberId)
-            val subscriptionId = historical?.subscriptionId ?: requireNotNull(row).subscriptionId
             val fixed = if (historical != null) historical.fixed else row?.bundleFixed
             val weight = if (historical != null) historical.weight else row?.bundleWeight
-            val plan = ledger.entitlements[entitlement]?.definition?.plan ?: currentPlans[LedgerId(subscriptionId)]
-                ?: plans.values.firstOrNull { it.subscription.value == subscriptionId }?.id
-            BundleAllocationMember(entitlement, fixed?.let(::amount), plan?.let(priceIds::get),
+            val price = previous?.members?.firstOrNull { it.entitlement == entitlement }?.price?.takeIf { fixed == null && weight == null }
+            BundleAllocationMember(entitlement, fixed?.let(::amount), price,
                 weight?.base?.let(::DecimalValue), fixed?.amount?.toBigDecimal()?.signum() == 0)
         }
         val method = if (bundle.allocationRule == AllocationRule.EQUAL) BundleAllocationMethod.EQUAL else BundleAllocationMethod.COMPLETE_PRICES
-        val same = previous?.members?.map { Triple(it.entitlement, it.fixed, it.weight) } == proposedMembers.map { Triple(it.entitlement, it.fixed, it.weight) } && method == previous?.method
+        val same = previous?.members == proposedMembers && method == previous?.method
         if (!same) replace(previousRule, BundleAllocate(id, method, proposedMembers,
             proposedMembers.all { method == BundleAllocationMethod.EQUAL || it.fixed != null || it.price != null || it.weight != null || it.gifted }))
         if (receipt != null && current { it is BundleDissolve && it.bundle == bundleId } == null) add(BundleDissolve(bundleId, date(on)))
@@ -345,7 +353,7 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
     private fun date(day: LocalDate) = BusinessDate(day.toString())
 }
 
-private fun CycleUnit.eventUnit(): PeriodUnit = when (this) {
+internal fun CycleUnit.eventUnit(): PeriodUnit = when (this) {
     CycleUnit.DAY -> PeriodUnit.DAY
     CycleUnit.WEEK -> PeriodUnit.WEEK
     CycleUnit.MONTH -> PeriodUnit.MONTH

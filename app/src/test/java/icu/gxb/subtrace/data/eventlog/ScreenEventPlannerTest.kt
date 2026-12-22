@@ -46,6 +46,48 @@ class ScreenEventPlannerTest {
         assertEquals(BackupPolicy(), state(repository).backupPolicy)
     }
 
+    @Test fun effectiveStandardPriceChangesRetainEarlierPricesAndFrozenBundleShares() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("price-history.jsonl"), LedgerId(newId()))
+        repository.open()
+        val first = Subscription(newId(), "影音", startDay = day, mode = TrackingMode.CYCLE, standardPrice = Money("10", "CNY"))
+        val second = first.copy(id = newId(), name = "音乐", standardPrice = Money("20", "CNY"))
+        val purchase = Bundle(newId(), "组合", Money("30", "CNY"), day, day, day + 31)
+        commit(repository, Billing.saveBundle(state(repository), purchase, listOf(first, second).map { BundlePart(it, day, day + 31) }))
+        val plan = ready(repository).plans.values.single { it.subscription.value == first.id }.id
+        val term = BillingPeriod(PeriodUnit.MONTH, 1)
+        val originalShares = ready(repository).allocations.associate { it.destination.reference to it.amount }
+        val originalPrice = ready(repository).facts.effectivePlanPrices().single { it.price.plan == plan }.fact.id
+        suspend fun price(at: Long, original: RecordedAmount, booking: Money? = null, period: BillingPeriod = term) {
+            val current = ready(repository)
+            val date = LocalDate.ofEpochDay(day)
+            val events = ScreenEventPlanner(current, date, OffsetDateTime.now()).planPriceChange(plan, at, period, original, booking)
+            val preview = requireNotNull(repository.preview("登记标准价", date, events, current.facts.head))
+            repository.commit(preview, credentialsConfirmed = true, warningsConfirmed = true)
+        }
+        fun known(value: String, currency: String = "CNY") = RecordedAmount.Known(DecimalValue(value), CurrencyCode(currency))
+        price(day + 10, known("20"), Money("20", "CNY"))
+        price(day + 10, known("25"), Money("25", "CNY"))
+        val updated = ready(repository)
+        val queries = LedgerQueries(updated)
+        assertEquals(originalPrice, updated.facts.effectivePlanPrices().first { it.price.plan == plan }.fact.id)
+        assertEquals(known("10"), queries.suggestPrice(plan, term, day)?.amount)
+        assertEquals(known("25"), queries.suggestPrice(plan, term, day + 10)?.amount)
+        assertEquals(listOf(PriceIncrease(plan, day + 10, known("10"), known("25"))), queries.priceIncreases())
+        assertEquals("25", ScreenLedgerProjection(updated, day + 10).state().subscriptions.getValue(first.id).standardPrice?.amount)
+        assertEquals(originalShares, updated.allocations.associate { it.destination.reference to it.amount })
+        price(day + 20, known("30", "USD"))
+        price(day + 30, known("35"), Money("35", "CNY"))
+        price(day + 40, RecordedAmount.UserUnknown)
+        price(day + 50, known("40"), Money("40", "CNY"))
+        price(day + 60, known("500"), Money("500", "CNY"), BillingPeriod(PeriodUnit.YEAR, 1))
+        val final = LedgerQueries(ready(repository))
+        assertEquals(known("30", "USD"), final.suggestPrice(plan, term, day + 20)?.amount)
+        assertEquals(null, final.suggestPrice(plan, term, day + 40))
+        assertEquals(known("40"), final.suggestPrice(plan, term, day + 60)?.amount)
+        assertEquals(listOf(PriceIncrease(plan, day + 10, known("10"), known("25"))), final.priceIncreases())
+        assertEquals(originalShares, ready(repository).allocations.associate { it.destination.reference to it.amount })
+    }
+
     @Test fun editingExistingScreenRecordsProducesTypedFactsAndReopensWithoutRoom() = runBlocking {
         val path = folder.root.resolve("ledger.jsonl")
         val writer = LedgerId(newId())

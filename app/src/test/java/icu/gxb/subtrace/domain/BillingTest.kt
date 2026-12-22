@@ -160,8 +160,24 @@ class BillingTest {
         }
         val entered = detached.copy(subscriptions = detached.subscriptions + (sub.id to sub.copy(standardPrice = cny("4"))))
         val projected = Billing.retainReceiptFacts(entered)
-        assertEquals("7", projected.payments.getValue(member.key).amount?.base)
-        assertEquals("4", projected.bundleReceipts.getValue(bundle.id).members.getValue(member.key).weight?.amount)
+        assertNull(projected.payments.getValue(member.key).amount)
+        assertNull(projected.bundleReceipts.getValue(bundle.id).members.getValue(member.key).weight)
+    }
+
+    @Test
+    fun bundleStandardWeightUsesActualAnchoredCalendarPeriodsAndCoverage() {
+        val start = day("2025-01-31")
+        val february = day("2025-02-28")
+        val march = day("2025-03-31")
+        val subscription = Subscription("sub", "视频", startDay = start, mode = TrackingMode.CYCLE, standardPrice = cny("31"))
+        assertEquals(march, Billing.advance(february, CycleUnit.MONTH, 1, monthEnd = true))
+        assertEquals("31", Billing.standardBundleWeight(subscription, start, february)?.base)
+        assertEquals("46", Billing.standardBundleWeight(subscription, start, day("2025-03-15"))?.base)
+        assertNull(Billing.standardBundleWeight(subscription, start, null))
+        val extended = BundlePart(subscription, start, day("2025-03-15"))
+        val single = BundlePart(subscription.copy(id = "other"), start, february)
+        val allocation = Billing.allocateBundle(cny("77"), listOf(extended, single))
+        assertEquals(listOf("46", "31"), allocation.amounts.map { it?.amount })
     }
 
     @Test

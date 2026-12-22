@@ -3,6 +3,13 @@ package icu.gxb.subtrace.data
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import icu.gxb.subtrace.data.eventlog.BillingPeriod
+import icu.gxb.subtrace.data.eventlog.CurrencyCode
+import icu.gxb.subtrace.data.eventlog.DecimalValue
+import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.LedgerQueries
+import icu.gxb.subtrace.data.eventlog.PeriodUnit
+import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundlePart
@@ -31,6 +38,34 @@ class LedgerStoreTest {
     private fun subscription(name: String) = Subscription(newId(), name, startDay = day, mode = TrackingMode.MANUAL)
     private fun payment(subscription: Subscription, start: Long = day) =
         Payment(newId(), subscription.id, start, start, start + 30, Money("30", "CNY"))
+
+    @Test
+    fun futurePriceAppearsInRevisionHistoryAndCanBeRestoredIndependently() = runBlocking {
+        store().use { ledger ->
+            val subscription = subscription("价格历史")
+            ledger.update("登记价格历史订阅") { it.copy(subscriptions = mapOf(subscription.id to subscription)) }
+            val plan = ledger.awaitCompiled().plans.values.single { it.subscription == LedgerId(subscription.id) }.id
+            val effective = icu.gxb.subtrace.platform.BeijingCalendar.today() + 20
+            val term = BillingPeriod(PeriodUnit.MONTH, 1)
+            suspend fun recordPrice(value: String) {
+                val original = RecordedAmount.Known(DecimalValue(value), CurrencyCode("CNY"))
+                val prepared = requireNotNull(ledger.preparePlanPrice(plan, term, effective, original, Money(value, "CNY")))
+                ledger.commitPrepared(prepared, null)
+            }
+            recordPrice("20")
+            val prior = ledger.history.first().first()
+            val record = prior.changes.single { it.record.kind == RecordKind.PLAN_PRICE }.record
+            assertEquals(ChangeKind.ADDED, prior.changes.single { it.record == record }.kind)
+            recordPrice("25")
+            val change = ledger.history.first().first().changes.single { it.record == record }
+            assertEquals(ChangeKind.UPDATED, change.kind)
+            val preview = ledger.previewRestore(prior.id, record)
+            assertTrue(preview.changes.any { it.record == record })
+            ledger.restore(preview)
+            assertEquals("20", LedgerQueries(ledger.awaitCompiled()).suggestPrice(plan, term, effective)?.amount?.value?.value)
+            assertEquals(setOf(subscription.id), ledger.awaitState().subscriptions.keys)
+        }
+    }
 
     @Test
     fun concurrentWritesAreSerializedAndReopenTheSameRealFile() = runBlocking {

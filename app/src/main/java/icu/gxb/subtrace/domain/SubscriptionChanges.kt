@@ -82,7 +82,6 @@ internal fun LedgerState.saveSubscription(
     subscription: Subscription,
     previous: Subscription?,
     firstPayment: Payment?,
-    confirmedAllocations: List<BundleShareChange> = emptyList(),
 ): LedgerState {
     require(firstPayment == null || (previous == null && firstPayment.subscriptionId == subscription.id)) {
         "首笔付款只能随所属订阅一起创建"
@@ -94,23 +93,12 @@ internal fun LedgerState.saveSubscription(
     val fieldError = templateValueErrors(subscription, previous).values.firstOrNull()
     require(fieldError == null) { requireNotNull(fieldError) }
     require(firstPayment == null || firstPayment.id !in payments) { "首笔付款标识已使用" }
-    val changes = Billing.priceAllocationChanges(this, subscription)
-    require(changes == confirmedAllocations) { "联合会员分摊已变化，请重新保存并确认" }
     val templates = if (subscription.templateId == domainFieldTemplate.id && domainFieldTemplate.id !in fieldTemplates) {
         fieldTemplates + (domainFieldTemplate.id to domainFieldTemplate)
     } else fieldTemplates
     val next = copy(subscriptions = subscriptions + (subscription.id to subscription), payments = nextPayments, fieldTemplates = templates)
     next.validateFieldTemplates()
-    if (changes.isEmpty()) return next
-    val updatedPayments = nextPayments.toMutableMap()
-    val receipts = bundleReceipts.toMutableMap()
-    for (change in changes) {
-        updatedPayments[change.paymentId]?.let { updatedPayments[change.paymentId] = it.copy(confirmedRefundExcess = change.refundExcess) }
-        val receipt = receipts[change.bundleId] ?: continue
-        val member = receipt.members.getValue(change.paymentId).copy(confirmedRefundExcess = change.refundExcess)
-        receipts[change.bundleId] = receipt.copy(members = receipt.members + (change.paymentId to member))
-    }
-    return next.copy(payments = updatedPayments, bundleReceipts = receipts)
+    return next
 }
 
 internal fun LedgerState.isBundleAllocation(payment: Payment): Boolean =

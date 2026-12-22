@@ -12,6 +12,7 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -27,6 +28,13 @@ import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.StalePreviewException
 import icu.gxb.subtrace.data.previewBundleChange
 import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
+import icu.gxb.subtrace.data.eventlog.BillingPeriod
+import icu.gxb.subtrace.data.eventlog.CurrencyCode
+import icu.gxb.subtrace.data.eventlog.DecimalValue
+import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.LedgerQueries
+import icu.gxb.subtrace.data.eventlog.PeriodUnit
+import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
@@ -288,7 +296,7 @@ class BundleFlowTest {
         checkLedger(name, "100", "0")
 
         click("编辑")
-        enter("标准价（$currency）", "40")
+        enter("本次服务标准价（$currency）", "40")
         find(hasText("分摊金额")).assertIsDisplayed()
         find(hasText(total)).assertIsDisplayed()
         find(hasText(zero)).assertIsDisplayed()
@@ -342,43 +350,92 @@ class BundleFlowTest {
     }
 
     @Test
-    fun subscriptionPriceEditShowsAffectedBundleBeforeWritingShares() {
+    fun subscriptionPriceEditPreservesPendingPurchaseShares() {
         val today = BeijingCalendar.today()
         val key = UUID.randomUUID().toString().take(8)
-        val video = Subscription("video-$key", "标准价验收 $key", startDay = today)
-        val musicId = "music-$key"
+        val video = Subscription(UUID.randomUUID().toString(), "标准价验收 $key", startDay = today)
+        val musicId = UUID.randomUUID().toString()
+        val bundleId = UUID.randomUUID().toString()
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         LedgerStore.open(target).use { store ->
             runBlocking {
                 store.update("登记待分摊权益") { state ->
                     val currency = state.fx.baseCurrency
                     val music = video.copy(id = musicId, name = "音乐 $key", standardPrice = state.money("15", currency, null))
-                    val bundle = Bundle(key, "组合 $key", state.money("148", currency, null), today, today, today + 30)
+                    val bundle = Bundle(bundleId, "组合 $key", state.money("148", currency, null), today, today, today + 30)
                     Billing.saveBundle(state, bundle, listOf(music, video).map { BundlePart(it, today, today + 30) })
                 }
             }
             try {
-                enter("搜索订阅", key)
-                find(hasText(video.name) and hasClickAction() and !hasSetTextAction()).performClick()
+                enter("搜索订阅", video.name)
+                val row = hasText(video.name) and hasClickAction() and !hasSetTextAction()
+                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                compose.onNode(row).performClick()
                 click("编辑")
                 click("更多信息")
                 enter("标准价（可留空）", "15")
                 click("保存")
-                find(hasText("标准价将调整联合会员分摊")).assertIsDisplayed()
-                click("取消")
-                assertEquals(null, runBlocking { store.state.first() }.subscriptions.getValue(video.id).standardPrice)
-                click("保存")
-                click("确认分摊")
                 find(hasText("修改历史") and hasClickAction()).assertIsDisplayed()
                 val state = runBlocking { store.state.first() }
-                assertEquals(listOf("74", "74"), state.payments.values.filter { it.bundleId == key }.map { it.amount?.amount })
+                assertEquals("15", state.subscriptions.getValue(video.id).standardPrice?.amount)
+                assertEquals(listOf(null, null), state.payments.values.filter { it.bundleId == bundleId }.map { it.amount?.amount })
             } finally {
                 runBlocking {
                     store.update("清除标准价验收记录") { state ->
-                        state.copy(bundles = state.bundles - key, subscriptions = state.subscriptions - setOf(video.id, musicId),
-                            payments = state.payments.filterValues { it.bundleId != key })
+                        state.copy(bundles = state.bundles - bundleId, subscriptions = state.subscriptions - setOf(video.id, musicId),
+                            payments = state.payments.filterValues { it.bundleId != bundleId })
                     }
                 }
+            }
+        }
+    }
+
+    @Test
+    fun standardPriceEditorAndHistoryShowAConfirmedFutureIncrease() {
+        val today = BeijingCalendar.today()
+        val key = UUID.randomUUID().toString().take(8)
+        val subscriptionId = UUID.randomUUID().toString()
+        val name = "价格历史 $key"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            val plan = runBlocking {
+                store.update("登记价格历史验收订阅") { state ->
+                    val subscription = Subscription(subscriptionId, name, startDay = today, mode = TrackingMode.CYCLE,
+                        standardPrice = state.money("10", state.fx.baseCurrency, null))
+                    state.copy(subscriptions = state.subscriptions + (subscriptionId to subscription))
+                }
+                val compiled = store.awaitCompiled()
+                val plan = compiled.plans.values.single { it.subscription == LedgerId(subscriptionId) }.id
+                val state = store.awaitState()
+                val price = state.money("20", state.fx.baseCurrency, null)
+                val prepared = requireNotNull(store.preparePlanPrice(plan, BillingPeriod(PeriodUnit.MONTH, 1), today + 7,
+                    RecordedAmount.Known(DecimalValue(price.amount), CurrencyCode(price.currency)), price))
+                store.commitPrepared(prepared, null)
+                plan
+            }
+            try {
+                enter("搜索订阅", key)
+                val row = hasText(name) and hasClickAction() and !hasSetTextAction()
+                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                compose.onNode(row).performClick()
+                find(hasText("涨价生效日")).assertIsDisplayed()
+                click("登记标准价")
+                enter("标准价（可留空）", "15")
+                click("保存")
+                compose.waitUntil(timeoutMillis = 20_000) {
+                    runBlocking { store.awaitState().subscriptions.getValue(subscriptionId).standardPrice?.amount == "15" }
+                }
+                val compiled = runBlocking { store.awaitCompiled() }
+                val increase = LedgerQueries(compiled).priceIncreases().single { it.plan == plan }
+                assertEquals(today + 7, increase.day)
+                assertEquals("15", increase.previous.value.value)
+                assertEquals("20", increase.current.value.value)
+                click("标准价历史")
+                find(hasText("${dateText(today + 7)}")).assertIsDisplayed()
+                find(hasText("${dateText(today)}")).assertIsDisplayed()
+                click("关闭")
+            } finally {
+                runBlocking { store.update("清除价格历史验收记录") { it.copy(subscriptions = it.subscriptions - subscriptionId) } }
             }
         }
     }

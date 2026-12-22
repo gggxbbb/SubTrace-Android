@@ -5,10 +5,13 @@ import android.content.Context
 import android.net.Uri
 import icu.gxb.subtrace.data.eventlog.LedgerId
 import icu.gxb.subtrace.data.eventlog.CompiledLedger
+import icu.gxb.subtrace.data.eventlog.BillingPeriod
+import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.data.eventlog.LedgerPreview
 import icu.gxb.subtrace.data.eventlog.MergeChoice
 import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Rate
 import java.io.File
 import java.math.BigDecimal
@@ -57,6 +60,9 @@ class LedgerStore private constructor(private val eventStore: EventLedgerStore) 
 
     internal suspend fun prepareScreen(description: String, transform: (LedgerState) -> LedgerState): PreparedScreenChange? =
         eventStore.prepareScreen(description, transform)
+
+    internal suspend fun preparePlanPrice(plan: LedgerId, term: BillingPeriod, effectiveDay: Long, original: RecordedAmount, value: Money?): PreparedScreenChange? =
+        eventStore.preparePlanPrice(plan, term, effectiveDay, original, value)
 
     internal suspend fun commitPrepared(prepared: PreparedScreenChange, reviewCredentials: (suspend (Set<String>) -> Boolean)?): RevisionReceipt =
         eventStore.commitPrepared(prepared, reviewCredentials)

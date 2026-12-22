@@ -8,6 +8,7 @@ import android.system.OsConstants
 import android.util.AtomicFile
 import icu.gxb.subtrace.data.eventlog.*
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.UpgradeSource
 import icu.gxb.subtrace.platform.newId
 import java.io.File
@@ -28,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 
 /** 应用的事件账本入口。原有界面通过编译所得视图操作同一个仓库。 */
 internal class EventLedgerStore private constructor(private val repository: LedgerRepository, private val scratch: File) {
@@ -39,7 +41,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     val snapshot = status.filterIsInstance<RepositoryState.Ready>().map { LedgerSnapshot(screen(it.ledger), history()) }.flowOn(Dispatchers.Default)
     private var historyHead: String? = null
     private var historyRecords: List<Revision> = emptyList()
-    private var historyState: LedgerState? = null
+    private var historyState: Map<RecordRef, JsonObject>? = null
     private val historyLock = kotlinx.coroutines.sync.Mutex()
     private val updateLock = Mutex()
 
@@ -81,6 +83,16 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
 
     suspend fun prepareScreen(description: String, transform: (LedgerState) -> LedgerState): PreparedScreenChange? =
         prepareScreen(ready(), description, transform)
+
+    suspend fun preparePlanPrice(plan: LedgerId, term: BillingPeriod, effectiveDay: Long, original: RecordedAmount, value: Money?): PreparedScreenChange? {
+        val current = ready()
+        val date = today(current.ledger)
+        val events = withContext(Dispatchers.Default) {
+            ScreenEventPlanner(current.ledger, date, OffsetDateTime.now()).planPriceChange(plan, effectiveDay, term, original, value)
+        }
+        val preview = repository.preview("登记套餐标准价", date, events, current.ledger.facts.head) ?: return null
+        return PreparedScreenChange(current.ledger, preview)
+    }
 
     private suspend fun prepareScreen(current: RepositoryState.Ready, description: String,
         transform: (LedgerState) -> LedgerState): PreparedScreenChange? {
@@ -157,7 +169,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         val preview = repository.previewRestore(LedgerId(target.id), today(current.ledger), facts)
         val before = screen(current.ledger)
         val after = preview?.result?.let(::screen) ?: before
-        return RestorePreview(target, record, difference(before, after), current.inspection.head, current.inspection.header.ledgerId,
+        return RestorePreview(target, record, recordDiffs(records(current.ledger, before), records(preview?.result ?: current.ledger, after)), current.inspection.head, current.inspection.header.ledgerId,
             planCostChanges(before, after), preview?.credentials.orEmpty(), preview)
     }
 
@@ -194,7 +206,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
             }
         }
         return RevertPreview(revisionId, selected.description, current.inspection.head, current.inspection.header.ledgerId,
-            difference(before, after), preview?.preserved.orEmpty(), dependencies, planCostChanges(before, after), null,
+            recordDiffs(records(current.ledger, before), records(preview?.result ?: current.ledger, after)), preview?.preserved.orEmpty(), dependencies, planCostChanges(before, after), null,
             credentialLocations = preview?.credentials.orEmpty(), journalPreview = preview)
     }
 
@@ -282,7 +294,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
             LedgerImportKind.DIFFERENT -> ImportKind.DIFFERENT
         }
         val expected = if (preview.conflicts.isNotEmpty()) base.ledger else preview.prepared?.result ?: preview.backup.compiled
-        return ImportPreview(kind, difference(screen(base.ledger), screen(expected)), base.inspection.head, base.inspection.header.ledgerId,
+        return ImportPreview(kind, recordDiffs(records(base.ledger), records(expected)), base.inspection.head, base.inspection.header.ledgerId,
             backup, preview)
     }
 
@@ -328,13 +340,13 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         val current = ready()
         if (historyHead == current.inspection.head) return@withLock historyRecords
         val newest = current.inspection.revisions.last().header
-        val now = screen(current.ledger)
+        val now = records(current.ledger)
         val prior = historyState
         if (prior != null && newest.parents.singleOrNull() == historyHead && current.inspection.revisions.size == historyRecords.size + 1) {
             historyRecords = listOf(revision(newest, prior, now)) + historyRecords
         } else {
             historyRecords = repository.historyRevisions { inspection, revisions ->
-                val states = mutableMapOf<String, Pair<CompiledFacts, LedgerState>>()
+                val states = mutableMapOf<String, Pair<CompiledFacts, Map<RecordRef, JsonObject>>>()
                 val remaining = inspection.revisions.flatMap { it.header.replayDependencies() }.groupingBy { it }.eachCount().toMutableMap()
                 val result = mutableListOf<Revision>()
                 for (entry in revisions) {
@@ -343,8 +355,8 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
                     val historical = entry.header.source?.takeIf { entry.header.action == JournalAction.RESTORE }?.let(states::getValue)
                     val facts = FactCompiler.apply(parent?.first ?: CompiledFacts(current.ledger.facts.ledgerId), entry, secondary?.first, historical?.first)
                     val compiled = LedgerCompiler.compile(facts)
-                    val projected = screen(compiled)
-                    result.add(revision(entry.header, parent?.second ?: LedgerState(), projected))
+                    val projected = records(compiled)
+                    result.add(revision(entry.header, parent?.second.orEmpty(), projected))
                     if (remaining.getOrDefault(entry.header.id, 0) > 0) states[entry.header.id] = facts to projected
                     for (id in entry.header.replayDependencies()) {
                         val count = remaining.getValue(id) - 1
@@ -359,18 +371,17 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         historyRecords
     }
 
-    private fun revision(header: RevisionHeader, before: LedgerState, after: LedgerState) = Revision(header.id, header.description,
+    private fun revision(header: RevisionHeader, before: Map<RecordRef, JsonObject>, after: Map<RecordRef, JsonObject>) = Revision(header.id, header.description,
         OffsetDateTime.parse(header.recordedAt).toInstant().toEpochMilli(), header.writerId, header.sequence, header.parents, header.source,
-        difference(before, after), when (header.action) {
+        recordDiffs(before, after), when (header.action) {
             JournalAction.UPDATE -> RevisionAction.UPDATE
             JournalAction.MERGE -> RevisionAction.MERGE
             JournalAction.RESTORE -> RevisionAction.RESTORE
             JournalAction.REVERT -> RevisionAction.REVERT
         })
 
-    private fun difference(before: LedgerState, after: LedgerState): List<RecordDiff> {
-        return recordDiffs(before.toRecords(), after.toRecords())
-    }
+    private fun records(ledger: CompiledLedger, visible: LedgerState = screen(ledger)): Map<RecordRef, JsonObject> =
+        visible.toRecords() + ledger.priceHistoryRecords()
 
     companion object {
         private val instances = mutableMapOf<String, EventLedgerStore>()

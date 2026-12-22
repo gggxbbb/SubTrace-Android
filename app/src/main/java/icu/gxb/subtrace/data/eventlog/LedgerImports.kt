@@ -135,7 +135,7 @@ internal object LedgerImports {
 
     private fun branchMutations(base: CompiledFacts, branch: CompiledFacts): Map<String, List<EffectiveFact>> =
         branch.activeFacts.filter { it.id !in base.facts }.mapNotNull { fact -> mutationKey(fact.payload)?.let { it to fact } }
-            .groupBy({ it.first }, { it.second })
+            .groupBy({ it.first }, { it.second }).mapValues { (_, entries) -> entries.sortedBy { it.position } }
 
     private fun mutationKey(payload: LedgerEventPayload): String? = when (payload) {
         is SubscriptionEdit -> "subscription:${payload.subscription.value}"
@@ -151,7 +151,7 @@ internal object LedgerImports {
         is IconSelect -> "icon-selection:${payload.subscription.value}"
         is SettingSet -> "setting:${payload.key}"
         is LedgerEventPayload.PlanRename -> "plan:${payload.plan.value}"
-        is LedgerEventPayload.PlanPrice -> "price:${payload.plan.value}:${payload.from.value}"
+        is LedgerEventPayload.PlanPrice -> "price:${payload.plan.value}:${payload.term.unit}:${payload.term.count}:${payload.from.value}"
         is LedgerEventPayload.PlanSchedule -> "schedule:${payload.plan.value}:${payload.from.value}"
         is LedgerEventPayload.FxSwitch -> "fx-switch"
         is BundleAllocate -> "bundle-allocation:${payload.purchase.value}"

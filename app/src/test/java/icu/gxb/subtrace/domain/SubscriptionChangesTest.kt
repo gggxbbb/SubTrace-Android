@@ -107,7 +107,7 @@ class SubscriptionChangesTest {
     }
 
     @Test
-    fun priceEditRequiresCurrentSharesForLiveAndDetachedPurchases() {
+    fun priceEditPreservesPendingSharesForLiveAndDetachedPurchases() {
         val known = Subscription("music", "音乐", startDay = 1, standardPrice = Money("15", "CNY"))
         val unknown = known.copy(id = "video", name = "视频", standardPrice = null)
         val parts = listOf(known, unknown).map { BundlePart(it, 1, 31) }
@@ -117,15 +117,13 @@ class SubscriptionChangesTest {
         val removedId = detached.bundleReceipts.getValue("receipt").memberIds.first()
         val state = detached.copy(payments = detached.payments - removedId)
         val priced = unknown.copy(standardPrice = Money("15", "CNY"))
-        val changes = Billing.priceAllocationChanges(state, priced)
-        assertEquals(listOf("live", "live", "receipt", "receipt"), changes.map { it.bundleId })
-        assertEquals(setOf("74"), changes.map { it.amount?.amount }.toSet())
-        assertThrows(IllegalArgumentException::class.java) { state.saveSubscription(priced, unknown, null) }
-        val concurrent = Billing.saveBundle(state, bundle.copy(id = "extra"), parts)
-        assertThrows(IllegalArgumentException::class.java) { concurrent.saveSubscription(priced, unknown, null, changes) }
-        val saved = Billing.retainReceiptFacts(state.saveSubscription(priced, unknown, null, changes))
-        assertEquals(setOf("74"), saved.payments.values.map { it.amount?.amount }.toSet())
-        assertEquals(0, Billing.receiptUnallocated(saved.bundleReceipts.getValue("receipt")).signum())
+        val saved = Billing.retainReceiptFacts(state.saveSubscription(priced, unknown, null))
+        assertEquals(priced, saved.subscriptions.getValue(priced.id))
+        assertEquals(state.payments, saved.payments)
+        assertEquals(state.bundleReceipts, saved.bundleReceipts)
+        assertEquals(java.math.BigDecimal("148"), Billing.receiptUnallocated(saved.bundleReceipts.getValue("receipt")))
+        val corrected = Billing.saveBundle(saved, bundle, listOf(BundlePart(known, 1, 31), BundlePart(priced, 1, 31)))
+        assertEquals(setOf("74"), corrected.payments.values.filter { it.bundleId == bundle.id }.map { it.amount?.amount }.toSet())
     }
 
     @Test

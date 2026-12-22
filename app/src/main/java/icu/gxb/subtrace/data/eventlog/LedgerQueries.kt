@@ -37,6 +37,9 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
     }.groupBy({ it.first }, { it.second })
     private val estimatedSchedules = ledger.facts.activeFacts.mapNotNull { it.payload as? LedgerEventPayload.PlanSchedule }
         .filter { it.estimated }.groupBy { it.subscription }
+    private val prices = ledger.facts.effectivePlanPrices()
+
+    fun priceHistory(subscription: LedgerId): List<EffectivePlanPrice> = prices.filter { ledger.plans[it.price.plan]?.subscription == subscription }
 
     fun entitlementCost(id: LedgerId): LedgerValue {
         val timeline = ledger.entitlements.getValue(id)
@@ -129,29 +132,31 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
     }.distinct().sortedWith(compareBy({ it.day }, { it.subscription.value }, { it.kind }))
 
     fun suggestPrice(plan: LedgerId, term: BillingPeriod, day: Long): RenewalSuggestion? {
-        val prices = ledger.facts.activeFacts.mapNotNull { it.payload as? LedgerEventPayload.PlanPrice }
-            .filter { it.plan == plan && it.term == term && it.from.day.toEpochDay() <= day }.toList()
-        val price = prices.maxByOrNull { it.from.day }
+        val price = prices.priceOn(plan, term, day)?.price
         if (price != null) return (price.amount as? RecordedAmount.Known)?.let { RenewalSuggestion(it, price.from.day.toEpochDay(), true) }
         val upgradeTargets = ledger.upgrades.map { it.target }.toSet()
+        val allocatedCash = ledger.allocations.groupingBy { it.cash }.eachCount()
+        val refundedCash = ledger.refunds.values.mapTo(mutableSetOf()) { it.payment }
         val receipts = ledger.allocations.mapNotNull { allocation ->
             val entitlement = allocation.destination.reference?.let { ledger.entitlements[it] } ?: return@mapNotNull null
             val payment = ledger.cash.getValue(allocation.cash)
             val amount = payment.original as? RecordedAmount.Known ?: return@mapNotNull null
             if (entitlement.definition.plan == plan && entitlement.definition.period == term && entitlement.id !in upgradeTargets &&
                 payment.bundle == null && payment.source in setOf(CashSource.MANUAL, CashSource.AUTOMATIC) && payment.on <= day &&
-                amount.value.number.signum() > 0 && ledger.refunds.values.none { it.payment == payment.id }) RenewalSuggestion(amount, payment.on, false)
+                amount.value.number.signum() > 0 && allocation.amount == payment.value && allocatedCash[payment.id] == 1 &&
+                payment.id !in refundedCash) RenewalSuggestion(amount, payment.on, false)
             else null
         }
         return receipts.maxByOrNull { it.on }
     }
 
     fun priceIncreases(): List<PriceIncrease> {
-        val prices = ledger.facts.activeFacts.mapNotNull { it.payload as? LedgerEventPayload.PlanPrice }
-            .mapNotNull { price -> (price.amount as? RecordedAmount.Known)?.let { price to it } }.toList()
-        return prices.groupBy { (price, amount) -> Triple(price.plan, price.term, amount.currency) }.values.flatMap { group ->
-            group.sortedBy { it.first.from.day }.zipWithNext().mapNotNull { (previous, current) ->
-                if (current.second.value.number > previous.second.value.number) PriceIncrease(current.first.plan, current.first.from.day.toEpochDay(), previous.second, current.second) else null
+        return prices.groupBy { it.price.plan to it.price.term }.values.flatMap { group ->
+            group.zipWithNext().mapNotNull { (previous, current) ->
+                val earlier = previous.price.amount as? RecordedAmount.Known ?: return@mapNotNull null
+                val later = current.price.amount as? RecordedAmount.Known ?: return@mapNotNull null
+                if (later.currency == earlier.currency && later.value.number > earlier.value.number)
+                    PriceIncrease(current.price.plan, current.price.from.day.toEpochDay(), earlier, later) else null
             }
         }.sortedWith(compareBy({ it.day }, { it.plan.value }))
     }

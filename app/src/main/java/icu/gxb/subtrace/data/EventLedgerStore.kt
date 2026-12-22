@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 /** 应用的事件账本入口。原有界面通过编译所得视图操作同一个仓库。 */
@@ -41,6 +42,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     private var historyRecords: List<Revision> = emptyList()
     private var historyState: LedgerState? = null
     private val historyLock = kotlinx.coroutines.sync.Mutex()
+    private val updateLock = Mutex()
 
     fun open() { if (opened.compareAndSet(false, true)) scope.launch { repository.open() } }
 
@@ -66,8 +68,11 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
 
     fun currentCompiled(): CompiledLedger? = (status.value as? RepositoryState.Ready)?.ledger
 
-    suspend fun updateWithReceipt(description: String, review: (suspend (Set<String>) -> Boolean)?, transform: (LedgerState) -> LedgerState): RevisionReceipt? {
-        val current = ready()
+    suspend fun updateWithReceipt(description: String, review: (suspend (Set<String>) -> Boolean)?, transform: (LedgerState) -> LedgerState): RevisionReceipt? =
+        updateLock.withLock { updateScreen(ready(), description, review, transform) }
+
+    private suspend fun updateScreen(current: RepositoryState.Ready, description: String,
+        review: (suspend (Set<String>) -> Boolean)?, transform: (LedgerState) -> LedgerState): RevisionReceipt? {
         val events = withContext(Dispatchers.Default) {
             val before = screen(current.ledger)
             val next = transform(before)
@@ -92,19 +97,34 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     suspend fun currencyRequest(): CurrencyRequest {
         val current = ready()
         val view = screen(current.ledger)
-        return CurrencyRequest(current.inspection.header.ledgerId, current.inspection.head, current.inspection.revisions.size.toLong(), view.fx, view.rates.filterValues { it.automatic })
+        return CurrencyRequest(current.inspection.header.ledgerId, current.inspection.head, current.inspection.revisions.size.toLong(), view.fx,
+            view.rates.filterValues { it.automatic }, currencySettingVersions(current.ledger))
     }
 
-    suspend fun applyCurrencyQuotes(request: CurrencyRequest, quotes: Map<String, java.math.BigDecimal>): Set<String> {
+    suspend fun applyCurrencyQuotes(request: CurrencyRequest, quotes: Map<String, java.math.BigDecimal>): Set<String> = updateLock.withLock {
         val current = ready()
         val view = screen(current.ledger)
-        if (request.datasetId != current.inspection.header.ledgerId || request.settings != view.fx) return emptySet()
-        val eligible = request.rates.filter { (code, rate) -> view.rates[code] == rate }.keys
-        if (eligible.isNotEmpty()) updateWithReceipt("刷新自动汇率", null) { state ->
-            require(state.fx == request.settings) { "汇率设置已更新" }
+        val versions = currencySettingVersions(current.ledger)
+        if (request.datasetId != current.inspection.header.ledgerId || request.settings != view.fx ||
+            request.settingVersions["fx.source"] != versions["fx.source"] || request.settingVersions["fx.switch"] != versions["fx.switch"] ||
+            current.inspection.revisions.none { it.header.id == request.head }) return@withLock emptySet()
+        val eligible = request.rates.filter { (code, rate) ->
+            view.rates[code] == rate && listOf("fx.rate.${code.lowercase()}", "fx.auto.${code.lowercase()}").all { key ->
+                request.settingVersions[key] == versions[key]
+            }
+        }.keys
+        if (eligible.isNotEmpty()) updateScreen(current, "刷新自动汇率", null) { state ->
             state.copy(rates = state.rates + quotes.filterKeys { it in eligible }.mapValues { (code, amount) -> request.settings.rate(code, amount, true, true) })
         }
-        return eligible
+        eligible
+    }
+
+    private fun currencySettingVersions(ledger: CompiledLedger): Map<String, String> = buildMap {
+        for (fact in ledger.facts.activeFacts) when (val payload = fact.payload) {
+            is SettingSet -> if (payload.key.startsWith("fx.")) put(payload.key, fact.version.value)
+            is LedgerEventPayload.FxSwitch -> put("fx.switch", fact.version.value)
+            else -> Unit
+        }
     }
 
     suspend fun previewRestore(revisionId: String, record: RecordRef?): RestorePreview {
@@ -332,6 +352,12 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     companion object {
         private val instances = mutableMapOf<String, EventLedgerStore>()
 
+        fun create(file: File, writer: LedgerId, scratch: File): EventLedgerStore =
+            EventLedgerStore(LedgerRepository(file, writer, newJournal = ::initializeAndroidJournal, syncDirectory = { directory ->
+                val descriptor = Os.open(directory.path, OsConstants.O_RDONLY, 0)
+                try { Os.fsync(descriptor) } finally { Os.close(descriptor) }
+            }), scratch).also { it.open() }
+
         fun open(context: Context): EventLedgerStore = synchronized(instances) {
             val app = context.applicationContext
             val file = File(app.noBackupFilesDir, "ledger.jsonl")
@@ -342,10 +368,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
                     try { output.write(id.value.encodeToByteArray()); identity.finishWrite(output) }
                     catch (error: Exception) { identity.failWrite(output); throw error }
                 }
-                EventLedgerStore(LedgerRepository(file, writer, newJournal = ::initializeAndroidJournal, syncDirectory = { directory ->
-                    val descriptor = Os.open(directory.path, OsConstants.O_RDONLY, 0)
-                    try { Os.fsync(descriptor) } finally { Os.close(descriptor) }
-                }), File(app.cacheDir, "ledger-backups").apply { mkdirs() }).also { it.open() }
+                create(file, writer, File(app.cacheDir, "ledger-backups").apply { mkdirs() })
             }
         }
     }

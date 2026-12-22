@@ -51,6 +51,24 @@ class LedgerCompilerTest {
         equal(BigDecimal("100"), queries.report(start.epoch, date("2027-01-13").epoch).amortized.known)
     }
 
+    @Test fun remainingDailyListsPrepaidPeriodsSeparatedByAGap() {
+        val account = Scenario()
+        val subscription = account.subscription()
+        val plan = account.plan(subscription)
+        val first = date("2027-01-01")
+        val next = date("2027-02-01")
+        account.purchase(subscription, plan, first, date("2027-01-11"), "100")
+        account.purchase(subscription, plan, next, date("2027-02-11"), "50", first)
+        val segments = LedgerQueries(account.compile()).remainingDailySegments(subscription, first.epoch + 5)
+        assertEquals(2, segments.size)
+        assertEquals(5L, segments[0].days)
+        assertFalse(segments[0].planned)
+        equal(BigDecimal("10"), requireNotNull(segments[0].daily))
+        assertEquals(next.epoch, segments[1].covered.start)
+        assertTrue(segments[1].planned)
+        equal(BigDecimal("5"), requireNotNull(segments[1].daily))
+    }
+
     @Test fun dayUpgradeSeparatesPaidPeriodAndCreditedExtensionAndRecognizesLoss() {
         val account = Scenario()
         val subscription = account.subscription()

@@ -1,6 +1,5 @@
 package icu.gxb.subtrace.data
 
-import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.domain.IconBrand
@@ -8,6 +7,7 @@ import icu.gxb.subtrace.domain.IconTone
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionIcon
 import icu.gxb.subtrace.platform.newId
+import java.io.File
 import kotlin.random.Random
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -18,12 +18,11 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class IconLedgerTest {
-    private fun store() = LedgerStore(Room.inMemoryDatabaseBuilder(
-        InstrumentationRegistry.getInstrumentation().targetContext, LedgerDatabase::class.java,
-    ).build(), newId())
+    private fun store() = LedgerStore.openJournal(
+        File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "ledger-tests/${newId()}"), newId())
 
     @Test
-    fun imageHistoryLargerThanCursorWindowSurvivesBackupAndRestore() = runBlocking {
+    fun repeatedPhotoIsDeduplicatedAcrossSubscriptionsAndSurvivesBackupAndRestore() = runBlocking {
         val random = Random(71)
         val photo = SubscriptionIcon.Photo.fromPixels(IntArray(128 * 128) { random.nextInt() })
         val members = (1..28).map {
@@ -34,7 +33,8 @@ class IconLedgerTest {
             val first = original.snapshot.first()
             assertEquals(members, first.state.subscriptions)
             val backup = original.exportBackup()
-            assertTrue(backup.toByteArray().size > 2 * 1024 * 1024)
+            assertTrue(backup.toByteArray().size < 256 * 1024)
+            assertEquals(1, original.parseBackup(backup).eventBackup!!.compiled.icons.size)
             val id = members.keys.first()
             val ref = RecordRef(RecordKind.SUBSCRIPTION, id)
             store().use { restored ->
@@ -48,7 +48,7 @@ class IconLedgerTest {
                 val result = restored.snapshot.first()
                 assertEquals(members, result.state.subscriptions)
                 assertEquals(initialId, result.newestRevision?.restoredFrom)
-                assertEquals(3, result.history.size)
+                assertEquals(4, result.history.size)
             }
         }
     }

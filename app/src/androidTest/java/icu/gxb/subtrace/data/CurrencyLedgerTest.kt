@@ -1,6 +1,5 @@
 package icu.gxb.subtrace.data
 
-import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.domain.Payment
@@ -17,14 +16,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class CurrencyLedgerTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
-    private fun store() = LedgerStore(
-        Room.inMemoryDatabaseBuilder(instrumentation.targetContext, LedgerDatabase::class.java).build(), newId(),
-    )
+    private fun store() = LedgerStore.openJournal(File(instrumentation.targetContext.cacheDir, "ledger-tests/${newId()}"), newId())
 
     @Test
     fun switchingCurrencyAfterImportPreservesHistoryAndRecordedAmounts() = runBlocking {
@@ -50,18 +48,20 @@ class CurrencyLedgerTest {
             assertEquals(setOf(RecordKind.RATE, RecordKind.FX_SETTINGS), changes)
             assertEquals(backup.headId, switched.history.first().parents.single())
             val exported = ledger.exportBackup()
-            assertEquals(backup.archive.revisions.single(), ledger.parseBackup(exported).archive.revisions.first())
+            assertEquals(backup.eventBackup!!.inspection.revisions.map { it.header.id },
+                ledger.parseBackup(exported).eventBackup!!.inspection.revisions.take(backup.revisionCount).map { it.header.id })
             store().use { second ->
                 second.applyImport(second.previewImport(second.parseBackup(exported)))
                 assertEquals(switched, second.snapshot.first())
             }
             ledger.applyImport(ledger.previewImport(backup))
             assertEquals("CNY", ledger.state.first().fx.baseCurrency)
-            assertEquals(3, ledger.history.first().size)
+            assertEquals(4, ledger.history.first().size)
             val again = ledger.previewImport(backup)
-            assertEquals(ImportKind.CURRENT, again.kind)
+            assertEquals(ImportKind.OLDER, again.kind)
+            assertTrue(again.changes.isEmpty())
             ledger.applyImport(again)
-            assertEquals(3, ledger.history.first().size)
+            assertEquals(4, ledger.history.first().size)
         }
     }
 
@@ -85,7 +85,7 @@ class CurrencyLedgerTest {
     }
 
     @Test
-    fun configuredServiceUpdatesAutomaticQuotesThroughRoom() = runBlocking {
+    fun configuredServiceUpdatesAutomaticQuotesThroughJsonl() = runBlocking {
         val args = InstrumentationRegistry.getArguments()
         assumeTrue(args.getString("exchangeNetwork") == "true")
         store().use { ledger ->

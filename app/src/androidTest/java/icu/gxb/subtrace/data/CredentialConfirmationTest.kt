@@ -1,6 +1,5 @@
 package icu.gxb.subtrace.data
 
-import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.domain.FieldDefinition
 import icu.gxb.subtrace.domain.FieldTemplate
@@ -10,6 +9,7 @@ import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.saveFieldTemplate
 import icu.gxb.subtrace.domain.saveSubscription
 import icu.gxb.subtrace.platform.newId
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -18,15 +18,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CredentialConfirmationTest {
+    private fun store() = LedgerStore.openJournal(File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir,
+        "ledger-tests/${newId()}"), newId())
+
     @Test
     fun confirmsAnEditAndTheHistoricalValueInAnImportedBackupSeparately() = runBlocking {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val field = FieldDefinition("api", "API 密钥", FieldType.TEXT)
         val template = FieldTemplate("server", "服务器", listOf(field))
-        val subscription = Subscription("app", "服务", startDay = 20_000, templateId = template.id)
-        val entitlement = Payment("lifetime", subscription.id, null, subscription.startDay, null, lifetime = true)
+        val subscription = Subscription(newId(), "服务", startDay = 20_000, templateId = template.id)
+        val entitlement = Payment(newId(), subscription.id, null, subscription.startDay, null, lifetime = true)
         val withCredential = subscription.copy(fieldValues = mapOf(template.id to mapOf(field.id to "sample-local-value")))
-        val original = LedgerStore(Room.inMemoryDatabaseBuilder(context, LedgerDatabase::class.java).build(), newId())
+        val original = store()
         original.use { store ->
             store.update("登记模板和权益") { it.saveFieldTemplate(template, null).saveSubscription(subscription, null, entitlement) }
             val cancelled = runCatching {
@@ -50,7 +52,7 @@ class CredentialConfirmationTest {
             assertTrue(runCatching { store.restore(restore) }.exceptionOrNull() is IllegalArgumentException)
             assertTrue(runCatching { store.revert(revert) }.exceptionOrNull() is IllegalArgumentException)
             assertEquals(subscription, store.state.first().subscriptions.getValue(subscription.id))
-            val recipient = LedgerStore(Room.inMemoryDatabaseBuilder(context, LedgerDatabase::class.java).build(), newId())
+            val recipient = store()
             recipient.use { restored ->
                 val preview = restored.previewImport(restored.parseBackup(store.exportBackup()))
                 assertEquals(setOf("自定义字段 · API 密钥"), preview.credentialLocations)
@@ -67,14 +69,13 @@ class CredentialConfirmationTest {
 
     @Test
     fun restoringAFieldValueChecksItsHistoricalNameAfterTheFieldIsRenamed() = runBlocking {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val field = FieldDefinition("api", "API 密钥", FieldType.TEXT)
         val original = FieldTemplate("server", "服务器", listOf(field))
         val renamed = original.copy(fields = listOf(field.copy(name = "备注")))
-        val subscription = Subscription("service", "服务", startDay = 20_000, templateId = original.id)
+        val subscription = Subscription(newId(), "服务", startDay = 20_000, templateId = original.id)
         val withCredential = subscription.copy(fieldValues = mapOf(original.id to mapOf(field.id to "sample-local-value")))
         val record = RecordRef(RecordKind.SUBSCRIPTION, subscription.id)
-        LedgerStore(Room.inMemoryDatabaseBuilder(context, LedgerDatabase::class.java).build(), newId()).use { store ->
+        store().use { store ->
             store.updateWithReceipt("登记服务", reviewCredentials = { true }) {
                 it.saveFieldTemplate(original, null).saveSubscription(withCredential, null, null)
             }
@@ -99,16 +100,15 @@ class CredentialConfirmationTest {
 
     @Test
     fun importChecksExistingValuesWheneverAnEarlierTemplateNameChanges() = runBlocking {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val field = FieldDefinition("remark", "备注", FieldType.TEXT)
         val original = FieldTemplate("cloud", "云服务", listOf(field))
         val labeled = original.copy(fields = listOf(field.copy(name = "API 密钥")))
-        val subscription = Subscription("service", "服务", startDay = 20_000, templateId = original.id,
+        val subscription = Subscription(newId(), "服务", startDay = 20_000, templateId = original.id,
             fieldValues = mapOf(original.id to mapOf(field.id to "sample-local-value")))
-        LedgerStore(Room.inMemoryDatabaseBuilder(context, LedgerDatabase::class.java).build(), newId()).use { store ->
+        store().use { store ->
             store.update("登记服务") { it.saveFieldTemplate(original, null).saveSubscription(subscription, null, null) }
-            store.update("标记字段") { it.saveFieldTemplate(labeled, original) }
-            store.update("恢复字段名称") { it.saveFieldTemplate(original, labeled) }
+            store.updateWithReceipt("标记字段", reviewCredentials = { true }) { it.saveFieldTemplate(labeled, original) }
+            store.updateWithReceipt("恢复字段名称", reviewCredentials = { true }) { it.saveFieldTemplate(original, labeled) }
             val backup = store.parseBackup(store.exportBackup())
             assertEquals(setOf("自定义字段 · API 密钥"), backup.credentialLocations)
         }

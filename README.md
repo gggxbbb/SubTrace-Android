@@ -51,18 +51,18 @@ SubTrace 是一款本地优先、零数据收集的个人订阅账本 Android �
 
 ## 数据架构与隐私设计
 
-- **账本事实与版本历史**：本机 Room 数据库保存账本标识与版本历史，订阅列表、金额汇总、账本摘要和报表均由原始记录确定性重建。
-- **恢复与备份**　每个版本引用完整账本快照，各版本复用相同内容。撤销操作和恢复历史版本都会追加记录。完整 JSON 备份保留账本标识和版本关系。当前导出格式为 6，可导入格式 1 至 6。
+- **账本事实与版本历史**：应用私有目录中的 JSONL 事件文件保存账本标识、业务事实及版本关系。当前账本及所选历史版本由已提交事件编译得到。
+- **恢复与备份**　撤销操作和恢复历史版本都会追加事件。JSONL 备份保存完整已提交历史，导出文件读回校验通过后即可用来恢复账本。首次运行创建新版账本，导入入口支持新版 JSONL 格式。
 - **敏感信息**　账本和导出备份均未额外加密。请勿保存密码、私钥、API 密钥或恢复码。输入或导入疑似凭据时，应用在本机提示并要求再次确认。
 - **设备私有状态分离**：通知投递状态、已关联应用图标与名称缓存、汇率刷新状态及外观偏好仅保存在各自设备的本地私有存储中。
 - **零数据收集与默认离线**：应用无账号系统、无广告与统计 SDK，默认禁用 Android 自动云备份与设备间自动数据迁移；仅在用户主动获取报价或开启外币每日自动更新时发起 HTTPS 汇率请求。完整说明请阅读 [PRIVACY.md](PRIVACY.md)。
 
 ---
 
-## 技术栈与目录结构
+## 所用技术与目录结构
 
 - **语言与界面**：Kotlin 2.2、Jetpack Compose、Material 3、Adaptive Navigation 3
-- **持久化与后台任务**：Room（含 Schema 导出）、WorkManager
+- **账本文件与后台任务**：JSONL 事件日志、WorkManager
 - **序列化与导出**：kotlinx.serialization（JSON）、Apache Commons CSV
 - **构建环境**：JDK 17、Android Gradle Plugin 9.1、KSP、`minSdk 26`、`targetSdk 36`、`compileSdk 37`
 
@@ -70,7 +70,7 @@ SubTrace 是一款本地优先、零数据收集的个人订阅账本 Android �
 SubTrace-Android/
 ├── app/src/main/java/icu/gxb/subtrace/
 │   ├── domain/      # 领域模型、计费/摊销、多币种汇率、报表与汇总计算
-│   ├── data/        # Room 数据库、版本历史与账本存储
+│   ├── data/        # JSONL 事件日志、事实编译、版本历史与账本仓库
 │   ├── platform/    # 本地提醒、汇率拉取、已安装应用读取与图标处理
 │   └── ui/          # Compose 页面、主题与自适应导航
 ├── docs/
@@ -123,14 +123,14 @@ SubTrace-Android/
 
 ## 版本与兼容性规则
 
-应用包名为 `icu.gxb.subtrace`，版本从 `0.0.1` 开始，遵循 [SemVer 2.0.0](https://semver.org/)。面向用户的操作约定、Android 账本备份格式和 CSV 导出格式属于公开兼容范围：
+应用包名为 `icu.gxb.subtrace`，版本从 `0.0.1` 开始，遵循 [SemVer 2.0.0](https://semver.org/)。Alpha 阶段允许直接启用新的账本数据格式。正式稳定版本将面向用户的操作约定、Android 账本备份格式和 CSV 导出格式纳入公开兼容范围。
 
 - **主版本号（MAJOR）**：破坏公开兼容性的变更。
 - **次版本号（MINOR）**：向后兼容的新功能，或标记公开功能弃用。
 - **修订号（PATCH）**：向后兼容的问题修复。
 - **预发布与标签**：预发布版本可使用如 `0.1.0-rc.1`；发布标签采用 `v` 加版本号（如 `v0.0.1`），每个已发布标签对应固定的构建内容。
 
-`gradle.properties` 中的 `subtrace.versionName` 为应用显示版本，构建脚本会自动校验其 SemVer 格式；每次发布需递增 `subtrace.versionCode`，供 Android 系统判断升级顺序。数据库表结构、账目版本记录与完整备份文件各自独立维护格式版本号。
+`gradle.properties` 中的 `subtrace.versionName` 为应用显示版本，构建脚本会自动校验其 SemVer 格式。每次发布需递增 `subtrace.versionCode`，供 Android 系统判断升级顺序。JSONL 文件协议、记录类型及事件载荷各自独立维护格式版本号。
 
 ---
 

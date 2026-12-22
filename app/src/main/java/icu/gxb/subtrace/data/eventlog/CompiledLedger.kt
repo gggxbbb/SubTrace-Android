@@ -170,7 +170,8 @@ internal class LedgerProjection(val state: CompiledFacts) {
                 is FieldValue -> updateSubscription(payload.subscription) { subscription ->
                     val group = subscription.fieldValues[payload.templateId].orEmpty()
                     val values = if (payload.value == null) group - payload.fieldId else group + (payload.fieldId to payload.value)
-                    subscription.copy(fieldValues = subscription.fieldValues + (payload.templateId to values))
+                    val groups = if (values.isEmpty()) subscription.fieldValues - payload.templateId else subscription.fieldValues + (payload.templateId to values)
+                    subscription.copy(fieldValues = groups)
                 }
                 is IconSelect -> {
                     val icon = payload.icon

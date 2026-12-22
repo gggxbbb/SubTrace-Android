@@ -35,6 +35,7 @@ internal data class CurrencyRequest(
     val position: Long,
     val settings: FxSettings,
     val rates: Map<String, Rate>,
+    val settingVersions: Map<String, String> = emptyMap(),
 )
 
 internal data class RevisionReceipt(val appliedHead: String, val datasetId: String)
@@ -416,6 +417,12 @@ class LedgerStore private constructor(
         fun open(context: Context): LedgerStore {
             val app = context.applicationContext
             return LedgerStore(null, { getInstallationId(app) }, System::currentTimeMillis, EventLedgerStore.open(app))
+        }
+
+        internal fun openJournal(directory: File, writer: String): LedgerStore {
+            require(directory.isDirectory || directory.mkdirs()) { "无法创建账本目录" }
+            val events = EventLedgerStore.create(File(directory, "ledger.jsonl"), icu.gxb.subtrace.data.eventlog.LedgerId(writer), File(directory, "backups"))
+            return LedgerStore(null, { writer }, System::currentTimeMillis, events)
         }
 
         private fun getInstallationId(context: Context): String = synchronized(identityLock) {

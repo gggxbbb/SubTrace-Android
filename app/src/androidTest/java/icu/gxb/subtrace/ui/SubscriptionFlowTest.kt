@@ -471,6 +471,31 @@ class SubscriptionFlowTest {
     }
 
     @Test
+    fun showsCombinedDailyCostOfCurrentAndPrepaidEntitlements() {
+        val today = BeijingCalendar.today()
+        val subscription = Subscription(newId(), "剩余费用 ${UUID.randomUUID().toString().take(8)}", startDay = today, mode = TrackingMode.MANUAL)
+        val first = Payment(newId(), subscription.id, today, today, today + 10, Money("100", "CNY"))
+        val prepaid = Payment(newId(), subscription.id, today, today + 10, today + 20, Money("50", "CNY"))
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val expected = runBlocking {
+            LedgerStore.open(target).use { store ->
+                store.update("登记当前及预购权益") { state ->
+                    state.copy(subscriptions = state.subscriptions + (subscription.id to subscription),
+                        payments = state.payments + mapOf(first.id to first, prepaid.id to prepaid))
+                }
+                val state = store.state.first()
+                displayAmount(state.fx.display("7.5".toBigDecimal()), state.fx.baseCurrency) + " / 天"
+            }
+        }
+        waitForDirectory()
+        compose.onNodeWithTag("subscription-directory").performScrollToNode(hasText(subscription.name) and hasClickAction())
+        clickText(subscription.name)
+        compose.waitUntil(20_000) { compose.onAllNodes(hasText("已购权益剩余日均")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("已购权益剩余日均").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(expected).assertIsDisplayed()
+    }
+
+    @Test
     fun upgradeFromDetailsSplitsCashAndServiceCostAndKeepsTheDraftOnRotation() {
         val day = BeijingCalendar.today()
         val id = newId()

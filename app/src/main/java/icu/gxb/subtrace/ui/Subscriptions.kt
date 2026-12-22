@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -37,7 +38,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icu.gxb.subtrace.data.RecordKind
+import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.LedgerQueries
+import icu.gxb.subtrace.data.eventlog.RemainingDaily
+import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.data.PlanChangePreview
 import icu.gxb.subtrace.data.previewPlanChange
 import icu.gxb.subtrace.domain.Billing
@@ -73,6 +79,8 @@ import icu.gxb.subtrace.platform.RenewalNotificationPermission
 import icu.gxb.subtrace.domain.renewalSchedule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 @Composable
 internal fun SubscriptionDetail(
@@ -94,6 +102,10 @@ internal fun SubscriptionDetail(
     val lifetime = periods.latestLifetime(today) ?: upcomingLifetime.takeIf { expiry == null && renewal == null }
     val editableLifetime = lifetime?.takeUnless { it.endDay?.let { end -> end <= today } == true }
     val todayCost = Billing.costOn(subscription, payments, today)
+    val compiled = (actions.store.repositoryStatus?.collectAsStateWithLifecycle()?.value as? RepositoryState.Ready)?.ledger
+    val remaining by produceState<List<RemainingDaily>>(emptyList(), compiled, id, today) {
+        value = withContext(Dispatchers.Default) { compiled?.let { LedgerQueries(it).remainingDailySegments(LedgerId(id), today) }.orEmpty() }
+    }
     val (shares, personal) = remember(payments) { payments.filter { it.amount != null || it.refund != null }.partition { it.source == PaymentSource.BUNDLE } }
     val currentPlan = Billing.currentPlanDetails(subscription, payments, today)
     val delete = rememberEntryDeletion(state, id, null, actions, "删除订阅", "删除订阅 ${subscription.name}",
@@ -163,6 +175,14 @@ internal fun SubscriptionDetail(
                 DetailLine("计费周期", cycleFrequency(term.unit, term.count))
             }
             currentPlan.standardPrice?.let { DetailLine("标准价", moneyText(it)) }
+            remaining.filter { it.days > 0 }.forEachIndexed { index, metric ->
+                val daily = metric.cost.known.divide(BigDecimal.valueOf(metric.days), 18, RoundingMode.HALF_UP)
+                val amount = displayAmount(daily, state.fx.baseCurrency)
+                val text = if (metric.cost.complete) "$amount / 天" else "已知 $amount / 天 · ${metric.cost.unknown.size} 项金额未知"
+                val label = if (index == 0) "已购权益剩余日均" else "后续已购权益日均"
+                DetailLine(label, if (metric.planned) "${dateText(metric.covered.start)} 起 · $text" else text)
+                DetailLine("有效服务天数", "${metric.days} 天")
+            }
             if (lifetime == null) upcomingLifetime?.let { DetailLine("终身权益生效日", dateText(it.startDay)) }
             if (lifetime == null) DetailLine("到期提醒", subscription.remindDays.takeIf { it.isNotEmpty() }?.joinToString("、") { "${it} 天" } ?: "关闭")
         }

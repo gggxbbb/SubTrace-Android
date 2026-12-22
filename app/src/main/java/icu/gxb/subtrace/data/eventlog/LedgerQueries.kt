@@ -27,18 +27,21 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
         it.subscription == subscription && it.activeOn(day)
     }
 
-    fun remainingDaily(subscription: LedgerId, today: Long): RemainingDaily? {
+    fun remainingDaily(subscription: LedgerId, today: Long): RemainingDaily? = remainingDailySegments(subscription, today).firstOrNull()
+
+    fun remainingDailySegments(subscription: LedgerId, today: Long): List<RemainingDaily> {
         val own = ledger.entitlements.values.filter { it.subscription == subscription }
-        if (own.any { it.lifetime && it.activeOn(today) }) return null
+        if (own.any { it.lifetime && it.activeOn(today) }) return emptyList()
         val primary = own.filter { !it.lifetime && it.definition.coverage == CoverageKind.PRIMARY }
         val consecutive = primary.mapNotNull { timeline -> timeline.actualEnd?.let { DayRange(timeline.definition.start, it) } }.unionRanges()
-        val segment = consecutive.firstOrNull { it.end > today } ?: return null
-        val interval = DayRange(maxOf(segment.start, today), segment.end)
-        val eligible = own.filter { !it.lifetime && it.definition.start < interval.end && (it.actualEnd ?: Long.MIN_VALUE) > interval.start }
-        val days = eligible.flatMap { it.serviceDays }.mapNotNull { it.intersection(interval) }.unionRanges().sumOf(DayRange::days)
-        val ids = eligible.map { it.id }.toSet()
-        val value = ledger.costs.filter { it.entitlement in ids }.map { it.between(interval.start, interval.end) }.totalValue()
-        return RemainingDaily(interval, days, ledger.exchange.displayValue(value), today < segment.start)
+        return consecutive.filter { it.end > today }.map { segment ->
+            val interval = DayRange(maxOf(segment.start, today), segment.end)
+            val eligible = own.filter { !it.lifetime && it.definition.start < interval.end && (it.actualEnd ?: Long.MIN_VALUE) > interval.start }
+            val days = eligible.flatMap { it.amortizationDays }.mapNotNull { it.intersection(interval) }.unionRanges().sumOf(DayRange::days)
+            val ids = eligible.map { it.id }.toSet()
+            val value = ledger.costs.filter { it.entitlement in ids }.map { it.between(interval.start, interval.end) }.totalValue()
+            RemainingDaily(interval, days, ledger.exchange.displayValue(value), today < segment.start)
+        }
     }
 
     fun renewalEnabled(subscription: LedgerId, today: Long): Boolean {

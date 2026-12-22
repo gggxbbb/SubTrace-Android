@@ -1,9 +1,14 @@
 package icu.gxb.subtrace.data.eventlog
 
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.URLClassLoader
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertArrayEquals
@@ -11,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -116,6 +122,94 @@ class JsonlJournalTest {
         assertArrayEquals(incompleteBytes, original.readBytes())
         assertEquals(second.header.id, recovered.append(nextTransaction).head)
         assertArrayEquals(completeBytes, file.readBytes())
+    }
+
+    @Test fun exhaustedFileSystemKeepsTheLastCommitAndAllowsRecovery() {
+        val configured = System.getenv("SUBTRACE_JOURNAL_CAPACITY_DIR")
+        assumeTrue(configured != null)
+        val mount = File(requireNotNull(configured))
+        val storage = Files.getFileStore(mount.toPath())
+        require(storage.totalSpace in 1L..(8L * 1024 * 1024)) { "容量验收必须使用独立的小容量文件系统" }
+        val limited = TemporaryFolder(mount)
+        limited.create()
+        try {
+            val file = limited.root.resolve("ledger.jsonl")
+            val journal = JsonlJournal(file)
+            val writer = id()
+            journal.initialize(JournalHeader(id()))
+            val root = revision(writer, 1, emptyList(), "ledger.init")
+            val before = journal.append(transaction(null, root))
+            val categories = List(120) { index ->
+                LedgerEventCodec.encode(LedgerId(id()), CategoryCreate(LedgerId(id()), "容量验收 $index"))
+            }
+            val next = revision(writer, 2, listOf(root.header.id)).copy(events = categories)
+            val pending = transaction(root.header.id, next)
+            val padding = limited.root.resolve("capacity-reservation")
+            FileOutputStream(padding).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var reserved = storage.usableSpace - 4096
+                require(reserved > 0)
+                while (reserved > 0) {
+                    val count = minOf(reserved, buffer.size.toLong()).toInt()
+                    output.write(buffer, 0, count)
+                    reserved -= count
+                }
+                output.fd.sync()
+            }
+            assertTrue(storage.usableSpace <= 4096)
+            assertThrows(IOException::class.java) { journal.append(pending) }
+            val damaged = JsonlJournal(file).inspect()
+            assertEquals(before.head, damaged.head)
+            assertTrue(damaged.incompleteTail)
+            assertEquals(before.committedBytes, damaged.committedBytes)
+            val bytes = file.readBytes()
+            assertTrue(padding.delete())
+            val original = limited.root.resolve("interrupted-original.jsonl")
+            assertEquals(before, journal.recoverTail(damaged, original))
+            assertArrayEquals(bytes, original.readBytes())
+            assertEquals(next.header.id, journal.append(pending).head)
+            assertEquals(120, LedgerBackupFiles.inspect(file).compiled.categories.size)
+        } finally {
+            limited.delete()
+        }
+    }
+
+    @Test fun terminatedWriterLeavesOnlyItsPreviousCommitVisible() {
+        val file = directory.root.resolve("interrupted-process.jsonl")
+        val journal = JsonlJournal(file)
+        val writer = id()
+        journal.initialize(JournalHeader(id()))
+        val root = revision(writer, 1, emptyList(), "ledger.init")
+        val before = journal.append(transaction(null, root))
+        val classpath = (requireNotNull(System.getProperty("java.class.path")).split(File.pathSeparator) +
+            generateSequence(javaClass.classLoader) { it.parent }.filterIsInstance<URLClassLoader>()
+                .flatMap { it.urLs.asSequence() }.filter { it.protocol == "file" }.map { File(it.toURI()).absolutePath }.toList())
+            .distinct().joinToString(File.pathSeparator)
+        val windows = requireNotNull(System.getProperty("os.name")).startsWith("Windows")
+        val launcher = File(requireNotNull(System.getProperty("java.home")), if (windows) "bin/java.exe" else "bin/java")
+        val output = directory.root.resolve("interrupted-writer.log")
+        val process = ProcessBuilder(launcher.absolutePath, "-cp", classpath, InterruptedJournalWriter::class.java.name,
+            file.absolutePath, writer, root.header.id).redirectErrorStream(true).redirectOutput(output).start()
+        try {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+            while (file.length() == before.fileBytes && process.isAlive && System.nanoTime() < deadline) Thread.sleep(5)
+            assertTrue("写入进程未开始追加：${output.readText()}", file.length() > before.fileBytes)
+            assertTrue("写入进程已提前退出：${output.readText()}", process.isAlive)
+            process.destroyForcibly()
+            assertTrue(process.waitFor(30, TimeUnit.SECONDS))
+            val reopened = JsonlJournal(file)
+            val inspection = reopened.inspect()
+            assertTrue(inspection.incompleteTail)
+            assertEquals(before.head, inspection.head)
+            assertEquals(before.committedBytes, inspection.committedBytes)
+            assertEquals(before, reopened.recoverTail(inspection, directory.root.resolve("interrupted-process-original.jsonl")))
+            assertEquals(0, LedgerBackupFiles.inspect(file).compiled.categories.size)
+        } finally {
+            if (process.isAlive) {
+                process.destroyForcibly()
+                process.waitFor(30, TimeUnit.SECONDS)
+            }
+        }
     }
 
     @Test fun aChangedCompleteRecordFailsWithItsLineAndDoesNotChangeFile() {
@@ -257,4 +351,19 @@ class JsonlJournalTest {
     }
 
     private fun id() = UUID.randomUUID().toString()
+}
+
+internal object InterruptedJournalWriter {
+    @JvmStatic fun main(args: Array<String>) {
+        val file = File(args[0])
+        val writer = args[1]
+        val parent = args[2]
+        fun id() = UUID.randomUUID().toString()
+        val events = List(20_000) { index ->
+            LedgerEventCodec.encode(LedgerId(id()), CategoryCreate(LedgerId(id()), "中断验收 $index"))
+        }
+        val header = RevisionHeader(id(), listOf(parent), writer, 2, "2026-12-22T09:01:00+08:00", "2026-12-22",
+            JournalAction.UPDATE, "中断验收")
+        JsonlJournal(file).append(JournalTransaction(id(), parent, header.id, listOf(JournalRevision(header, events))))
+    }
 }

@@ -35,7 +35,13 @@ jobs:
         working-directory: agebridge
         run: go test ./...
       - name: Unit tests, lint and release build
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+        env:
+          SUBTRACE_JOURNAL_CAPACITY_DIR: ${{ github.workspace }}/.work/ci-journal-capacity
+        run: |
+          mkdir -p "$SUBTRACE_JOURNAL_CAPACITY_DIR"
+          sudo mount -t tmpfs -o size=2m,mode=0777 tmpfs "$SUBTRACE_JOURNAL_CAPACITY_DIR"
+          trap 'sudo umount "$SUBTRACE_JOURNAL_CAPACITY_DIR"' EXIT
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
       - uses: actions/upload-artifact@v4
         if: always()
         with:

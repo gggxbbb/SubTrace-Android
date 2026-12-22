@@ -29,7 +29,7 @@ SubTrace 是一款仅在本地设备运行的个人订阅账本应用。我们�
 您在 SubTrace 中创建和管理的所有内容均**仅在您的设备本地处理并存储**，包括：
 
 - 订阅条目、字段模板及其填写内容、付款与退款记录、服务周期及账本版本历史（存储在应用私有 JSONL 账本文件中）；
-- 自定义订阅图标、汇率配置、基准币种与提醒时间设置；
+- 自定义订阅图标、汇率配置、基准币种、业务时区与提醒时间设置；
 - 本地外观偏好、通知投递状态、已关联应用的本地名称/图标缓存及汇率刷新状态（存储在应用私有本地存储中）。
 
 本应用不会将这些数据上传至开发者服务器。
@@ -113,7 +113,7 @@ SubTrace is a local-first personal subscription ledger app that operates directl
 All information you create and manage in SubTrace is **processed and stored exclusively on your device**, including:
 
 - Subscription entries, field templates and their values, payment and refund records, billing periods, and ledger version history (stored in the app's private local JSONL ledger file);
-- Custom subscription icons, exchange rate settings, base currency configuration, and reminder timing preferences;
+- Custom subscription icons, exchange rate settings, base currency configuration, business timezone, and reminder timing preferences;
 - Appearance preferences, local reminder delivery states, locally cached names/icons of linked apps, and exchange rate refresh status (stored in app-private local storage).
 
 None of this data is transmitted to the developer.

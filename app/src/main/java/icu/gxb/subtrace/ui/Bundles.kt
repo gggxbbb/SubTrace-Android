@@ -91,7 +91,7 @@ import icu.gxb.subtrace.domain.applyFormCategories
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.domain.money
-import icu.gxb.subtrace.platform.BeijingCalendar
+import icu.gxb.subtrace.platform.businessToday
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import icu.gxb.subtrace.platform.newId
 import kotlinx.serialization.Serializable
@@ -321,7 +321,7 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     val existing = state.bundles[id]
     if (id.isNotEmpty() && existing == null) return EmptyPage("找不到联合会员")
     val purchaseId = rememberSaveable(id) { existing?.id ?: newId() }
-    val today = BeijingCalendar.today()
+    val today = state.businessToday()
     var name by rememberLedgerText(id) { existing?.name.orEmpty() }
     var paid by rememberSaveable(id) { mutableStateOf(existing?.paidDay ?: today) }
     val compiled = (actions.store.repositoryStatus.collectAsStateWithLifecycle().value as? RepositoryState.Ready)?.ledger

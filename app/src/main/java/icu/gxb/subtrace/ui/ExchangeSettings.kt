@@ -43,7 +43,6 @@ import icu.gxb.subtrace.platform.ExchangeUpdates
 import kotlinx.serialization.json.Json
 import java.math.BigDecimal
 import java.time.Instant
-import icu.gxb.subtrace.platform.BeijingCalendar
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -96,11 +95,11 @@ private fun LastExchangeUpdate(state: LedgerState) {
     fun message(): String? {
         if (prefs.getString("source", null) != fx.apiTemplate || prefs.getString("base", null) != fx.baseCurrency) return null
         val last = prefs.getString("message", null) ?: return null
-        val time = Instant.ofEpochMilli(prefs.getLong("time", 0)).atZone(BeijingCalendar.zone)
+        val time = Instant.ofEpochMilli(prefs.getLong("time", 0)).atZone(state.businessSettings.zone)
         return "${time.format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))} · $last"
     }
-    var last by remember(prefs, fx) { mutableStateOf(message()) }
-    DisposableEffect(prefs, fx) {
+    var last by remember(prefs, fx, state.businessSettings) { mutableStateOf(message()) }
+    DisposableEffect(prefs, fx, state.businessSettings) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> last = message() }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }

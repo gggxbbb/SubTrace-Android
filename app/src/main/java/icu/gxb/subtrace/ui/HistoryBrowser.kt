@@ -41,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.time.Instant
+import java.time.ZoneId
 
 internal fun historyFieldTemplates(revisions: List<Revision>): Map<String, Map<String, FieldTemplate>> = buildMap {
     var templates = mapOf(domainFieldTemplate.id to domainFieldTemplate)
@@ -64,6 +65,7 @@ internal fun historySearchIndex(
     revisions: List<Revision>,
     latestNames: Map<RecordRef, String>,
     templatesByRevision: Map<String, Map<String, FieldTemplate>>,
+    zone: ZoneId,
 ): Map<String, String> {
     val names = mutableMapOf<RecordRef, String>()
     return buildMap {
@@ -75,7 +77,7 @@ internal fun historySearchIndex(
             }
             put(revision.id, buildString {
                 appendLine(revision.description)
-                appendLine(revisionTime(revision.occurredAt))
+                appendLine(revisionTime(revision.occurredAt, zone))
                 for (change in revision.changes) {
                     appendLine(change.record.kind.title())
                     appendLine(recordName(change, names))
@@ -125,7 +127,7 @@ internal fun HistoricalLedgerScreen(actions: LedgerActions, revisionId: String, 
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${revisionTime(occurredAt)} · 只读")
+                Text("${revisionTime(occurredAt, compiled.timezone)} · 只读")
                 ConnectedChoices(listOf("账目", "报表"), section, { it }) { section = it }
             }
             if (section == "报表") {

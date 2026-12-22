@@ -3,6 +3,7 @@ package icu.gxb.subtrace.data.eventlog
 import icu.gxb.subtrace.data.removePaymentWithUpgrades
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BackupPolicy
+import icu.gxb.subtrace.domain.BusinessSettings
 import icu.gxb.subtrace.domain.ReminderPolicy
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BundlePart
@@ -19,9 +20,13 @@ import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.domain.savePayment
 import icu.gxb.subtrace.domain.switchBase
 import icu.gxb.subtrace.platform.newId
+import icu.gxb.subtrace.platform.businessToday
 import java.io.File
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -31,6 +36,27 @@ import org.junit.rules.TemporaryFolder
 
 class ScreenEventPlannerTest {
     @get:Rule val folder = TemporaryFolder(File("build/screen-event-planner-tests").apply { mkdirs() })
+
+    @Test fun businessTimezoneChangesPreserveRecordedDatesAndRestoreWithTheLedger() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("business-zone.jsonl"), LedgerId(newId()))
+        repository.open()
+        val subscription = Subscription(newId(), "时区测试", startDay = day, mode = TrackingMode.MANUAL)
+        commit(repository, state(repository).copy(subscriptions = mapOf(subscription.id to subscription)))
+        val before = requireNotNull(ready(repository).facts.head)
+        val clock = Clock.fixed(Instant.parse("2026-12-22T02:00:00Z"), ZoneOffset.UTC)
+        val original = state(repository).businessToday(clock)
+        val zone = BusinessSettings("America/Los_Angeles")
+        commit(repository, state(repository).copy(businessSettings = zone))
+        val exported = repository.exportBackup(folder.root.resolve("business-zone-export.jsonl"))
+        val restored = ScreenLedgerProjection(exported.compiled, day).state()
+        assertEquals(zone, restored.businessSettings)
+        assertEquals(original - 1, restored.businessToday(clock))
+        assertEquals(day, restored.subscriptions.getValue(subscription.id).startDay)
+        val restore = requireNotNull(repository.previewRestore(before, LocalDate.ofEpochDay(day)))
+        repository.commit(restore, credentialsConfirmed = true, warningsConfirmed = true)
+        assertEquals(BusinessSettings(), state(repository).businessSettings)
+        assertEquals(day, state(repository).subscriptions.getValue(subscription.id).startDay)
+    }
 
     @Test fun reminderPreferencesAreReplayedExportedAndRestored() = runBlocking {
         val repository = LedgerRepository(folder.root.resolve("reminder-policy.jsonl"), LedgerId(newId()))

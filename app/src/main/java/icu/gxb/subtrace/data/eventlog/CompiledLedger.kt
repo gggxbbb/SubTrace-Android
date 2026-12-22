@@ -199,7 +199,7 @@ internal class LedgerProjection(val state: CompiledFacts) {
         ) }, fieldTemplates = templates - domainFieldTemplate.id).validateFieldTemplates()
         val businessZone = settings["business.timezone"]
         require(businessZone == null || businessZone is SettingValue.TextValue) { "业务时区设置类型无效" }
-        timezone = ZoneId.of((businessZone as? SettingValue.TextValue)?.value ?: root.timezone)
+        timezone = icu.gxb.subtrace.domain.BusinessSettings((businessZone as? SettingValue.TextValue)?.value ?: root.timezone).zone
     }
 
     private fun moveOwnership(from: LedgerId, into: LedgerId, entitlements: List<LedgerId>, cash: List<LedgerId>) {

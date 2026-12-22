@@ -83,7 +83,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import icu.gxb.subtrace.platform.BeijingCalendar
+import icu.gxb.subtrace.platform.businessToday
 import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.currencyFractionDigits
 import icu.gxb.subtrace.domain.editableServiceDates
@@ -257,7 +257,7 @@ internal fun DateField(
         )
     }
     if (picking) {
-        val initial = (day ?: BeijingCalendar.today()).takeIf { it in editableServiceDates }
+        val initial = (day ?: LocalLedger.current.businessToday()).takeIf { it in editableServiceDates }
         val picker = rememberDatePickerState(initialSelectedDateMillis = initial?.times(MILLIS_PER_DAY), yearRange = editableYears)
         DatePickerDialog(onDismissRequest = { picking = false }, confirmButton = {
             TextButton(enabled = picker.selectedDateMillis != null, onClick = {

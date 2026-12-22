@@ -64,7 +64,7 @@ import icu.gxb.subtrace.domain.PlanPeriods
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
-import icu.gxb.subtrace.platform.BeijingCalendar
+import icu.gxb.subtrace.platform.businessToday
 import icu.gxb.subtrace.platform.newId
 import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.domain.savePayment
@@ -271,7 +271,7 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     val subscriptionId = rememberSaveable(id) { existing?.id ?: newId() }
     val currentDraft = unchangedEntryDraft(state, subscriptionId)
     val entryId = rememberSaveable(id) { newId() }
-    val today = BeijingCalendar.today()
+    val today = state.businessToday()
     val legacyDate = existing?.mode == TrackingMode.DATE_ONLY
     val periods = remember(existing, state.payments) { existing?.let { PlanPeriods(it, state.payments.values) } }
     val editingDay = rememberSaveable(id) { today }

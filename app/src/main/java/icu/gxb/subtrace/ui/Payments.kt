@@ -61,7 +61,7 @@ import icu.gxb.subtrace.domain.isBundleAllocation
 import icu.gxb.subtrace.domain.savePayment
 import icu.gxb.subtrace.platform.matchesReminder
 import icu.gxb.subtrace.platform.ReminderProof
-import icu.gxb.subtrace.platform.BeijingCalendar
+import icu.gxb.subtrace.platform.businessToday
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import icu.gxb.subtrace.platform.newId
 import java.math.RoundingMode
@@ -192,7 +192,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val related = remember(state.payments, subscription.id) { state.payments.values.filter { it.subscriptionId == subscription.id } }
     val entryId = rememberSaveable(id, subscriptionId) { payment?.id ?: newId() }
     val currentDraft = unchangedEntryDraft(state, subscription.id)
-    val today = BeijingCalendar.today()
+    val today = state.businessToday()
     val originalChange = payment?.upgrade
     val linkedBundle = payment != null && state.isBundleAllocation(payment)
     var upgradeRequested by rememberSaveable(id) { mutableStateOf(originalChange != null) }

@@ -25,6 +25,7 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
             RecordKind.BACKUP_SETTINGS -> settings(setOf(BACKUP_ENABLED, BACKUP_INTERVAL, BACKUP_RETENTION, BACKUP_ENCRYPTED))
             RecordKind.PLAN_PRICE -> selectFacts { it is LedgerEventPayload.PlanPrice && it.recordKey() == record.id }
             RecordKind.REMINDER_SETTINGS -> settings(setOf(REMINDER_TIME, REMINDER_AFTER_EXPIRY))
+            RecordKind.BUSINESS_SETTINGS -> settings(setOf("business.timezone"))
         }
         financialFacts()
         dependencies()

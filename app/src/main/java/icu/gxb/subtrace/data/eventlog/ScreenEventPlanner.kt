@@ -57,6 +57,7 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         val reminder = target.reminderPolicy
         if (reminder.secondsOfDay != previousReminder.secondsOfDay) add(SettingSet(REMINDER_TIME, SettingValue.IntegerValue(reminder.secondsOfDay)))
         if (reminder.afterExpiry != previousReminder.afterExpiry) add(SettingSet(REMINDER_AFTER_EXPIRY, SettingValue.BooleanValue(reminder.afterExpiry)))
+        if (target.businessSettings != screen.businessSettings) add(SettingSet("business.timezone", SettingValue.TextValue(target.businessSettings.timezone)))
         applyMetadata(target)
         for ((id, subscription) in target.subscriptions) {
             val old = screen.subscriptions[id]

@@ -138,6 +138,7 @@ import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.data.eventlog.backupPolicy
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.BusinessSettings
 import icu.gxb.subtrace.domain.isInProgress
 import icu.gxb.subtrace.platform.ReminderDestination
 import icu.gxb.subtrace.platform.ReminderProof
@@ -358,7 +359,7 @@ internal fun SubTraceApp(
     val reminderPermission = rememberReminderPermission()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     val state by ledgerState.collectAsStateWithLifecycle()
-    val today = rememberBusinessDay()
+    val today = rememberBusinessDay((state?.businessSettings ?: BusinessSettings()).zone)
     val subscriptions = rememberNavBackStack(Screen(Page.SUBSCRIPTIONS))
     val bundles = rememberNavBackStack(Screen(Page.BUNDLES))
     val reports = rememberNavBackStack(Screen(Page.REPORTS))

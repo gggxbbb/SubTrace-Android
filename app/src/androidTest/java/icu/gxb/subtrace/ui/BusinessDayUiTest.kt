@@ -2,10 +2,12 @@ package icu.gxb.subtrace.ui
 
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -13,15 +15,20 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.BusinessSettings
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.newId
+import icu.gxb.subtrace.platform.rememberBusinessDay
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
@@ -30,6 +37,34 @@ import org.junit.Test
 class BusinessDayUiTest {
     @get:Rule val compose = createComposeRule()
     private val december31 = LocalDate.of(2026, 12, 31).toEpochDay()
+
+    @Test
+    fun businessTimezoneSelectionPersistsAndUpdatesTheCurrentBusinessDay() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        LedgerStore.open(context).use { store ->
+            val original = runBlocking { store.awaitState().businessSettings }
+            try {
+                runBlocking { store.update("时区验证初始化") { it.copy(businessSettings = BusinessSettings("Pacific/Kiritimati")) } }
+                compose.setContent {
+                    val state by store.state.collectAsStateWithLifecycle(initialValue = LedgerState())
+                    val scope = rememberCoroutineScope()
+                    val actions = remember { LedgerActions(store, scope, SnackbarHostState()) {} }
+                    androidx.compose.foundation.layout.Column {
+                        BusinessTimezoneSetting(state, actions)
+                        androidx.compose.material3.Text("今日 ${dateText(rememberBusinessDay(state.businessSettings.zone))}")
+                    }
+                }
+                awaitText("Pacific/Kiritimati")
+                compose.onNodeWithText("业务时区").performClick()
+                compose.onNodeWithText("搜索时区").performTextInput("America/Adak")
+                compose.onNode(hasText("America/Adak") and !hasSetTextAction()).performClick()
+                awaitText("今日 ${dateText(LocalDate.now(ZoneId.of("America/Adak")).toEpochDay())}")
+                org.junit.Assert.assertEquals(BusinessSettings("America/Adak"), runBlocking { store.awaitState().businessSettings })
+            } finally {
+                runBlocking { store.update("恢复原业务时区") { it.copy(businessSettings = original) } }
+            }
+        }
+    }
 
     @Test
     fun directoryAndSummaryUpdateWhileTheSamePageIsOpen() {

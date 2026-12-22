@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -94,6 +95,7 @@ import icu.gxb.subtrace.data.relatedPlanPayments
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BackupPolicy
 import icu.gxb.subtrace.domain.ReminderPolicy
+import icu.gxb.subtrace.domain.BusinessSettings
 import icu.gxb.subtrace.data.StagedBackup
 import icu.gxb.subtrace.data.AgeBackupFiles
 import icu.gxb.subtrace.data.BackupPassphraseRequired
@@ -102,7 +104,6 @@ import icu.gxb.subtrace.platform.AutomaticBackups
 import icu.gxb.subtrace.platform.BackupFailure
 import icu.gxb.subtrace.domain.FieldTemplate
 import icu.gxb.subtrace.domain.availableFieldTemplates
-import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundleReceipt
 import icu.gxb.subtrace.domain.FxSettings
@@ -131,11 +132,13 @@ import kotlinx.serialization.json.jsonObject
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRevisionId: String?,
                           openRevision: (String) -> Unit, openSnapshot: (Revision) -> Unit) {
+    val zone = LocalLedger.current.businessSettings.zone
     val history by actions.store.history.collectAsStateWithLifecycle(initialValue = null)
     val revisions = history
     if (revisions == null) {
@@ -183,8 +186,8 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
     }
     val names = remember(revisions) { historyNames(revisions) }
     val templatesByRevision = remember(revisions) { historyFieldTemplates(revisions) }
-    val searchIndex = remember(revisions, names, templatesByRevision) {
-        lazy { historySearchIndex(revisions, names, templatesByRevision) }
+    val searchIndex = remember(revisions, names, templatesByRevision, zone) {
+        lazy { historySearchIndex(revisions, names, templatesByRevision, zone) }
     }
     val terms = remember(query) { query.trim().split(Regex("\\s+")).filter(String::isNotEmpty) }
     var matches by remember(terms, searchIndex) { mutableStateOf<Set<String>?>(null) }
@@ -193,7 +196,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
             searchIndex.value.filterValues { words -> terms.all { words.contains(it, ignoreCase = true) } }.keys
         }
     }
-    val days = remember(revisions, selected, matches, terms) {
+    val days = remember(revisions, selected, matches, terms, zone) {
         val related = if (selected?.kind == RecordKind.PAYMENT) {
             val upgraded = revisions.asSequence().flatMap { it.changes }.filter { it.record.kind == RecordKind.PAYMENT }
                 .flatMap { sequenceOf(it.before, it.after).filterNotNull() }
@@ -203,7 +206,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
         revisions.mapNotNull { revision ->
             if (terms.isNotEmpty() && matches?.contains(revision.id) != true) return@mapNotNull null
             revision.changesFor(selected, related).takeIf { it.isNotEmpty() || selected == null }?.let { revision to it }
-        }.groupBy { (revision, _) -> HISTORY_DAY.format(Instant.ofEpochMilli(revision.occurredAt)) }
+        }.groupBy { (revision, _) -> HISTORY_DAY.withZone(zone).format(Instant.ofEpochMilli(revision.occurredAt)) }
     }
     if (revisions.isEmpty()) {
         EmptyPage("暂无修改记录", ImageVector.vectorResource(R.drawable.ic_history))
@@ -265,7 +268,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
                             shapes = ListItemDefaults.segmentedShapes(index, revisionsOfDay.size),
                             modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec())
                                 .semantics { stateDescription = if (expanded) "已展开" else "已收起" },
-                            supportingContent = { Text("${HISTORY_CLOCK.format(Instant.ofEpochMilli(revision.occurredAt))} · ${summarize(differences)}") },
+                            supportingContent = { Text("${HISTORY_CLOCK.withZone(zone).format(Instant.ofEpochMilli(revision.occurredAt))} · ${summarize(differences)}") },
                             trailingContent = { DisclosureArrow(expanded) }) {
                             Text(revision.description)
                         }
@@ -281,7 +284,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
                                         }
                                     }
                                     revisions.filter { it.action == RevisionAction.REVERT && it.restoredFrom == revision.id }.forEach { undo ->
-                                        TextButton(onClick = { openRevision(undo.id) }) { Text("撤销记录 · ${revisionTime(undo.occurredAt)}") }
+                                        TextButton(onClick = { openRevision(undo.id) }) { Text("撤销记录 · ${revisionTime(undo.occurredAt, zone)}") }
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         FilledTonalButton(enabled = !actions.busy, onClick = { revertingId = revision.id }) { Text("撤销此次操作") }
@@ -318,7 +321,7 @@ internal fun HistoryScreen(actions: LedgerActions, record: RecordRef?, initialRe
             title = { Text("恢复此版本") },
             text = {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    item { Text("恢复到 ${revisionTime(preview.revision.occurredAt)}，并保存为新的版本。") }
+                    item { Text("恢复到 ${revisionTime(preview.revision.occurredAt, zone)}，并保存为新的版本。") }
                     item { Text(summarize(preview.changes)) }
                     items(preview.changes, key = { "${it.record.kind}/${it.record.id}" }) {
                         HistoryDifference(it, names, templatesByRevision[preview.revision.id].orEmpty())
@@ -524,6 +527,7 @@ internal fun SettingsScreen(
 
     ScrollPage {
         ThemeSetting()
+        BusinessTimezoneSetting(state, actions)
         ReminderSettings(state, actions)
         ExchangeSettings(state, actions)
         PreferenceSection("账本与备份") {
@@ -636,6 +640,35 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Section(title)
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BusinessTimezoneSetting(state: LedgerState, actions: LedgerActions) {
+    var picking by rememberSaveable { mutableStateOf(false) }
+    PreferenceSection("日期与时间") {
+        SettingsAction("业务时区", 0, 1, value = state.businessSettings.timezone) { picking = true }
+    }
+    if (picking) {
+        var query by rememberSaveable { mutableStateOf("") }
+        val choices = remember(query) { ZoneId.getAvailableZoneIds().filter { it.contains(query.trim(), ignoreCase = true) }.sorted() }
+        AlertDialog(onDismissRequest = { picking = false }, title = { Text("业务时区") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("用于判断今日、权益日期及报表；已登记日期保持原值。")
+                LedgerSearchField(query, { query = it }, "搜索时区", Modifier.fillMaxWidth())
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    items(choices, key = { it }) { zone ->
+                        SegmentedListItem(selected = zone == state.businessSettings.timezone, onClick = {
+                            actions.update("修改业务时区") { it.copy(businessSettings = BusinessSettings(zone)) }
+                            picking = false
+                        }, shapes = ListItemDefaults.segmentedShapes(0, 1), colors = ListItemDefaults.colors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        )) { Text(zone) }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { picking = false }) { Text("取消") } })
     }
 }
 
@@ -822,6 +855,7 @@ internal fun RecordKind.title(): String = when (this) {
     RecordKind.FX_SETTINGS -> "主币与汇率设置"
     RecordKind.BACKUP_SETTINGS -> "自动备份设置"
     RecordKind.REMINDER_SETTINGS -> "提醒设置"
+    RecordKind.BUSINESS_SETTINGS -> "业务时区"
     RecordKind.PLAN_PRICE -> "套餐标准价"
     RecordKind.BUNDLE_RECEIPT -> "联合会员付款凭证"
 }
@@ -840,7 +874,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
-            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.PLAN_PRICE, RecordKind.REMINDER_SETTINGS -> Unit
+            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.PLAN_PRICE, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS -> Unit
         }
     }
 }
@@ -863,6 +897,7 @@ internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): 
         RecordKind.FX_SETTINGS -> Json.decodeFromString<FxSettings>(payload).baseCurrency
         RecordKind.BACKUP_SETTINGS -> "自动备份"
         RecordKind.REMINDER_SETTINGS -> "提醒设置"
+        RecordKind.BUSINESS_SETTINGS -> "业务时区"
         RecordKind.PLAN_PRICE -> Json.decodeFromString<PriceHistoryRecord>(payload).let { "${it.planName} · ${dateText(it.price.from.day.toEpochDay())}" }
         RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).bundle.name
     }
@@ -875,7 +910,7 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>,
         RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE -> setOf("名称")
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
         RecordKind.RATE -> setOf("币种")
-        RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.REMINDER_SETTINGS -> emptySet()
+        RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS -> emptySet()
         RecordKind.PLAN_PRICE -> setOf("套餐", "生效日")
         RecordKind.BUNDLE_RECEIPT -> setOf("名称")
     }
@@ -1000,6 +1035,7 @@ private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef
     RecordKind.REMINDER_SETTINGS -> Json.decodeFromString<ReminderPolicy>(payload).let {
         mapOf("提醒时间" to LocalTime.ofSecondOfDay(it.secondsOfDay.toLong()).toString(), "到期后提醒" to if (it.afterExpiry) "已启用" else "已关闭")
     }
+    RecordKind.BUSINESS_SETTINGS -> mapOf("业务时区" to Json.decodeFromString<BusinessSettings>(payload).timezone)
     RecordKind.PLAN_PRICE -> Json.decodeFromString<PriceHistoryRecord>(payload).let { record ->
         val price = record.price
         val original = when (val amount = price.amount) {
@@ -1029,10 +1065,10 @@ private fun historyMoney(money: Money): String = if (money.currency == money.ent
     "${money.currency} ${money.amount}（录入时 ${money.entryCurrency} ${money.entryBase}）"
 }
 
-internal fun revisionTime(epochMillis: Long): String = HISTORY_TIME.format(Instant.ofEpochMilli(epochMillis))
+internal fun revisionTime(epochMillis: Long, zone: ZoneId): String = HISTORY_TIME.withZone(zone).format(Instant.ofEpochMilli(epochMillis))
 
-private val HISTORY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(BeijingCalendar.zone)
-private val HISTORY_DAY = DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日").withZone(BeijingCalendar.zone)
-private val HISTORY_CLOCK = DateTimeFormatter.ofPattern("HH:mm").withZone(BeijingCalendar.zone)
+private val HISTORY_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+private val HISTORY_DAY = DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日")
+private val HISTORY_CLOCK = DateTimeFormatter.ofPattern("HH:mm")
 private const val JSONL_MEDIA_TYPE = "application/x-ndjson"
 private const val PROJECT_URL = "https://github.com/gggxbbb/SubTrace-Android"

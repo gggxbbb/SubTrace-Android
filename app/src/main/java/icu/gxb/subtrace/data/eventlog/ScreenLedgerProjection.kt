@@ -2,6 +2,7 @@ package icu.gxb.subtrace.data.eventlog
 
 import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.BookingTerms
+import icu.gxb.subtrace.domain.BusinessSettings
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundleMemberFact
 import icu.gxb.subtrace.domain.BundleReceipt
@@ -68,7 +69,7 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
         }.toMap()
         return LedgerState(subscriptions, payments, bundles, rates, fx, receipts,
             ledger.categories.values.associate { it.id.value to SubscriptionCategory(it.id.value, it.name) }, ledger.templates - domainFieldTemplate.id,
-            backupPolicy(ledger.settings), reminderPolicy(ledger.settings))
+            backupPolicy(ledger.settings), reminderPolicy(ledger.settings), BusinessSettings(ledger.timezone.id))
     }
 
     private fun subscription(record: LedgerSubscription): Subscription {

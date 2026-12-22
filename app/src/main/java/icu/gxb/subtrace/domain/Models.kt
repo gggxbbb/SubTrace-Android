@@ -157,4 +157,5 @@ data class LedgerState(
     val fieldTemplates: Map<String, FieldTemplate> = emptyMap(),
     val backupPolicy: BackupPolicy = BackupPolicy(),
     val reminderPolicy: ReminderPolicy = ReminderPolicy(),
+    val businessSettings: BusinessSettings = BusinessSettings(),
 )

@@ -44,6 +44,7 @@ import icu.gxb.subtrace.platform.newId
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -181,12 +182,52 @@ class SettingsFlowTest {
         val context = instrumentation.targetContext
         val resolver = context.contentResolver
         val device = UiDevice.getInstance(instrumentation)
+        val phase = InstrumentationRegistry.getArguments().getString("backupRebootPhase")
+        val fixture = context.getSharedPreferences("backup-reboot-test", android.content.Context.MODE_PRIVATE)
+        if (phase == "verify") {
+            val folder = requireNotNull(fixture.getString("folder", null))
+            val subscriptionId = requireNotNull(fixture.getString("subscription", null))
+            val initial = Json.decodeFromString<BackupPolicy>(requireNotNull(fixture.getString("initial", null)))
+            LedgerStore.open(context).use { store ->
+                try {
+                    val compiled = runBlocking { store.awaitCompiled() }
+                    val state = AutomaticBackups.state(context).value
+                    val directory = requireNotNull(state.directory)
+                    val receipt = requireNotNull(state.lastSuccess)
+                    assertEquals(folder, directory.name)
+                    assertEquals(fixture.getString("head", null), receipt.version.head)
+                    assertEquals(fixture.getString("uri", null), receipt.uri)
+                    assertEquals(compiled.facts.head?.value, receipt.version.head)
+                    assertTrue(AutomaticBackups.hasPermission(context, directory, compiled.facts.ledgerId.value))
+                    val manager = WorkManager.getInstance(context)
+                    val workId = requireNotNull(fixture.getString("work", null))
+                    assertTrue(manager.getWorkInfosForUniqueWork(AutomaticBackups.WORK).get().any { it.id.toString() == workId && !it.state.isFinished })
+                    val backup = runBlocking { store.readBackup(resolver, Uri.parse(receipt.uri)) }
+                    try { assertEquals(compiled.facts.facts, backup.eventBackup.compiled.facts.facts) }
+                    finally { store.discardBackup(backup) }
+                    assertEquals(BackupRun.Unchanged, runBlocking { AutomaticBackups.run(context, store, immediate = true) })
+                    val tree = Uri.parse(directory.uri)
+                    resolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    assertEquals(BackupRun.Failed(BackupFailure.DIRECTORY), runBlocking { AutomaticBackups.run(context, store, immediate = true) })
+                    assertEquals(receipt, AutomaticBackups.state(context).value.lastSuccess)
+                } finally {
+                    runBlocking {
+                        AutomaticBackups.revokeDirectory(context)
+                        store.update("清理重启备份验收订阅") { it.copy(subscriptions = it.subscriptions - subscriptionId, backupPolicy = initial) }
+                    }
+                    device.executeShellCommand("rm -r -- /sdcard/Documents/$folder")
+                    check(fixture.edit().clear().commit())
+                }
+            }
+            return
+        }
         val folder = "SubTraceBackupTest-${newId().take(8)}"
         val path = "/sdcard/Documents/$folder"
         device.executeShellCommand("mkdir -p $path")
         LedgerStore.open(context).use { store ->
             val initial = runBlocking { store.state.first().backupPolicy }
             val subscription = Subscription(newId(), "自动备份验收 ${newId().take(8)}", startDay = BeijingCalendar.today())
+            var preserveForReboot = false
             try {
                 runBlocking { store.update("设置备份验收间隔") { it.copy(backupPolicy = BackupPolicy(intervalDays = 3, retention = 1)) } }
                 openSettings()
@@ -228,6 +269,12 @@ class SettingsFlowTest {
                 assertEquals("立即备份失败原因：${backupState.failure}", null, backupState.failure)
                 val first = requireNotNull(backupState.lastSuccess)
                 assertEquals(1, documentsCount())
+                val firstName = requireNotNull(resolver.query(Uri.parse(first.uri), arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)).use {
+                    assertTrue(it.moveToFirst())
+                    it.getString(0)
+                }
+                assertTrue(firstName.endsWith(".jsonl"))
+                assertTrue(!firstName.contains(".pending"))
                 assertEquals(BackupRun.Unchanged, runBlocking { AutomaticBackups.run(context, store, immediate = true) })
                 assertEquals(1, documentsCount())
                 runBlocking { store.update("登记自动备份测试订阅") { it.copy(subscriptions = it.subscriptions + (subscription.id to subscription),
@@ -248,6 +295,15 @@ class SettingsFlowTest {
                 } finally { store.discardBackup(backup) }
                 compose.activityRule.scenario.recreate()
                 compose.waitUntil(15_000) { AutomaticBackups.hasPermission(context, AutomaticBackups.state(context).value.directory, ledgerId) }
+                if (phase == "prepare") {
+                    compose.waitUntil(15_000) { manager.getWorkInfosForUniqueWork(AutomaticBackups.WORK).get().any { !it.state.isFinished } }
+                    val workId = manager.getWorkInfosForUniqueWork(AutomaticBackups.WORK).get().single { !it.state.isFinished }.id
+                    check(fixture.edit().putString("folder", folder).putString("subscription", subscription.id)
+                        .putString("initial", Json.encodeToString(initial)).putString("head", latest.version.head)
+                        .putString("uri", latest.uri).putString("work", workId.toString()).commit())
+                    preserveForReboot = true
+                    return
+                }
                 resolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 val failure = runBlocking { AutomaticBackups.run(context, store, immediate = true) }
                 assertEquals(BackupRun.Failed(BackupFailure.DIRECTORY), failure)
@@ -255,11 +311,13 @@ class SettingsFlowTest {
                 runBlocking { AutomaticBackups.revokeDirectory(context) }
                 assertEquals(null, AutomaticBackups.state(context).value.directory)
             } finally {
-                runBlocking {
-                    AutomaticBackups.revokeDirectory(context)
-                    store.update("清理自动备份验收订阅") { it.copy(subscriptions = it.subscriptions - subscription.id, backupPolicy = initial) }
+                if (!preserveForReboot) {
+                    runBlocking {
+                        AutomaticBackups.revokeDirectory(context)
+                        store.update("清理自动备份验收订阅") { it.copy(subscriptions = it.subscriptions - subscription.id, backupPolicy = initial) }
+                    }
+                    device.executeShellCommand("rm -r -- $path")
                 }
-                device.executeShellCommand("rm -r -- $path")
             }
         }
     }

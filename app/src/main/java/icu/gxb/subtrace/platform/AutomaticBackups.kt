@@ -14,6 +14,7 @@ import icu.gxb.subtrace.data.BackupVerificationException
 import icu.gxb.subtrace.data.BackupVersion
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.data.StagedBackup
+import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.data.eventlog.backupPolicy
 import icu.gxb.subtrace.domain.BackupPolicy
 import java.io.FileNotFoundException
@@ -171,7 +172,9 @@ internal object AutomaticBackups {
                 it.version.head == compiled.facts.head?.value }.maxByOrNull { it.savedAt }
             try {
                 if (matching != null && isReadable(app, matching)) {
-                    save(app, state.copy(lastAttemptAt = at, failure = null))
+                    val last = state.lastSuccess?.takeIf { it.version.ledgerId == matching.version.ledgerId &&
+                        it.version.head == matching.version.head && it.savedAt >= matching.savedAt } ?: matching
+                    save(app, state.copy(lastSuccess = last, lastAttemptAt = at, failure = null))
                     return@withLock BackupRun.Unchanged
                 }
                 currentCoroutineContext().ensureActive()
@@ -186,7 +189,9 @@ internal object AutomaticBackups {
                     val previous = flow(app).value
                     val verified = previous.copy(lastSuccess = receipt, managed = previous.managed + receipt, lastAttemptAt = at, failure = null)
                     save(app, verified)
-                    val retained = retain(app, verified, receipt, policy.retention)
+                    val current = (store.repositoryStatus.value as? RepositoryState.Ready)?.ledger
+                    if (current == null || current.facts.ledgerId.value != receipt.version.ledgerId) return@withLock BackupRun.Saved(receipt, false)
+                    val retained = retain(app, verified, receipt, backupPolicy(current.settings).retention)
                     save(app, retained)
                     BackupRun.Saved(receipt, retained.failure == BackupFailure.RETENTION)
                 } finally { store.discardBackup(staged) }
@@ -204,12 +209,23 @@ internal object AutomaticBackups {
         val resolver = app.contentResolver
         val tree = Uri.parse(directory.uri)
         val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        val uri = DocumentsContract.createDocument(resolver, root, MIME, staged.version.filename(automatic = true))
+        val filename = staged.version.filename(automatic = true)
+        // Android 的本机存储提供方采用同目录文件重命名。
+        val local = tree.authority == "com.android.externalstorage.documents"
+        var uri = DocumentsContract.createDocument(resolver, root, MIME, if (local) "$filename.pending" else filename)
             ?: throw IOException("无法创建备份文件")
         var verified = false
         try {
             val version = store.writeBackup(staged, resolver, uri)
             currentCoroutineContext().ensureActive()
+            if (local) {
+                val flags = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getInt(0) else 0
+                } ?: 0
+                if (flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME == 0) throw IOException("本机存储不支持备份文件重命名")
+                uri = DocumentsContract.renameDocument(resolver, uri, filename) ?: throw IOException("无法发布备份文件")
+                BackupDocuments.verify(resolver, uri, version.proof)
+            }
             verified = true
             return BackupReceipt(version, uri.toString(), directory.uri, System.currentTimeMillis())
         } finally {

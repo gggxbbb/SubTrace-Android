@@ -189,6 +189,9 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     val upgrading = upgradeRequested || (lifetime && sources.isNotEmpty())
     var sourceKey by rememberSaveable(id) { mutableStateOf(originalChange?.sourcePaymentId ?: "".takeIf { originalChange != null }) }
     val selected = sources.singleOrNull() ?: sources.firstOrNull { (it.paymentId ?: "") == sourceKey }
+    var additionalSourceKeys by rememberSaveable(id) { mutableStateOf(ArrayList(originalChange?.additionalSources.orEmpty())) }
+    val additionalOptions = sources.filter { it.paymentId != null && it.paymentId != selected?.paymentId }
+    val additionalSources = additionalSourceKeys.filter { key -> additionalOptions.any { it.paymentId == key } }
     val periods = remember(subscription, related) { PlanPeriods(subscription, related) }
     val originalPlanName = payment?.let(periods::explicitName).orEmpty()
     val ordinaryPlan = payment?.let(periods::name) ?: periods.currentPlan(start).name
@@ -243,6 +246,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         !upgrading -> null
         sources.isEmpty() -> "升级日没有可折算的权益，请核对服务开始日期"
         selected == null -> "请选择商户收回的旧权益"
+        additionalSources.size != additionalSourceKeys.size -> "部分旧权益无法在该日期折算，请重新选择"
         previousPlan.isBlank() -> "请填写原套餐名称"
         else -> null
     }
@@ -301,7 +305,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     state.money(it, creditCurrency, creditBase, previousCredit)
                 }, method, creditDays.takeIf { dayCredit }, referencePrice.takeIf { dayCredit && it.isNotBlank() }?.let {
                     state.money(it, referenceCurrency, referenceBase, previousReference)
-                }, dayCredit && resetRenewalAnchor, originalChange?.additionalSources.orEmpty().takeIf { selected.paymentId == originalChange?.sourcePaymentId }.orEmpty())
+                }, dayCredit && resetRenewalAnchor, additionalSources)
         } else null
         val recordedPaidDay = if (dayCredit && onlyCompensatedDuration && amount.isBlank() || onlyExpiry) null else paidDay ?: paymentDate.takeUnless { lifetime && amount.isBlank() }
         return Payment(entryId, subscription.id, recordedPaidDay, start, selectedEnd,
@@ -314,7 +318,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
     GuardFormBack(id, actions.busy, back, amount, currency, base, refund, refundCurrency, refundBase, source, note,
         paidDay, startOverride, endOverride, termUnit, termCount, upgradeRequested, sourceKey, previousPlanOverride, nextPlan,
         credit, creditCurrency, creditBase, invoice, lifetime, refundDay, compensationMethod, compensatedDays, referencePrice, referenceCurrency,
-        referenceBase, resetRenewalAnchor, onlyCompensatedDuration)
+        referenceBase, resetRenewalAnchor, onlyCompensatedDuration, additionalSourceKeys)
     var review by remember(id) { mutableStateOf<Pair<PlanChangePreview, String>?>(null) }
     fun commit(preview: PlanChangePreview) {
         val text = when {
@@ -360,9 +364,22 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     if (sources.size > 1) SelectField("折算哪一笔权益", selected, sources,
                         { option -> option?.let { "${it.planName} · ${dateText(it.startDay)} 至 ${dateText(it.endDay)}" } ?: "选择旧权益" }) {
                         sourceKey = it?.paymentId.orEmpty()
+                        additionalSourceKeys = ArrayList(additionalSourceKeys.filterNot { key -> key == it?.paymentId })
                         previousPlanOverride = null
                     }
                     if (selected != null && previousPlan.isNotBlank()) DetailLine("原套餐", previousPlan)
+                    if (selected != null && additionalOptions.isNotEmpty()) {
+                        Text("同时交回的其他权益", style = MaterialTheme.typography.labelLarge)
+                        for (option in additionalOptions) {
+                            val key = requireNotNull(option.paymentId)
+                            FilterChip(key in additionalSourceKeys, onClick = {
+                                additionalSourceKeys = ArrayList(if (key in additionalSourceKeys) additionalSourceKeys - key else additionalSourceKeys + key)
+                            }, label = { Text("${option.planName} · ${dateText(option.startDay)} 至 ${dateText(option.endDay)}") })
+                        }
+                    }
+                    if (additionalSources.size != additionalSourceKeys.size) {
+                        TextButton(onClick = { additionalSourceKeys = ArrayList(additionalSources) }) { Text("移除不可用权益") }
+                    }
                     if (submitted && sourceError != null) Column(errors.field("upgradeSource")) { SubscriptionFieldError(sourceError) }
                     TextField("新套餐名称", nextPlan, { nextPlan = it }, error = planError.takeIf { submitted }, modifier = errors.field("plan"))
                 }

@@ -1,5 +1,6 @@
 package icu.gxb.subtrace.data.eventlog
 
+import icu.gxb.subtrace.data.removePaymentWithUpgrades
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BundlePart
@@ -92,6 +93,28 @@ class ScreenEventPlannerTest {
             .setScale(2, java.math.RoundingMode.HALF_UP).toPlainString())
         val extended = LedgerQueries(compiled).report(day + 365, day + 425).amortized
         assertEquals(0, upgrade.transferred.known.compareTo(extended.known))
+    }
+
+    @Test fun changeCanSurrenderCurrentAndPrepaidRightsAndTracksBothDependencies() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("multiple-sources.jsonl"), LedgerId(newId()))
+        repository.open()
+        val subscription = Subscription(newId(), "影音", startDay = day, mode = TrackingMode.MANUAL)
+        val first = Payment(newId(), subscription.id, day - 10, day - 10, day + 10, Money("100", "CNY"), planName = "Lite")
+        val prepaid = Payment(newId(), subscription.id, day - 1, day + 10, day + 30, Money("100", "CNY"), planName = "Lite")
+        commit(repository, state(repository).copy(subscriptions = mapOf(subscription.id to subscription),
+            payments = listOf(first, prepaid).associateBy(Payment::id)))
+        val target = Payment(newId(), subscription.id, day, day, day + 30, Money("200", "CNY"), planName = "Pro",
+            upgrade = PlanUpgrade(first.id, "Lite", Money("130", "CNY"), additionalSources = listOf(prepaid.id)))
+        commit(repository, state(repository).savePayment(target, null))
+        val result = ready(repository).upgrades.single()
+        assertEquals(0, result.remaining.known.compareTo("150".toBigDecimal()))
+        assertEquals(0, result.transferred.known.compareTo("130".toBigDecimal()))
+        assertEquals(0, result.loss.known.compareTo("20".toBigDecimal()))
+        assertEquals(target.upgrade, state(repository).payments.getValue(target.id).upgrade)
+        val removal = state(repository).removePaymentWithUpgrades(prepaid.id)
+        assertEquals(setOf(first.id), removal.payments.keys)
+        commit(repository, removal)
+        assertTrue(ready(repository).upgrades.isEmpty())
     }
 
     @Test fun historicalRateSurvivesDisplayCurrencySwitchAndRateRemoval() = runBlocking {

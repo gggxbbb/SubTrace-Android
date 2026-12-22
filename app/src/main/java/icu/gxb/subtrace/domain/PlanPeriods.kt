@@ -50,7 +50,7 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
     fun enteredEnd(): Long? = subscription.expiryDay?.let { minOf(it, successor[null]?.startDay ?: it) }
 
     fun explicitName(payment: Payment): String? = payment.planName
-        ?: successor[payment.id]?.upgrade?.previousPlan?.takeUnless { it == subscription.name }
+        ?: successor[payment.id]?.upgrade?.takeIf { it.sourcePaymentId == payment.id }?.previousPlan?.takeUnless { it == subscription.name }
 
     fun name(payment: Payment): String = explicitName(payment) ?: subscription.name
 

@@ -15,9 +15,11 @@ internal fun relatedPlanPayments(
 ): Set<String> {
     val edges = mutableMapOf<String, MutableSet<String>>()
     for (payment in payments) {
-        val source = payment.upgrade?.sourcePaymentId ?: continue
-        edges.getOrPut(source) { mutableSetOf() }.add(payment.id)
-        if (includeSources) edges.getOrPut(payment.id) { mutableSetOf() }.add(source)
+        val change = payment.upgrade ?: continue
+        for (source in listOfNotNull(change.sourcePaymentId) + change.additionalSources) {
+            edges.getOrPut(source) { mutableSetOf() }.add(payment.id)
+            if (includeSources) edges.getOrPut(payment.id) { mutableSetOf() }.add(source)
+        }
     }
     val seen = seeds.toMutableSet()
     val pending = ArrayDeque(seeds)
@@ -140,7 +142,9 @@ internal fun LedgerState.previewBundleChange(
         .mapTo(mutableSetOf(), Payment::id)
     fun change(current: LedgerState): LedgerState {
         val detached = if (removed.isEmpty()) current else current.copy(payments = current.payments.mapValues { (_, payment) ->
-            if (payment.upgrade?.sourcePaymentId in removed) payment.copy(upgrade = null) else payment
+            val change = payment.upgrade
+            if (change != null && (change.sourcePaymentId in removed || change.additionalSources.any { it in removed }))
+                payment.copy(upgrade = null) else payment
         })
         return Billing.retainReceiptFacts(transform(detached))
     }

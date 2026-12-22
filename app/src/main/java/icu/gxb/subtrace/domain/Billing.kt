@@ -141,7 +141,7 @@ object Billing {
             val shiftedEnd = endDay + (requireNotNull(payment.endDay) - payment.startDay)
             require(!payment.onlyExpiry || payment.startDay == endDay) { "仅记录到期日的权益没有可顺延的购买期限" }
             require(payment.startDay == endDay || (payment.upgrade == null &&
-                ordered.none { it.upgrade?.sourcePaymentId == payment.id })) { "请在套餐变更中调整关联的服务日期" }
+                ordered.none { it.upgrade?.let { change -> change.sourcePaymentId == payment.id || payment.id in change.additionalSources } == true })) { "请在套餐变更中调整关联的服务日期" }
             updated[payment.id] = payment.copy(startDay = endDay, endDay = shiftedEnd)
             endDay = shiftedEnd
         }

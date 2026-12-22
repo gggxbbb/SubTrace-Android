@@ -16,15 +16,15 @@ import kotlinx.serialization.Serializable
 internal data class DocumentProof(val bytes: Long, val sha256: String)
 
 @Serializable
-internal data class BackupVersion(val ledgerId: String, val head: String, val commitHash: String, val proof: DocumentProof) {
+internal data class BackupVersion(val ledgerId: String, val head: String, val commitHash: String, val proof: DocumentProof, val encrypted: Boolean = false) {
     fun filename(automatic: Boolean = false): String {
         val time = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
         val mode = if (automatic) "auto" else "backup"
-        return "SubTrace-$mode-$time-${ledgerId.take(8)}-${head.take(8)}-${newId().takeLast(8)}.jsonl"
+        return "SubTrace-$mode-$time-${ledgerId.take(8)}-${head.take(8)}-${newId().takeLast(8)}.jsonl" + if (encrypted) ".age" else ""
     }
 }
 
-internal data class StagedBackup(val snapshot: EventBackup, val version: BackupVersion)
+internal data class StagedBackup(val snapshot: EventBackup, val version: BackupVersion, val content: File = snapshot.file)
 
 internal class BackupVerificationException : IOException("备份文件读回校验失败")
 

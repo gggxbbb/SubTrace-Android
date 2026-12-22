@@ -1,5 +1,6 @@
 package icu.gxb.subtrace.data
 
+import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import icu.gxb.subtrace.domain.Billing
@@ -51,6 +52,37 @@ class LedgerStoreTest {
         }
         assertTrue(path.resolve("ledger.jsonl").isFile)
         LedgerStore.openJournal(path, writer).use { assertEquals(final, it.snapshot.first()) }
+    }
+
+    @Test
+    fun encryptedBackupVerifiesAndRestoresExactCompiledHistory() = runBlocking {
+        val path = directory()
+        val writer = newId()
+        val password = "encrypted backup android validation"
+        LedgerStore.openJournal(path, writer).use { ledger ->
+            val subscription = subscription("加密备份验收")
+            ledger.update("登记订阅") { it.copy(subscriptions = mapOf(subscription.id to subscription)) }
+            val original = ledger.awaitCompiled()
+            val staged = ledger.stageBackup(password)
+            val file = File(path, staged.version.filename())
+            val uri = Uri.fromFile(file)
+            try {
+                assertTrue(staged.version.encrypted)
+                assertTrue(staged.version.filename().endsWith(".jsonl.age"))
+                assertEquals(staged.version, ledger.writeBackup(staged, context.contentResolver, uri))
+                assertTrue(file.inputStream().buffered().use(AgeBackupFiles::isEncrypted))
+                assertTrue(runCatching { ledger.readBackup(context.contentResolver, uri) }.exceptionOrNull() is BackupPassphraseRequired)
+                assertTrue(runCatching { ledger.readBackup(context.contentResolver, uri, "incorrect") }.isFailure)
+                val restored = ledger.readBackup(context.contentResolver, uri, password)
+                try {
+                    assertEquals(original.facts.head?.value, restored.headId)
+                    assertEquals(original.facts.facts, restored.eventBackup.compiled.facts.facts)
+                } finally { ledger.discardBackup(restored) }
+            } finally {
+                ledger.discardBackup(staged)
+                file.delete()
+            }
+        }
     }
 
     @Test

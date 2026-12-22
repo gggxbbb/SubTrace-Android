@@ -213,31 +213,48 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         try { backup.file.readText() } finally { discard(backup) }
     }
 
-    suspend fun stageBackup(): StagedBackup = withContext(Dispatchers.IO) {
+    suspend fun stageBackup(passphrase: String? = null): StagedBackup = withContext(Dispatchers.IO) {
         val backup = repository.exportBackup(File(scratch, "${newId()}.jsonl"))
+        var content = backup.file
         try {
             val inspection = backup.inspection
+            if (passphrase != null) content = AgeBackupFiles.encrypt(backup.file, passphrase, scratch)
             StagedBackup(backup, BackupVersion(inspection.header.ledgerId, requireNotNull(inspection.head), inspection.lastCommittedHash,
-                BackupDocuments.proof(backup.file)))
+                BackupDocuments.proof(content), encrypted = passphrase != null), content)
         } catch (error: Exception) {
+            if (content != backup.file) content.delete()
             discard(backup)
             throw error
         }
     }
 
     suspend fun writeBackup(staged: StagedBackup, resolver: ContentResolver, uri: Uri): BackupVersion = withContext(Dispatchers.IO) {
-        BackupDocuments.write(resolver, uri, staged.snapshot.file, staged.version.proof)
+        BackupDocuments.write(resolver, uri, staged.content, staged.version.proof)
         staged.version
     }
 
     suspend fun exportBackup(resolver: ContentResolver, uri: Uri): BackupVersion {
         val staged = stageBackup()
-        return try { writeBackup(staged, resolver, uri) } finally { discard(staged.snapshot) }
+        return try { writeBackup(staged, resolver, uri) } finally { discard(staged) }
     }
 
-    suspend fun readBackup(resolver: ContentResolver, uri: Uri): LedgerBackup = withContext(Dispatchers.IO) {
-        val backup = requireNotNull(resolver.openInputStream(uri)) { "无法读取备份文件" }.use {
-            repository.readBackup(it, scratch)
+    fun discard(staged: StagedBackup) {
+        if (staged.content != staged.snapshot.file) staged.content.delete()
+        discard(staged.snapshot)
+    }
+
+    suspend fun readBackup(resolver: ContentResolver, uri: Uri, passphrase: String? = null): LedgerBackup = withContext(Dispatchers.IO) {
+        val backup = requireNotNull(resolver.openInputStream(uri)) { "无法读取备份文件" }.buffered().use { input ->
+            if (!AgeBackupFiles.isEncrypted(input)) repository.readBackup(input, scratch)
+            else {
+                val decrypted = AgeBackupFiles.decrypt(input, passphrase, scratch)
+                try { LedgerBackupFiles.inspect(decrypted) }
+                catch (error: Exception) {
+                    decrypted.delete()
+                    File(scratch, ".${decrypted.name}.lock").delete()
+                    throw error
+                }
+            }
         }
         LedgerBackup(backup)
     }

@@ -86,7 +86,7 @@ SubTrace-Android/
 
 ## 本地构建与测试
 
-构建项目需要 **JDK 17**、**Android SDK 37** 以及仓库提供的 Gradle Wrapper。
+构建项目需要 **JDK 17**、**Android SDK 37**、**Android NDK 29.0.14206865**、**Go 1.26.5** 以及仓库提供的 Gradle Wrapper。
 
 在 Windows（PowerShell）下运行：
 

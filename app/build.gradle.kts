@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -16,6 +17,7 @@ fun signingValue(name: String): String? = providers.environmentVariable(name).or
 
 val appVersionName = providers.gradleProperty("subtrace.versionName").get()
 val appVersionCode = providers.gradleProperty("subtrace.versionCode").get().toInt()
+val ageNdkVersion = "29.0.14206865"
 val semVer = Regex(
     """^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$"""
 )
@@ -26,6 +28,7 @@ version = appVersionName
 android {
     namespace = "icu.gxb.subtrace"
     compileSdk { version = release(37) }
+    ndkVersion = ageNdkVersion
 
     defaultConfig {
         applicationId = "icu.gxb.subtrace"
@@ -68,6 +71,37 @@ baselineProfile {
     filter { include("icu.gxb.subtrace.**") }
 }
 
+val ageDirectory = rootProject.layout.projectDirectory.dir("agebridge")
+val ageBuildDirectory = ageDirectory.dir("build")
+val ageToolDirectory = ageBuildDirectory.dir("tools")
+val windowsHost = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+val gobind = ageToolDirectory.file(if (windowsHost) "gobind.exe" else "gobind")
+val ageAar = ageBuildDirectory.file("backupage.aar")
+val ageSdk = androidComponents.sdkComponents.sdkDirectory
+val buildAgeBindingTool by tasks.registering(Exec::class) {
+    workingDir(ageDirectory)
+    inputs.files(ageDirectory.file("go.mod"), ageDirectory.file("go.sum"))
+    outputs.file(gobind)
+    commandLine("go", "build", "-o", gobind.asFile.absolutePath, "golang.org/x/mobile/cmd/gobind")
+    doFirst { ageToolDirectory.asFile.mkdirs() }
+}
+val buildAgeLibrary by tasks.registering(Exec::class) {
+    dependsOn(buildAgeBindingTool)
+    workingDir(ageDirectory)
+    inputs.files(ageDirectory.file("backupage.go"), ageDirectory.file("go.mod"), ageDirectory.file("go.sum"), gobind)
+    inputs.property("ndkVersion", ageNdkVersion)
+    inputs.property("androidApi", 26)
+    outputs.file(ageAar)
+    commandLine("go", "tool", "gomobile", "bind", "-target", "android", "-androidapi", "26",
+        "-javapkg", "icu.gxb.subtrace.crypto", "-o", ageAar.asFile.absolutePath, ".")
+    doFirst {
+        val sdk = ageSdk.get().asFile
+        environment("ANDROID_HOME", sdk.absolutePath)
+        environment("ANDROID_NDK_HOME", sdk.resolve("ndk/$ageNdkVersion").absolutePath)
+        environment("PATH", ageToolDirectory.asFile.absolutePath + File.pathSeparator + System.getenv("PATH"))
+    }
+}
+
 dependencies {
     baselineProfile(project(":baselineprofile"))
     implementation(platform(libs.compose.bom))
@@ -91,6 +125,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.immutable.collections)
     implementation(libs.uuid.creator)
+    implementation(files(ageAar).builtBy(buildAgeLibrary))
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.compose.bom))

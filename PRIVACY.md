@@ -43,7 +43,7 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
 2. **通知权限（`POST_NOTIFICATIONS`，可选）**  
    仅用于通过 Android 本地后台任务（WorkManager）在您的设备上按计划发送订阅到期提醒。本应用不使用任何远程推送服务（如 FCM）。
 3. **系统图片选择器与文件选择器（Photo Picker / SAF）**  
-   当您为订阅挑选自定义图片，或手动导出/导入 JSON 账本备份与 CSV 报表时，本应用仅通过 Android 系统原生选择器访问您明确指定的单个图片或文件，不申请广泛的文件存储读写权限。
+   当您为订阅挑选自定义图片，或手动导出及导入 JSONL 账本备份与 CSV 报表时，本应用通过 Android 系统选择器访问您明确指定的图片或文件。定时备份需要您主动授权一个目录，应用在该目录内创建及验证备份，并按您设置的保留数量清理此前由本应用创建且已经验证的备份。您可以关闭定时备份或撤销目录授权。应用无需申请广泛的文件存储读写权限。
 4. **网络访问权限（`INTERNET`，仅用于可选的外币汇率获取）**  
    - **默认离线**：如果您不使用外币汇率获取功能（未手动点击获取报价，且未为外币开启“每日自动更新”），SubTrace 不会发起任何网络请求，可完全离线运行。
    - **触发条件与请求内容**：仅当您主动获取汇率或为外币启用自动更新时，应用才会向默认公共汇率接口（[ExchangeRate-API](https://www.exchangerate-api.com)，`https://open.er-api.com/v6/latest/{base}`）或您自行填写的自定义 HTTPS 接口发起标准 HTTPS `GET` 请求。请求中仅包含三位基准币种代码（例如 `CNY`、`USD`），**不包含任何个人信息、订阅内容、账号信息或设备标识符**。
@@ -55,7 +55,7 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
 - **疑似凭据检查**　应用未对账本额外加密。请勿保存密码、私钥、API 密钥或恢复码。应用在本机检查手工输入、导入的备份和将要写回的历史记录，发现疑似凭据时要求再次确认。已经保存的内容可能保留在账本历史和导出的备份中。
 - **禁用自动云备份与自动迁移**：本应用显式禁用了 Android 系统自动云备份（`allowBackup="false"`）及设备间自动数据提取规则（`data_extraction_rules.xml`），防止您的账本数据在未经您主动操作的情况下被自动同步至云端。
 - **传输加密**：可选的汇率获取功能强制要求使用 HTTPS（TLS）加密传输，应用会拒绝非 HTTPS 的接口地址。
-- **手动导出文件的安全提示**：您通过系统文件选择器导出的 JSONL 备份文件与 CSV 报表文件为未加密的明文文件，其存储位置与分享行为完全由您控制，请妥善保管您导出的文件。
+- **备份与导出文件的安全提示**：JSONL 账本备份与 CSV 报表为明文文件。备份包含已提交的账本历史。手动导出和定时备份均写入您授权的位置。如果您选择由云盘提供方管理的目录，提供方可能按其设置同步备份文件。请妥善保管备份和导出文件。
 
 ### 6. 数据保留与删除政策
 
@@ -64,7 +64,7 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
 - **如何删除全部数据**：
   - 您可随时在应用内编辑或删除单条订阅记录及关联信息；
   - 如需彻底删除应用在本地保存的全部数据，请前往 Android **系统设置 > 应用 > SubTrace > 存储和缓存 > 清除存储空间**，或直接卸载 SubTrace；
-  - 您手动导出至设备存储或云盘的账本备份文件与 CSV 文件独立于应用私有目录，需由您自行管理或删除。
+  - 存放在设备共享存储或云盘的手动导出文件和定时备份独立于应用私有目录。定时备份在下一份备份写入并校验成功后，按照您设置的数量清理本应用此前创建且已经验证的旧备份。您也可以自行管理或删除这些文件。
 
 ### 7. 儿童隐私
 
@@ -127,7 +127,7 @@ SubTrace follows the principle of least privilege and uses the following Android
 2. **Notifications (`POST_NOTIFICATIONS`, Optional)**  
    Used solely to deliver locally scheduled subscription renewal reminders via Android WorkManager. No remote push notification service (such as FCM) is used.
 3. **System Photo Picker & Document Picker (Photo Picker / SAF)**  
-   When selecting a custom subscription icon or manually exporting/importing JSONL backups and CSV reports, SubTrace uses Android's native system pickers to access only the specific image or file you explicitly choose, without requesting broad storage permissions.
+   When selecting a custom subscription icon or manually exporting or importing JSONL backups and CSV reports, SubTrace uses Android's system pickers to access the image or file you choose. Scheduled backups require you to authorize a specific directory. In that directory, the app creates and verifies backups and removes older verified backups it created according to your retention setting. You can disable scheduled backups or revoke directory access. The app requires no broad storage permissions.
 4. **Internet Access (`INTERNET`, Optional Exchange Rate Fetching Only)**  
    - **Offline by Default:** If you do not manually fetch exchange rates and do not enable daily automatic updates for foreign currencies, SubTrace makes no network requests and operates completely offline.
    - **What Is Sent:** Only when you explicitly fetch quotes or enable automatic daily updates for a foreign currency does the app send a standard HTTPS `GET` request to the default public exchange rate provider ([ExchangeRate-API](https://www.exchangerate-api.com), `https://open.er-api.com/v6/latest/{base}`) or a custom HTTPS URL configured by you. The request contains only the 3-letter base currency code (e.g., `CNY`, `USD`) and **includes no personal information, subscription records, account info, or device identifiers**.
@@ -139,7 +139,7 @@ SubTrace follows the principle of least privilege and uses the following Android
 - **Suspected credentials.** SubTrace adds no encryption to the local ledger. Please avoid saving passwords, private keys, API keys, or recovery codes. The app checks manual input, imported backups, and data being written back from history on your device. It asks you to confirm any suspected credentials. Saved content may remain in ledger history and exported backups.
 - **Cloud Backup & Auto-Transfer Disabled:** Android Auto Backup (`allowBackup="false"`) and automatic device-to-device data extraction (`data_extraction_rules.xml`) are explicitly disabled so your ledger data is not automatically synced to cloud storage without your action.
 - **Encryption in Transit:** Optional exchange rate requests strictly enforce HTTPS (TLS); non-HTTPS URLs are rejected by the app.
-- **User-Exported Files:** JSONL backups and CSV reports you manually export via the system document picker are unencrypted plain-text files saved to locations you choose. Please store and share exported files securely.
+- **Backup and Export Files:** JSONL ledger backups and CSV reports are plain-text files. Backups contain the committed ledger history. Manual exports and scheduled backups are written to locations you authorize. If you choose a directory managed by a cloud storage provider, that provider may synchronize the backup files according to its settings. Please store backup and export files securely.
 
 ### 6. Data Retention & Deletion Policy
 
@@ -148,7 +148,7 @@ SubTrace follows the principle of least privilege and uses the following Android
 - **How to Delete Your Data:**
   - You can edit or delete individual subscription entries inside the app at any time.
   - To permanently delete all app-managed local data, go to Android **Settings > Apps > SubTrace > Storage & cache > Clear storage**, or uninstall SubTrace.
-  - Any ledger backup or CSV files you export to external storage or cloud drives remain independent of the app's private storage and can be managed or deleted directly by you.
+  - Manually exported files and scheduled backups in shared device storage or cloud drives remain independent of the app's private storage. After a new scheduled backup is written and verified, older verified files created by the app are removed according to your retention setting. You can also manage or delete these files yourself.
 
 ### 7. Children's Privacy
 

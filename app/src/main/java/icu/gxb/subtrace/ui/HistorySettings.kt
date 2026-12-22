@@ -89,6 +89,9 @@ import icu.gxb.subtrace.data.Revision
 import icu.gxb.subtrace.data.RevisionAction
 import icu.gxb.subtrace.data.relatedPlanPayments
 import icu.gxb.subtrace.domain.Billing
+import icu.gxb.subtrace.domain.BackupPolicy
+import icu.gxb.subtrace.data.StagedBackup
+import icu.gxb.subtrace.platform.AutomaticBackups
 import icu.gxb.subtrace.domain.FieldTemplate
 import icu.gxb.subtrace.domain.availableFieldTemplates
 import icu.gxb.subtrace.platform.BeijingCalendar
@@ -375,6 +378,8 @@ internal class PendingImport {
     var preview by mutableStateOf<ImportPreview?>(null)
         private set
     var safetySaved by mutableStateOf(false)
+    var manualExport by mutableStateOf<StagedBackup?>(null)
+    var manualExportLaunched by mutableStateOf(false)
 
     fun show(value: ImportPreview?) {
         preview = value
@@ -405,9 +410,24 @@ internal fun SettingsScreen(
     }
 
     val exportDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSONL_MEDIA_TYPE)) { uri ->
-        if (uri != null) actions.run {
-            actions.store.exportBackup(resolver, uri)
-            actions.tell("已导出备份")
+        val staged = pendingImport.manualExport
+        pendingImport.manualExport = null
+        pendingImport.manualExportLaunched = false
+        if (uri == null) staged?.let(actions.store::discardBackup)
+        else if (staged == null) actions.tell("备份会话已结束，请重新导出")
+        else actions.run {
+            try {
+                val version = actions.store.writeBackup(staged, resolver, uri)
+                AutomaticBackups.recordManualBackup(context, version, uri)
+                actions.tell("已导出备份")
+            } finally { actions.store.discardBackup(staged) }
+        }
+    }
+    LaunchedEffect(pendingImport.manualExport) {
+        val staged = pendingImport.manualExport
+        if (staged != null && !pendingImport.manualExportLaunched) {
+            pendingImport.manualExportLaunched = true
+            exportDocument.launch(staged.version.filename())
         }
     }
     val importDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -445,12 +465,18 @@ internal fun SettingsScreen(
             SettingsAction("字段模板", 1, 5, icon = R.drawable.ic_layers, enabled = !actions.busy, onClick = showFieldTemplates)
             SettingsAction("修改历史", 2, 5, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
             SettingsAction("导出备份", 3, 5, icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
-                exportDocument.launch("SubTrace-备份-${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.jsonl")
+                actions.run {
+                    pendingImport.manualExport?.let(actions.store::discardBackup)
+                    pendingImport.manualExport = null
+                    pendingImport.manualExportLaunched = false
+                    pendingImport.manualExport = actions.store.stageBackup()
+                }
             }
             SettingsAction("导入备份", 4, 5, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
                 importDocument.launch(arrayOf(JSONL_MEDIA_TYPE, "application/json", "text/plain", "application/octet-stream"))
             }
         }
+        BackupSettings(state.backupPolicy, actions)
         PreferenceSection("关于") {
             SettingsAction("应用版本", 0, 4, value = packageInfo.versionName, summary = "$applicationName · 本地订阅账本") { about = "app" }
             SettingsAction("GitHub 项目", 1, 4, summary = PROJECT_URL) {
@@ -708,6 +734,7 @@ internal fun RecordKind.title(): String = when (this) {
     RecordKind.BUNDLE -> "联合会员"
     RecordKind.RATE -> "汇率"
     RecordKind.FX_SETTINGS -> "主币与汇率设置"
+    RecordKind.BACKUP_SETTINGS -> "自动备份设置"
     RecordKind.BUNDLE_RECEIPT -> "联合会员付款凭证"
 }
 
@@ -725,7 +752,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
-            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS -> Unit
+            RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS -> Unit
         }
     }
 }
@@ -746,6 +773,7 @@ internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): 
         }
         RecordKind.RATE -> Json.decodeFromString<Rate>(payload).currency
         RecordKind.FX_SETTINGS -> Json.decodeFromString<FxSettings>(payload).baseCurrency
+        RecordKind.BACKUP_SETTINGS -> "自动备份"
         RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).bundle.name
     }
 }
@@ -757,7 +785,7 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>,
         RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE -> setOf("名称")
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
         RecordKind.RATE -> setOf("币种")
-        RecordKind.FX_SETTINGS -> emptySet()
+        RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS -> emptySet()
         RecordKind.BUNDLE_RECEIPT -> setOf("名称")
     }
     val keys = before.keys + after.keys
@@ -873,6 +901,9 @@ private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef
     }
     RecordKind.FX_SETTINGS -> Json.decodeFromString<FxSettings>(payload).let {
         mapOf("主币种" to it.baseCurrency, "按建账时的人民币折算" to it.anchorPerUnit, "汇率接口" to it.apiTemplate)
+    }
+    RecordKind.BACKUP_SETTINGS -> Json.decodeFromString<BackupPolicy>(payload).let {
+        mapOf("自动备份" to if (it.enabled) "已启用" else "已关闭", "备份间隔" to "${it.intervalDays} 天", "保留数量" to "${it.retention} 份")
     }
     RecordKind.BUNDLE_RECEIPT -> historyReceipt(payload).let {
         mapOf("名称" to it.bundle.name, "付款日" to dateText(it.bundle.paidDay), "总金额" to historyMoney(it.bundle.total),

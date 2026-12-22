@@ -11,9 +11,7 @@ import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.UpgradeSource
 import icu.gxb.subtrace.platform.newId
 import java.io.File
-import java.io.InputStream
 import java.io.IOException
-import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -50,7 +48,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     suspend fun retryLoad() = repository.open()
 
     suspend fun exportRaw(resolver: ContentResolver, uri: Uri) = repository.exportRaw { source ->
-        writeVerifiedDocument(resolver, uri, source)
+        BackupDocuments.write(resolver, uri, source)
     }
 
     suspend fun recoverTail() = repository.recoverTail(File(scratch, "recovery-${newId()}.jsonl"))
@@ -215,9 +213,26 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         try { backup.file.readText() } finally { discard(backup) }
     }
 
-    suspend fun exportBackup(resolver: ContentResolver, uri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun stageBackup(): StagedBackup = withContext(Dispatchers.IO) {
         val backup = repository.exportBackup(File(scratch, "${newId()}.jsonl"))
-        try { writeVerifiedDocument(resolver, uri, backup.file) } finally { discard(backup) }
+        try {
+            val inspection = backup.inspection
+            StagedBackup(backup, BackupVersion(inspection.header.ledgerId, requireNotNull(inspection.head), inspection.lastCommittedHash,
+                BackupDocuments.proof(backup.file)))
+        } catch (error: Exception) {
+            discard(backup)
+            throw error
+        }
+    }
+
+    suspend fun writeBackup(staged: StagedBackup, resolver: ContentResolver, uri: Uri): BackupVersion = withContext(Dispatchers.IO) {
+        BackupDocuments.write(resolver, uri, staged.snapshot.file, staged.version.proof)
+        staged.version
+    }
+
+    suspend fun exportBackup(resolver: ContentResolver, uri: Uri): BackupVersion {
+        val staged = stageBackup()
+        return try { writeBackup(staged, resolver, uri) } finally { discard(staged.snapshot) }
     }
 
     suspend fun readBackup(resolver: ContentResolver, uri: Uri): LedgerBackup = withContext(Dispatchers.IO) {
@@ -261,37 +276,13 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         val validated = repository.safetyBackup(preview.journalPreview, File(scratch, "safety-${newId()}.jsonl"))
         val backup = requireNotNull(validated.safetyBackup)
         try {
-            writeVerifiedDocument(resolver, uri, backup.file)
+            BackupDocuments.write(resolver, uri, backup.file)
         } catch (error: Exception) {
             discard(backup)
             throw error
         }
         preview.journalPreview.safetyBackup?.let(::discard)
         preview.journalPreview = validated
-    }
-
-    private fun writeVerifiedDocument(resolver: ContentResolver, uri: Uri, source: File) {
-        val size = source.length()
-        val expected = source.inputStream().use { digest(it, size) }
-        val output = resolver.openOutputStream(uri, "wt") ?: throw IOException("无法打开所选文件")
-        output.use { sink -> source.inputStream().use { it.copyTo(sink) } }
-        val actual = resolver.openInputStream(uri)?.use { digest(it, size) } ?: throw IOException("无法读回所选文件")
-        require(expected.contentEquals(actual)) { "备份文件读回校验失败" }
-    }
-
-    private fun digest(input: InputStream, expectedSize: Long): ByteArray {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buffer = ByteArray(64 * 1024)
-        var size = 0L
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            size += count
-            require(size <= expectedSize) { "备份文件长度校验失败" }
-            digest.update(buffer, 0, count)
-        }
-        require(size == expectedSize) { "备份文件长度校验失败" }
-        return digest.digest()
     }
 
     fun discard(backup: EventBackup) = LedgerBackupFiles.discard(backup)

@@ -155,4 +155,5 @@ data class LedgerState(
     val bundleReceipts: Map<String, BundleReceipt> = emptyMap(),
     val categories: Map<String, SubscriptionCategory> = emptyMap(),
     val fieldTemplates: Map<String, FieldTemplate> = emptyMap(),
+    val backupPolicy: BackupPolicy = BackupPolicy(),
 )

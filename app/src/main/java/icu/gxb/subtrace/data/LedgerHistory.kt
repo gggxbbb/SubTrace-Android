@@ -5,6 +5,7 @@ import icu.gxb.subtrace.data.eventlog.LedgerImportPreview
 import icu.gxb.subtrace.data.eventlog.LedgerPreview
 import icu.gxb.subtrace.data.eventlog.backupCredentials
 import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.BackupPolicy
 import icu.gxb.subtrace.domain.BundleReceipt
 import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
@@ -19,7 +20,7 @@ import kotlinx.serialization.json.jsonObject
 import java.time.OffsetDateTime
 
 @Serializable
-enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE }
+enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE, BACKUP_SETTINGS }
 
 @Serializable
 data class RecordRef(val kind: RecordKind, val id: String)
@@ -128,6 +129,7 @@ internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
     bundles.forEach { (id, value) -> put(RecordRef(RecordKind.BUNDLE, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
     rates.forEach { (id, value) -> put(RecordRef(RecordKind.RATE, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
     if (fx != FxSettings()) put(RecordRef(RecordKind.FX_SETTINGS, "ledger-currency"), ledgerJson.encodeToJsonElement(fx).jsonObject)
+    if (backupPolicy != BackupPolicy()) put(RecordRef(RecordKind.BACKUP_SETTINGS, "ledger-backup"), ledgerJson.encodeToJsonElement(backupPolicy).jsonObject)
     bundleReceipts.forEach { (id, value) -> put(RecordRef(RecordKind.BUNDLE_RECEIPT, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
 }
 

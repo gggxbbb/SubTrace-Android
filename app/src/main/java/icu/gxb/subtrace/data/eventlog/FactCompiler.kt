@@ -135,7 +135,8 @@ internal object FactCompiler {
         else -> null
     }
 
-    fun compile(ledgerId: LedgerId, head: LedgerId?, headers: List<RevisionHeader>, revisions: Sequence<JournalRevision>): CompiledFacts {
+    fun compile(ledgerId: LedgerId, head: LedgerId?, headers: List<RevisionHeader>, revisions: Sequence<JournalRevision>,
+        validateVersion: ((CompiledFacts) -> Unit)? = null): CompiledFacts {
         if (head == null) {
             require(headers.isEmpty()) { "非空账本缺少活动版本头" }
             return CompiledFacts(ledgerId)
@@ -152,6 +153,7 @@ internal object FactCompiler {
             val second = header.parents.getOrNull(1)?.let(states::getValue)
             val historical = header.source?.takeIf { header.action == JournalAction.RESTORE }?.let(states::getValue)
             val compiled = apply(parent, revision, second, historical)
+            validateVersion?.invoke(compiled)
             if (compiled.head == head) selected = compiled
             if (remaining.getOrDefault(header.id, 0) > 0) states[header.id] = compiled
             for (parentId in header.replayDependencies()) {

@@ -391,7 +391,7 @@ private fun UiDevice.openLocalDownloadFolder(pickerPackage: String) {
     clickPickerTitle(folder)
 }
 
-private fun UiDevice.openPickerRoot(pickerPackage: String, label: Pattern) {
+internal fun UiDevice.openPickerRoot(pickerPackage: String, label: Pattern) {
     val toolbarSelector = By.res(pickerPackage, "toolbar")
     val toolbar = requireNotNull(findObject(toolbarSelector))
     if (toolbar.hasObject(By.text(label))) return
@@ -405,7 +405,7 @@ private fun UiDevice.openPickerRoot(pickerPackage: String, label: Pattern) {
     }
 }
 
-private fun clickPickerTitle(label: Pattern) {
+internal fun clickPickerTitle(label: Pattern) {
     val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
     val root = requireNotNull(automation.rootInActiveWindow)
     val title = root.findAccessibilityNodeInfosByViewId("android:id/title").first {

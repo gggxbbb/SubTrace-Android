@@ -190,6 +190,32 @@ class JsonlJournalTest {
         assertEquals(merge.header.id, JsonlJournal(file).inspect().head)
     }
 
+    @Test fun importRejectsAnInvalidHistoricalVersionEvenWhenTheHeadCanBeCompiled() {
+        val file = File(directory.root, "invalid-history.jsonl")
+        val journal = JsonlJournal(file)
+        val ledger = id()
+        val writer = id()
+        journal.initialize(JournalHeader(ledger))
+        val root = revision(writer, 1, emptyList(), "ledger.init")
+        journal.append(transaction(null, root))
+        val subscription = LedgerId(id())
+        val plan = LedgerId(id())
+        val date = BusinessDate("2026-12-22")
+        val invalid = revision(writer, 2, listOf(root.header.id)).copy(events = listOf(
+            LedgerEventCodec.encode(LedgerId(id()), SubscriptionCreate(subscription, SubscriptionProfile("会员", date))),
+            LedgerEventCodec.encode(LedgerId(id()), LedgerEventPayload.EntitlementGrant(subscription, plan, EntitlementKind.FINITE, date, BusinessDate("2027-01-22")))))
+        journal.append(transaction(root.header.id, invalid))
+        val fixed = revision(writer, 3, listOf(invalid.header.id)).copy(events = listOf(
+            LedgerEventCodec.encode(LedgerId(id()), LedgerEventPayload.PlanDefine(subscription, plan, "月度套餐"))))
+        journal.append(transaction(invalid.header.id, fixed))
+        val inspection = journal.inspect()
+        val head = journal.readRevisions(inspection) { revisions -> LedgerCompiler.compile(FactCompiler.compile(LedgerId(ledger),
+            LedgerId(fixed.header.id), inspection.revisions.map { it.header }, revisions)) }
+        assertEquals(1, head.entitlements.size)
+        val error = assertThrows(FactCompileException::class.java) { LedgerBackupFiles.inspect(file) }
+        assertEquals(invalid.header.id, error.revision)
+    }
+
     private fun transaction(head: String?, revision: JournalRevision) = JournalTransaction(id(), head, revision.header.id, listOf(revision))
 
     private fun revision(writer: String, sequence: Long, parents: List<String>, vararg types: String) = JournalRevision(

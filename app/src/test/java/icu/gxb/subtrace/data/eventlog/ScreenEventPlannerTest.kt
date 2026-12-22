@@ -2,6 +2,7 @@ package icu.gxb.subtrace.data.eventlog
 
 import icu.gxb.subtrace.data.removePaymentWithUpgrades
 import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.BackupPolicy
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.CycleUnit
@@ -29,6 +30,21 @@ import org.junit.rules.TemporaryFolder
 
 class ScreenEventPlannerTest {
     @get:Rule val folder = TemporaryFolder(File("build/screen-event-planner-tests").apply { mkdirs() })
+
+    @Test fun backupPreferencesAreReplayedAndExportedWithoutDeviceAuthorization() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("backup-policy.jsonl"), LedgerId(newId()))
+        repository.open()
+        val initialHead = requireNotNull(ready(repository).facts.head)
+        val policy = BackupPolicy(enabled = true, intervalDays = 7, retention = 3)
+        commit(repository, state(repository).copy(backupPolicy = policy))
+        val exported = repository.exportBackup(folder.root.resolve("backup-policy-export.jsonl"))
+        val imported = ScreenLedgerProjection(exported.compiled, day).state()
+        assertEquals(policy, imported.backupPolicy)
+        assertEquals(policy, backupPolicy(ready(repository).settings))
+        val restore = requireNotNull(repository.previewRestore(initialHead, LocalDate.ofEpochDay(day)))
+        repository.commit(restore, credentialsConfirmed = true, warningsConfirmed = true)
+        assertEquals(BackupPolicy(), state(repository).backupPolicy)
+    }
 
     @Test fun editingExistingScreenRecordsProducesTypedFactsAndReopensWithoutRoom() = runBlocking {
         val path = folder.root.resolve("ledger.jsonl")

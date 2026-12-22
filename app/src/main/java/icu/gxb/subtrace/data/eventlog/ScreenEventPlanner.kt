@@ -36,6 +36,11 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         val target = requested.withCategoryIdentities()
         if (target == screen) return emptyList()
         applyCurrency(target)
+        val previousPolicy = screen.backupPolicy
+        val policy = target.backupPolicy
+        if (policy.enabled != previousPolicy.enabled) add(SettingSet(BACKUP_ENABLED, SettingValue.BooleanValue(policy.enabled)))
+        if (policy.intervalDays != previousPolicy.intervalDays) add(SettingSet(BACKUP_INTERVAL, SettingValue.IntegerValue(policy.intervalDays)))
+        if (policy.retention != previousPolicy.retention) add(SettingSet(BACKUP_RETENTION, SettingValue.IntegerValue(policy.retention)))
         applyMetadata(target)
         for ((id, subscription) in target.subscriptions) {
             val old = screen.subscriptions[id]

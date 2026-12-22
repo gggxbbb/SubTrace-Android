@@ -136,12 +136,14 @@ import icu.gxb.subtrace.data.RevisionReceipt
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.eventlog.RepositoryState
+import icu.gxb.subtrace.data.eventlog.backupPolicy
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.isInProgress
 import icu.gxb.subtrace.platform.ReminderDestination
 import icu.gxb.subtrace.platform.rememberReminderPermission
 import icu.gxb.subtrace.platform.matchesReminder
 import icu.gxb.subtrace.platform.ExchangeUpdates
+import icu.gxb.subtrace.platform.AutomaticBackups
 import icu.gxb.subtrace.platform.rememberBusinessDay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -367,6 +369,7 @@ internal fun SubTraceApp(
     val tabStates = rememberSaveableStateHolder()
     val screen = stack.last() as Screen
     LaunchedEffect(state?.fx, state?.rates) { state?.let { ExchangeUpdates.schedule(context, it) } }
+    val backupDirectory by AutomaticBackups.state(context).collectAsStateWithLifecycle()
     val snackbar = actions.snackbar
     val scope = rememberCoroutineScope()
     val repositoryState = store.repositoryStatus.collectAsStateWithLifecycle().value
@@ -378,6 +381,14 @@ internal fun SubTraceApp(
             }
         }
         return
+    }
+    val backupLedgerId = repositoryState.ledger.facts.ledgerId.value
+    val currentBackupPolicy = remember(repositoryState.ledger.settings) { backupPolicy(repositoryState.ledger.settings) }
+    val backupPermission = remember(backupDirectory.directory, lifecycleState, backupLedgerId) {
+        AutomaticBackups.hasPermission(context, backupDirectory.directory, backupLedgerId)
+    }
+    LaunchedEffect(currentBackupPolicy, backupDirectory.directory, backupPermission, backupLedgerId) {
+        AutomaticBackups.schedule(context, currentBackupPolicy, backupLedgerId)
     }
     val privacyPreferences = remember(context) { context.getSharedPreferences("privacy_notices", 0) }
     val credentialNotice = remember(actions, privacyPreferences) {

@@ -22,6 +22,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     internal val pendingImport = PendingImport()
 
     override fun onCleared() {
+        pendingImport.manualExport?.let(store::discardBackup)
+        pendingImport.preview?.let(store::discardImport)
         store.close()
     }
 }

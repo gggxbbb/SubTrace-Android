@@ -30,6 +30,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
     }.toMap()
 
     fun compile(): CompiledLedger {
+        backupPolicy(projection.settings)
         collectCash()
         collectDeclaredCosts()
         allocateCash()

@@ -35,13 +35,21 @@ internal object LedgerBackupFiles {
         }
     }
 
-    fun inspect(file: File): EventBackup {
+    fun inspect(file: File, validateHistory: Boolean = true): EventBackup {
         val journal = JsonlJournal(file)
         val inspection = journal.inspect()
         require(!inspection.incompleteTail && inspection.head != null) { "备份缺少完整的提交版本" }
+        val head = LedgerId(inspection.head)
         val compiled = journal.readRevisions(inspection) { revisions ->
-            LedgerCompiler.compile(FactCompiler.compile(LedgerId(inspection.header.ledgerId), LedgerId(inspection.head),
-                inspection.revisions.map { it.header }, revisions))
+            var selected: CompiledLedger? = null
+            val validate: ((CompiledFacts) -> Unit)? = if (validateHistory) { facts ->
+                val result = try { LedgerCompiler.compile(facts) } catch (error: IllegalArgumentException) {
+                    throw FactCompileException(requireNotNull(facts.head).value, null, error.message ?: "历史版本事实无效")
+                }
+                if (facts.head == head) selected = result
+            } else null
+            val facts = FactCompiler.compile(LedgerId(inspection.header.ledgerId), head, inspection.revisions.map { it.header }, revisions, validate)
+            selected ?: LedgerCompiler.compile(facts)
         }
         return EventBackup(file, inspection, compiled)
     }
@@ -53,7 +61,7 @@ internal object LedgerBackupFiles {
         val stage = Files.createTempFile(directory.toPath(), ".backup-", ".pending").toFile()
         try {
             val snapshot = FileOutputStream(stage).use { output -> journal.exportTo(output).also { output.fd.sync() } }
-            val verified = inspect(stage)
+            val verified = inspect(stage, validateHistory = false)
             check(verified.inspection.header == snapshot.header && verified.inspection.head == snapshot.head &&
                 verified.inspection.lastCommittedHash == snapshot.lastCommittedHash) { "备份读回验证失败" }
             Files.move(stage.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
@@ -65,9 +73,9 @@ internal object LedgerBackupFiles {
     }
 
     fun verifyUnchanged(backup: EventBackup): EventBackup {
-        val current = inspect(backup.file)
-        if (current.inspection != backup.inspection) throw IOException("备份在预览后已改变")
-        return current
+        val current = JsonlJournal(backup.file).inspect()
+        if (current != backup.inspection) throw IOException("备份在预览后已改变")
+        return backup
     }
 
     fun discard(backup: EventBackup) {

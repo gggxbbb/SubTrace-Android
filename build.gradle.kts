@@ -1,8 +1,12 @@
 plugins {
-    id("com.android.application") version "9.1.1" apply false
-    id("com.android.test") version "9.1.1" apply false
-    id("androidx.baselineprofile") version "1.5.0" apply false
-    kotlin("plugin.compose") version "2.2.20" apply false
-    kotlin("plugin.serialization") version "2.2.20" apply false
-    id("com.google.devtools.ksp") version "2.3.9" apply false
+    alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.android.test) apply false
+    alias(libs.plugins.androidx.baselineprofile) apply false
+    alias(libs.plugins.kotlin.compose) apply false
+    alias(libs.plugins.kotlin.serialization) apply false
+    alias(libs.plugins.ksp) apply false
+}
+
+subprojects {
+    dependencyLocking { lockAllConfigurations() }
 }

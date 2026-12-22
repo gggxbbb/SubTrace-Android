@@ -75,8 +75,10 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             code to Rate(code, quote.rate.value, (ledger.settings["fx.auto.${code.lowercase()}"] as? SettingValue.BooleanValue)?.value == true,
                 quote.to.value, switchesAt(quote.currencyVersion), quote.foreignUnitsPerBase, quote.marketEvidence())
         }.toMap()
+        val templates = if (facts.any { (it.payload as? TemplateDefine)?.template?.id == domainFieldTemplate.id }) ledger.templates
+            else ledger.templates - domainFieldTemplate.id
         return LedgerState(subscriptions, payments, bundles, rates, fx, receipts,
-            ledger.categories.values.associate { it.id.value to SubscriptionCategory(it.id.value, it.name) }, ledger.templates - domainFieldTemplate.id,
+            ledger.categories.values.associate { it.id.value to SubscriptionCategory(it.id.value, it.name) }, templates,
             backupPolicy(ledger.settings), reminderPolicy(ledger.settings), BusinessSettings(ledger.timezone.id), presentationPreferences(ledger.settings))
     }
 

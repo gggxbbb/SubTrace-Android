@@ -2,6 +2,7 @@ package icu.gxb.subtrace.ui
 
 import android.content.pm.PackageManager
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -19,7 +20,6 @@ import androidx.test.uiautomator.UiDevice
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.Money
-import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.platform.LinkedAppDirectory
@@ -40,8 +40,9 @@ class AppAssociationFlowTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val apps = runBlocking { LinkedAppDirectory(context).available().take(2) }
         assertEquals(2, apps.size)
-        val title = "个人会员 ${newId().take(6)}"
+        val title = "个人会员 ${newId().takeLast(8)}"
         LedgerStore.open(context).use { store ->
+            compose.waitUntil(35_000) { compose.onAllNodes(hasContentDescription("新建订阅")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("新建订阅").performClick()
             compose.onNodeWithText("订阅名称").performTextReplacement(title)
             compose.onNodeWithText("一个月").performScrollTo().performClick()
@@ -52,7 +53,8 @@ class AppAssociationFlowTest {
             val sub = runBlocking { store.state.first().subscriptions.values.single { it.name == title } }
             assertEquals(null, sub.linkedPackage)
             val day = BeijingCalendar.today()
-            val payment = Payment(newId(), sub.id, day, day, day + 30, Money("18", "CNY"))
+            val existing = runBlocking { store.state.first().payments.values.single { it.subscriptionId == sub.id } }
+            val payment = existing.copy(paidDay = day, amount = Money("18", "CNY"), onlyExpiry = false)
             runBlocking { store.update("登记会员付款") { it.copy(payments = it.payments + (payment.id to payment)) } }
 
             fun edit() {

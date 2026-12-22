@@ -128,7 +128,11 @@ internal class LedgerProjection(val state: CompiledFacts) {
                     plans[payload.plan] = LedgerPlan(payload.plan, payload.subscription, fact.version, payload.name, payload.implicit)
                 }
                 is TemplateDefine -> {
-                    require(payload.template.id !in templates) { "模板身份重复" }
+                    require(payload.template.id !in templateVersions) { "模板身份重复" }
+                    if (payload.template.id == domainFieldTemplate.id) {
+                        val fields = payload.template.fields.associateBy { it.id }
+                        require(domainFieldTemplate.fields.all { fields[it.id]?.type == it.type }) { "内置模板须保留原字段身份与类型" }
+                    }
                     templates[payload.template.id] = payload.template
                     templateVersions[payload.template.id] = fact.version
                 }
@@ -209,7 +213,7 @@ internal class LedgerProjection(val state: CompiledFacts) {
         LedgerState(subscriptions = subscriptions.values.associate { record -> record.id.value to Subscription(
             record.id.value, record.profile.name, startDay = record.profile.registeredOn.day.toEpochDay(),
             templateId = record.template, fieldValues = record.fieldValues,
-        ) }, fieldTemplates = templates - domainFieldTemplate.id).validateFieldTemplates()
+        ) }, fieldTemplates = templates).validateFieldTemplates()
         val businessZone = settings["business.timezone"]
         require(businessZone == null || businessZone is SettingValue.TextValue) { "业务时区设置类型无效" }
         timezone = icu.gxb.subtrace.domain.BusinessSettings((businessZone as? SettingValue.TextValue)?.value ?: root.timezone).zone

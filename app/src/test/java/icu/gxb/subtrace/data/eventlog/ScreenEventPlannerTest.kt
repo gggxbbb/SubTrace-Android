@@ -24,6 +24,8 @@ import icu.gxb.subtrace.domain.ServiceTerm
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.domain.UpgradeCompensationMethod
 import icu.gxb.subtrace.domain.money
+import icu.gxb.subtrace.domain.domainFieldTemplate
+import icu.gxb.subtrace.domain.saveFieldTemplate
 import icu.gxb.subtrace.domain.savePayment
 import icu.gxb.subtrace.domain.switchBase
 import icu.gxb.subtrace.platform.newId
@@ -43,6 +45,27 @@ import org.junit.rules.TemporaryFolder
 
 class ScreenEventPlannerTest {
     @get:Rule val folder = TemporaryFolder(File("build/screen-event-planner-tests").apply { mkdirs() })
+
+    @Test fun builtInTemplateDefinitionsAndTheirEditsSurviveReplay() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("builtin-template.jsonl"), LedgerId(newId()))
+        repository.open()
+        val before = state(repository)
+        val template = domainFieldTemplate
+        val subscription = Subscription(newId(), "域名", startDay = day, templateId = template.id,
+            fieldValues = mapOf(template.id to mapOf("registrar" to "示例注册商")))
+        commit(repository, before.copy(subscriptions = mapOf(subscription.id to subscription), fieldTemplates = mapOf(template.id to template)))
+        val initialHead = requireNotNull(ready(repository).facts.head)
+        assertEquals(template, state(repository).fieldTemplates.getValue(template.id))
+        val edited = template.copy(name = "域名服务", fields = template.fields.map { if (it.id == "registrar") it.copy(name = "服务商") else it })
+        commit(repository, state(repository).saveFieldTemplate(edited, template))
+        assertEquals(edited, state(repository).fieldTemplates.getValue(template.id))
+        val backup = repository.exportBackup(folder.root.resolve("builtin-template-export.jsonl"))
+        assertEquals(edited, ScreenLedgerProjection(backup.compiled, day).state().fieldTemplates.getValue(template.id))
+        val restore = requireNotNull(repository.previewRestore(initialHead, LocalDate.ofEpochDay(day)))
+        repository.commit(restore, credentialsConfirmed = true, warningsConfirmed = true)
+        assertEquals(template, state(repository).fieldTemplates.getValue(template.id))
+        assertEquals(subscription.fieldValues, state(repository).subscriptions.getValue(subscription.id).fieldValues)
+    }
 
     @Test fun archivedCreationAndExistingSubscriptionArchivePreserveTheirReportChoice() = runBlocking {
         val repository = LedgerRepository(folder.root.resolve("archive-report-choice.jsonl"), LedgerId(newId()))

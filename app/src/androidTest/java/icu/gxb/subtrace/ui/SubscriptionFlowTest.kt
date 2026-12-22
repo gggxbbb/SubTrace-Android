@@ -1,5 +1,6 @@
 package icu.gxb.subtrace.ui
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -26,6 +28,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.printToString
@@ -462,9 +465,10 @@ class SubscriptionFlowTest {
         enterText("退款金额", "2.00")
         compose.onNodeWithText("保存").assertIsDisplayed().performClick()
         waitFor("¥18.00")
+        dismissServiceSaveFeedback()
 
         compose.activityRule.scenario.recreate()
-        clickText("¥18.00")
+        visibleNode("¥18.00", hasText("¥18.00") and hasClickAction()).performScrollTo().performClick()
         waitFor("¥2.00")
         clickText("修改历史")
         waitFor("登记服务 · $name")
@@ -810,7 +814,7 @@ class SubscriptionFlowTest {
                 clickText("保存")
                 visibleNode("编辑记录", hasText("编辑记录") and hasClickAction()).assertIsDisplayed()
                 assertEquals("5", runBlocking { store.state.first() }.payments.getValue(paymentId).refund?.amount)
-                compose.waitUntil(15_000) { compose.onAllNodes(hasText("已保存服务记录")).fetchSemanticsNodes().isEmpty() }
+                dismissServiceSaveFeedback()
                 openRefundEditor()
                 replace("退款金额", "10")
                 replace("退款币种", foreign)
@@ -839,6 +843,14 @@ class SubscriptionFlowTest {
 
     private fun enterText(label: String, value: String) {
         compose.onNodeWithText(label).performScrollTo().performTextInput(value)
+    }
+
+    private fun dismissServiceSaveFeedback() {
+        val savedMessage = hasText("已保存服务记录")
+        if (compose.onAllNodes(savedMessage).fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss) and (savedMessage or hasAnyDescendant(savedMessage)))
+                .performSemanticsAction(SemanticsActions.Dismiss)
+        }
     }
 
     private fun clickText(text: String) {

@@ -18,6 +18,22 @@ import org.junit.rules.TemporaryFolder
 class JsonlJournalTest {
     @get:Rule val directory = TemporaryFolder(File("build/journal-tests").apply { mkdirs() })
 
+    @Test fun documentedBackupSampleRetainsFrozenSharesAfterPriceChange() {
+        val source = File("../docs/examples/ledger-v1.jsonl")
+        val backup = source.inputStream().use { LedgerBackupFiles.stage(it, directory.root) }
+        try {
+            val ledger = backup.compiled
+            assertEquals(setOf("音乐", "视频"), ledger.subscriptions.values.map { it.profile.name }.toSet())
+            assertEquals(1, ledger.cash.size)
+            assertEquals(0, ledger.cash.values.single().value.known.compareTo("50".toBigDecimal()))
+            val costs = ledger.entitlements.keys.map { LedgerQueries(ledger).entitlementCost(it).known.stripTrailingZeros().toPlainString() }
+            assertEquals(setOf("20", "30"), costs.toSet())
+            assertEquals(2, ledger.entitlements.size)
+        } finally {
+            LedgerBackupFiles.discard(backup)
+        }
+    }
+
     @Test fun canonicalDigestsMatchFixedInteroperabilityVectors() {
         val revisionId = "0190f2a0-7c3e-7a1b-9c2d-3e4f5a6b7c81"
         val writer = "0190f2a0-7c3e-7a1b-9c2d-3e4f5a6b7c82"

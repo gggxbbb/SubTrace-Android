@@ -15,7 +15,6 @@ import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionIcon
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.UpgradeCompensationMethod
-import icu.gxb.subtrace.domain.domainFieldTemplate
 import icu.gxb.subtrace.domain.withCategoryIdentities
 import icu.gxb.subtrace.platform.newId
 import java.time.LocalDate
@@ -670,7 +669,7 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
             else if (existing.name != category.name) add(CategoryRename(key, existing.version, category.name))
         }
         for (id in screen.categories.keys - target.categories.keys) add(CategoryRemove(LedgerId(id), ledger.categories.getValue(LedgerId(id)).version))
-        for ((id, template) in target.fieldTemplates) if (id != domainFieldTemplate.id && screen.fieldTemplates[id] != template) {
+        for ((id, template) in target.fieldTemplates) if (screen.fieldTemplates[id] != template) {
             val current = current { it is TemplateDefine && it.template.id == id || it is TemplateEdit && it.template.id == id }
             if (current == null) add(TemplateDefine(template)) else add(TemplateEdit(template, current.version))
         }

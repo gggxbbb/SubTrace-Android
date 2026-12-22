@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,7 +30,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -262,8 +262,9 @@ internal fun SubscriptionList(
             LedgerSearchField(query, { query = it }, "搜索订阅", Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { showFilters = true }) {
-                        BadgedBox(badge = { if (filtering) Badge() }) {
+                        Box {
                             Icon(painterResource(R.drawable.ic_filter_list), "筛选与排序")
+                            if (filtering) Badge(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp))
                         }
                     }
                     IconToggleButton(checked = cards, onCheckedChange = {
@@ -353,12 +354,13 @@ internal fun SubscriptionList(
                     modifier = animation,
                     shapes = ListItemDefaults.segmentedShapes(index, filtered.size),
                     leadingContent = {
-                        BadgedBox(badge = {
-                            if (active) Badge(containerColor = MaterialTheme.colorScheme.primary,
+                        Box {
+                            SubscriptionAvatar(subscription)
+                            if (active) Badge(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp), containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary) {
                                 Icon(Icons.Rounded.Check, null, Modifier.size(12.dp))
                             }
-                        }) { SubscriptionAvatar(subscription) }
+                        }
                     },
                     trailingContent = {
                         Column(Modifier.widthIn(max = 120.dp * fontScale.coerceAtLeast(1f)).width(IntrinsicSize.Max)) {

@@ -7,7 +7,7 @@
 ## 隐私政策
 
 **生效日期**：2026 年 12 月 1 日  
-**最后更新日期**：2026 年 12 月 1 日  
+**最后更新日期**：2026 年 12 月 22 日  
 **应用名称**：SubTrace  
 **Android 应用包名**：`icu.gxb.subtrace`  
 **开发者**：gggxbbb
@@ -91,7 +91,7 @@ SubTrace 并非面向儿童设计的应用，且不会有意或无意地收集�
 ## Privacy Policy
 
 **Effective Date:** December 1, 2026  
-**Last Updated:** December 1, 2026  
+**Last Updated:** December 22, 2026  
 **Application:** SubTrace  
 **Android Package Name:** `icu.gxb.subtrace`  
 **Developer:** gggxbbb

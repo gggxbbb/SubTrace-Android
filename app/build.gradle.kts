@@ -4,7 +4,6 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.ksp)
     alias(libs.plugins.androidx.baselineprofile)
 }
 
@@ -65,8 +64,6 @@ android {
 
 kotlin { jvmToolchain(17) }
 
-ksp { arg("room.schemaLocation", file("schemas").absolutePath) }
-
 baselineProfile {
     filter { include("icu.gxb.subtrace.**") }
 }
@@ -88,15 +85,12 @@ dependencies {
     implementation(libs.lifecycle.viewmodel)
     implementation(libs.navigation3.runtime)
     implementation(libs.navigation3.ui)
-    implementation(libs.room.runtime)
-    implementation(libs.room.ktx)
     implementation(libs.work.runtime)
     implementation(libs.commons.csv)
     implementation(libs.jackson.core)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.immutable.collections)
     implementation(libs.uuid.creator)
-    ksp(libs.room.compiler)
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.compose.bom))

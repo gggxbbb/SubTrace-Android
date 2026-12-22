@@ -51,8 +51,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.room.Room
-import icu.gxb.subtrace.data.LedgerDatabase
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.CurrencySwitch
 import icu.gxb.subtrace.domain.FxSettings
@@ -65,6 +63,7 @@ import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.platform.RenewalNotificationPermission
 import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.newId
+import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -223,8 +222,7 @@ class FormAccessibilityTest {
     fun managementRowsRemainReadableAndArchiveTheSelectedSubscription() {
         val context = compose.activity
         val snackbar = SnackbarHostState()
-        val database = Room.inMemoryDatabaseBuilder(context, LedgerDatabase::class.java).build()
-        LedgerStore(database, newId()).use { store ->
+        LedgerStore.openJournal(File(context.cacheDir, "ledger-tests/${newId()}"), newId()).use { store ->
             val day = BeijingCalendar.today()
             val subscription = Subscription(newId(), "阅读订阅", startDay = day)
             val initial = runBlocking {

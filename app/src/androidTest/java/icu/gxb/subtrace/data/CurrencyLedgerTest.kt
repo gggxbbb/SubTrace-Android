@@ -48,8 +48,8 @@ class CurrencyLedgerTest {
             assertEquals(setOf(RecordKind.RATE, RecordKind.FX_SETTINGS), changes)
             assertEquals(backup.headId, switched.history.first().parents.single())
             val exported = ledger.exportBackup()
-            assertEquals(backup.eventBackup!!.inspection.revisions.map { it.header.id },
-                ledger.parseBackup(exported).eventBackup!!.inspection.revisions.take(backup.revisionCount).map { it.header.id })
+            assertEquals(backup.eventBackup.inspection.revisions.map { it.header.id },
+                ledger.parseBackup(exported).eventBackup.inspection.revisions.take(backup.revisionCount).map { it.header.id })
             store().use { second ->
                 second.applyImport(second.previewImport(second.parseBackup(exported)))
                 assertEquals(switched, second.snapshot.first())

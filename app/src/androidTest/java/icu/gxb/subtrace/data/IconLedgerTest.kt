@@ -34,7 +34,7 @@ class IconLedgerTest {
             assertEquals(members, first.state.subscriptions)
             val backup = original.exportBackup()
             assertTrue(backup.toByteArray().size < 256 * 1024)
-            assertEquals(1, original.parseBackup(backup).eventBackup!!.compiled.icons.size)
+            assertEquals(1, original.parseBackup(backup).eventBackup.compiled.icons.size)
             val id = members.keys.first()
             val ref = RecordRef(RecordKind.SUBSCRIPTION, id)
             store().use { restored ->

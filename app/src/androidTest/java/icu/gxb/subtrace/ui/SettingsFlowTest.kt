@@ -15,14 +15,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.room.Room
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import icu.gxb.subtrace.MainActivity
-import icu.gxb.subtrace.data.LedgerDatabase
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.platform.BeijingCalendar
@@ -33,6 +31,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import java.util.regex.Pattern
+import java.io.File
 
 class SettingsFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
@@ -79,16 +78,15 @@ class SettingsFlowTest {
         val device = UiDevice.getInstance(instrumentation)
         val fixture = Subscription(newId(), "备份验收订阅", startDay = BeijingCalendar.today())
         val backup = runBlocking {
-            val database = Room.inMemoryDatabaseBuilder(context, LedgerDatabase::class.java).build()
-            LedgerStore(database, newId()).use { store ->
+            LedgerStore.openJournal(File(context.cacheDir, "ledger-tests/${newId()}"), newId()).use { store ->
                 store.update("登记备份验收订阅") { it.copy(subscriptions = mapOf(fixture.id to fixture)) }
                 store.exportBackup()
             }
         }
-        val filename = "SubTrace-import-test-${fixture.id.take(8)}.json"
+        val filename = "SubTrace-import-test-${fixture.id.take(8)}.jsonl"
         val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-            put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/x-ndjson")
             put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/")
         }))
         try {
@@ -100,7 +98,7 @@ class SettingsFlowTest {
             val picker = requireNotNull(device.wait(Until.findObject(toolbar), 15_000))
             device.openDownloadsInPicker(requireNotNull(picker.applicationPackage))
             requireNotNull(device.wait(Until.findObject(By.text(filename)), 15_000)).click()
-            val count = if (before.history.isEmpty()) "1 个历史版本 · 新增 1 项" else "1 个历史版本"
+            val count = "2 个历史版本"
             val preview = hasText(count, substring = true)
             compose.waitUntil(15_000) { compose.onAllNodes(preview).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(preview).assertIsDisplayed()

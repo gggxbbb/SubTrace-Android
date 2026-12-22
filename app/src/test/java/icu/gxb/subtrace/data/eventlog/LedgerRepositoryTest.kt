@@ -86,6 +86,30 @@ class LedgerRepositoryTest {
         Unit
     }
 
+    @Test fun categoryIdentitySurvivesRenamingAndRestoringItsMembership() = runBlocking {
+        val directory = File("build/journal-repository-tests/${newId()}")
+        val repository = LedgerRepository(directory.resolve("ledger.jsonl"), LedgerId(newId()))
+        repository.open()
+        val category = LedgerId(newId())
+        val empty = LedgerId(newId())
+        val subscription = LedgerId(newId())
+        val created = repository.commit(requireNotNull(repository.preview("建立分类", day, listOf(
+            event(CategoryCreate(category, "学习")), event(CategoryCreate(empty, "空分类")),
+            event(SubscriptionCreate(subscription, SubscriptionProfile("订阅", BusinessDate(day.toString()), category)))))))
+        val prior = ready(repository).ledger.categories.getValue(category)
+        repository.commit(requireNotNull(repository.preview("修改分类名称", day, listOf(event(CategoryRename(category, prior.version, "个人学习"))))))
+        assertEquals(category, ready(repository).ledger.subscriptions.getValue(subscription).profile.category)
+        assertEquals("个人学习", ready(repository).ledger.categories.getValue(category).name)
+        val historical = repository.snapshotAt(created)
+        val selected = LedgerRestoreSelection(ready(repository).ledger, historical).select(RecordRef(RecordKind.CATEGORY, category.value))
+        repository.commit(requireNotNull(repository.previewRestore(created, day, selected)))
+        assertEquals(setOf(category, empty), ready(repository).ledger.categories.keys)
+        assertEquals("学习", ready(repository).ledger.categories.getValue(category).name)
+        assertEquals(category, ready(repository).ledger.subscriptions.getValue(subscription).profile.category)
+        directory.deleteRecursively()
+        Unit
+    }
+
     @Test fun selectiveRevertRetainsAFieldEditedAgainEvenWhenReturnedToTheSameValue() = runBlocking {
         val directory = File("build/journal-repository-tests/${newId()}")
         val repository = LedgerRepository(directory.resolve("ledger.jsonl"), LedgerId(newId()))

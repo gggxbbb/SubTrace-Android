@@ -26,7 +26,7 @@ import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.StalePreviewException
 import icu.gxb.subtrace.data.previewBundleChange
-import icu.gxb.subtrace.data.toState
+import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
 import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Bundle
@@ -104,7 +104,8 @@ class BundleFlowTest {
                     assertEquals(0, Billing.upgradeBreakdown(lite, restored.payments.values, target.id)!!.cost!!.compareTo(200.toBigDecimal()))
                     val forget = restored.previewBundleChange(key) { Billing.removeBundle(it, key) }
                     store.update("移除联合会员并保留凭证", forget::applyTo)
-                    val receipt = store.parseBackup(store.exportBackup()).records.toState()
+                    val parsed = store.parseBackup(store.exportBackup())
+                    val receipt = ScreenLedgerProjection(parsed.eventBackup.compiled, BeijingCalendar.today()).state()
                     assertEquals(target, receipt.payments.getValue(target.id))
                     assertEquals(0, Billing.upgradeBreakdown(lite, receipt.payments.values, target.id)!!.cost!!.compareTo(200.toBigDecimal()))
                 }

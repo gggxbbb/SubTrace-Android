@@ -605,7 +605,7 @@ private fun ImportDialog(
     resolve: (Map<LedgerId, MergeChoice>) -> Unit,
     apply: () -> Unit,
 ) {
-    val conflicts = preview.journalPreview?.conflicts.orEmpty()
+    val conflicts = preview.journalPreview.conflicts
     var choices by remember(preview) { mutableStateOf<Map<LedgerId, MergeChoice>>(emptyMap()) }
     val message = when (preview.kind) {
         ImportKind.FRESH -> "导入备份的账本和修改历史。"

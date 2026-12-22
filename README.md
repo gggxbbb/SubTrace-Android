@@ -64,7 +64,7 @@ SubTrace 是一款本地优先、零数据收集的个人订阅账本 Android �
 - **语言与界面**：Kotlin 2.2、Jetpack Compose、Material 3、Adaptive Navigation 3
 - **账本文件与后台任务**：JSONL 事件日志、WorkManager
 - **序列化与导出**：kotlinx.serialization（JSON）、Apache Commons CSV
-- **构建环境**：JDK 17、Android Gradle Plugin 9.1、KSP、`minSdk 26`、`targetSdk 36`、`compileSdk 37`
+- **构建环境**：JDK 17、Android Gradle Plugin 9.1、`minSdk 26`、`targetSdk 36`、`compileSdk 37`
 
 ```text
 SubTrace-Android/

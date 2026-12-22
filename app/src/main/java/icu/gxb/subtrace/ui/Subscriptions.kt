@@ -102,7 +102,7 @@ internal fun SubscriptionDetail(
     val lifetime = periods.latestLifetime(today) ?: upcomingLifetime.takeIf { expiry == null && renewal == null }
     val editableLifetime = lifetime?.takeUnless { it.endDay?.let { end -> end <= today } == true }
     val todayCost = Billing.costOn(subscription, payments, today)
-    val compiled = (actions.store.repositoryStatus?.collectAsStateWithLifecycle()?.value as? RepositoryState.Ready)?.ledger
+    val compiled = (actions.store.repositoryStatus.collectAsStateWithLifecycle().value as? RepositoryState.Ready)?.ledger
     val remaining by produceState<List<RemainingDaily>>(emptyList(), compiled, id, today) {
         value = withContext(Dispatchers.Default) { compiled?.let { LedgerQueries(it).remainingDailySegments(LedgerId(id), today) }.orEmpty() }
     }

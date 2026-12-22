@@ -342,8 +342,8 @@ internal fun SubTraceApp(
     val actions = remember(store, scope, snackbar, context) {
         LedgerActions(store, scope, snackbar) { RenewalReminders.scanSoon(context) }
     }
-    val repositoryState = store.repositoryStatus?.collectAsStateWithLifecycle()?.value
-    if (repositoryState != null && repositoryState !is RepositoryState.Ready) {
+    val repositoryState = store.repositoryStatus.collectAsStateWithLifecycle().value
+    if (repositoryState !is RepositoryState.Ready) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
                 if (repositoryState == RepositoryState.Loading) LoadingLedger()

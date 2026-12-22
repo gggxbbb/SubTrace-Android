@@ -230,7 +230,7 @@ internal class JsonlJournal(private val file: File) {
         withPathLock {
             val current = RandomAccessFile(file, "r").use { scan(it.channel).inspection }
             check(current == expected) { "账本版本已更新，请重新导入预览" }
-            val stage = Files.createTempFile(file.absoluteFile.parentFile.toPath(), ".${file.name}-", ".pending")
+            val stage = Files.createTempFile(requireNotNull(file.absoluteFile.parentFile).toPath(), ".${file.name}-", ".pending")
             try {
                 FileChannel.open(stage, StandardOpenOption.WRITE).use { output ->
                     FileChannel.open(backup.file.toPath(), StandardOpenOption.READ).use { input ->

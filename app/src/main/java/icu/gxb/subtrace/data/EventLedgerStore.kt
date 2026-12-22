@@ -143,6 +143,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     }
 
     suspend fun restore(preview: RestorePreview, credentialsConfirmed: Boolean) {
+        checkPreview(preview.expectedHead, preview.expectedDataset)
         val prepared = preview.journalPreview ?: return
         repository.commit(prepared, credentialsConfirmed, warningsConfirmed = true)
     }
@@ -161,7 +162,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
             preview = repository.previewRevert(LedgerId(revisionId), today(current.ledger), choices)
         } catch (error: IllegalArgumentException) {
             return RevertPreview(revisionId, selected.description, current.inspection.head, current.inspection.header.ledgerId, emptyList(), emptyList(),
-                emptyList(), emptyList(), error.message, emptyList())
+                emptyList(), emptyList(), error.message)
         }
         val after = preview?.result?.let(::screen) ?: before
         val dependencies = preview?.revertDependencies.orEmpty().mapNotNull { dependency ->
@@ -174,15 +175,24 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
             }
         }
         return RevertPreview(revisionId, selected.description, current.inspection.head, current.inspection.header.ledgerId,
-            difference(before, after), preview?.preserved.orEmpty(), dependencies, planCostChanges(before, after), null, emptyList(),
+            difference(before, after), preview?.preserved.orEmpty(), dependencies, planCostChanges(before, after), null,
             credentialLocations = preview?.credentials.orEmpty(), journalPreview = preview)
     }
 
     suspend fun revert(preview: RevertPreview, credentialsConfirmed: Boolean) {
+        checkPreview(preview.expectedHead, preview.expectedDataset)
         repository.commit(requireNotNull(preview.journalPreview) { "没有可撤销的事实" }, credentialsConfirmed, warningsConfirmed = true)
     }
 
-    suspend fun exportBackup(): String = repository.exportBackup(File(scratch, "${newId()}.jsonl")).file.readText()
+    private suspend fun checkPreview(head: String?, ledger: String?) {
+        val current = ready()
+        if (current.inspection.head != head || current.inspection.header.ledgerId != ledger) throw StalePreviewException()
+    }
+
+    suspend fun exportBackup(): String = withContext(Dispatchers.IO) {
+        val backup = repository.exportBackup(File(scratch, "${newId()}.jsonl"))
+        try { backup.file.readText() } finally { discard(backup) }
+    }
 
     suspend fun exportBackup(resolver: ContentResolver, uri: Uri) = withContext(Dispatchers.IO) {
         val backup = repository.exportBackup(File(scratch, "${newId()}.jsonl"))
@@ -193,18 +203,18 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         val backup = requireNotNull(resolver.openInputStream(uri)) { "无法读取备份文件" }.use {
             repository.readBackup(it, scratch)
         }
-        LedgerBackup(null, screen(backup.compiled).toRecords(), backup)
+        LedgerBackup(backup)
     }
 
     fun parseBackup(text: String): LedgerBackup {
         val backup = LedgerBackupFiles.stage(text.byteInputStream(), scratch)
-        return LedgerBackup(null, screen(backup.compiled).toRecords(), backup)
+        return LedgerBackup(backup)
     }
 
     suspend fun previewImport(backup: LedgerBackup, choices: Map<LedgerId, MergeChoice> = emptyMap(), previous: ImportPreview? = null): ImportPreview {
         val base = ready()
         if (previous != null && (base.inspection.head != previous.expectedHead || base.inspection.header.ledgerId != previous.expectedDataset)) throw StalePreviewException()
-        val preview = repository.previewImport(requireNotNull(backup.eventBackup) { "请选择新版 JSONL 备份" }, today(base.ledger), choices)
+        val preview = repository.previewImport(backup.eventBackup, today(base.ledger), choices)
         val kind = when (preview.kind) {
             LedgerImportKind.FRESH -> ImportKind.FRESH
             LedgerImportKind.CURRENT -> ImportKind.CURRENT
@@ -219,14 +229,15 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     }
 
     suspend fun exportSafetyBackup(preview: ImportPreview): String {
-        val validated = repository.safetyBackup(requireNotNull(preview.journalPreview), File(scratch, "safety-${newId()}.jsonl"))
+        checkPreview(preview.expectedHead, preview.expectedDataset)
+        val validated = repository.safetyBackup(preview.journalPreview, File(scratch, "safety-${newId()}.jsonl"))
         preview.journalPreview = validated
-        preview.safetyBackupIssued.set(true)
         return requireNotNull(validated.safetyBackup).file.readText()
     }
 
     suspend fun exportSafetyBackup(preview: ImportPreview, resolver: ContentResolver, uri: Uri) = withContext(Dispatchers.IO) {
-        val validated = repository.safetyBackup(requireNotNull(preview.journalPreview), File(scratch, "safety-${newId()}.jsonl"))
+        checkPreview(preview.expectedHead, preview.expectedDataset)
+        val validated = repository.safetyBackup(preview.journalPreview, File(scratch, "safety-${newId()}.jsonl"))
         val backup = requireNotNull(validated.safetyBackup)
         try {
             writeVerifiedDocument(resolver, uri, backup.file)
@@ -234,9 +245,8 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
             discard(backup)
             throw error
         }
-        preview.journalPreview?.safetyBackup?.let(::discard)
+        preview.journalPreview.safetyBackup?.let(::discard)
         preview.journalPreview = validated
-        preview.safetyBackupIssued.set(true)
     }
 
     private fun writeVerifiedDocument(resolver: ContentResolver, uri: Uri, source: File) {
@@ -266,13 +276,14 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     fun discard(backup: EventBackup) = LedgerBackupFiles.discard(backup)
 
     fun discard(preview: ImportPreview) {
-        preview.backup.eventBackup?.let(::discard)
-        preview.journalPreview?.safetyBackup?.let(::discard)
+        discard(preview.backup.eventBackup)
+        preview.journalPreview.safetyBackup?.let(::discard)
     }
 
     suspend fun applyImport(preview: ImportPreview, safetySaved: Boolean, credentialsConfirmed: Boolean) {
+        checkPreview(preview.expectedHead, preview.expectedDataset)
         require(!preview.requiresSafetyBackup || safetySaved) { "请先保存安全备份" }
-        repository.applyImport(requireNotNull(preview.journalPreview), credentialsConfirmed, warningsConfirmed = true)
+        repository.applyImport(preview.journalPreview, credentialsConfirmed, warningsConfirmed = true)
     }
 
     private suspend fun history(): List<Revision> = historyLock.withLock {
@@ -313,14 +324,14 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     private fun revision(header: RevisionHeader, before: LedgerState, after: LedgerState) = Revision(header.id, header.description,
         OffsetDateTime.parse(header.recordedAt).toInstant().toEpochMilli(), header.writerId, header.sequence, header.parents, header.source,
         difference(before, after), when (header.action) {
-            JournalAction.UPDATE, JournalAction.MERGE -> RevisionAction.UPDATE
+            JournalAction.UPDATE -> RevisionAction.UPDATE
+            JournalAction.MERGE -> RevisionAction.MERGE
             JournalAction.RESTORE -> RevisionAction.RESTORE
             JournalAction.REVERT -> RevisionAction.REVERT
         })
 
     private fun difference(before: LedgerState, after: LedgerState): List<RecordDiff> {
-        val previous = before.toRecords()
-        return recordChanges(previous, after.toRecords()).diffs(previous)
+        return recordDiffs(before.toRecords(), after.toRecords())
     }
 
     companion object {

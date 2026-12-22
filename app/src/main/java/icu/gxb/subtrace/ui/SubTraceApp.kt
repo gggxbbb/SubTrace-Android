@@ -679,7 +679,7 @@ internal fun SubTraceApp(
                                         LocalCredentialNotice provides credentialNotice,
                                     ) {
                                         when (route.page) {
-                                            Page.SUBSCRIPTIONS -> SubscriptionList(ledger, businessDay, selectedId, pages = pages, create = create, compactOverview = compactOverview) {
+                                            Page.SUBSCRIPTIONS -> SubscriptionList(repositoryState.ledger, businessDay, selectedId, pages = pages, create = create, compactOverview = compactOverview) {
                                                 openDetail(Page.SUBSCRIPTION, it)
                                             }
                                             Page.SUBSCRIPTION -> LedgerDetailContent(route.id, primaryDetail && multiPane) { id ->
@@ -694,14 +694,14 @@ internal fun SubTraceApp(
                                                 BundleDetail(ledger, id, actions, navigate, back, showHistory, closeDetail)
                                             }
                                             Page.EDIT_BUNDLE -> BundleForm(ledger, route.id, actions, back)
-                                            Page.REPORTS -> ReportScreen(ledger, actions, businessDay, pages = pages,
+                                            Page.REPORTS -> ReportScreen(ledger, repositoryState.ledger, actions, businessDay, pages = pages,
                                                 onPeriodLabel = { reportPeriod = it },
-                                                openPayment = { if (it in ledger.payments) navigate(Screen(Page.PAYMENT, it)) },
+                                                openPayment = { if (it in ledger.payments) navigate(Screen(Page.PAYMENT, it)) else showHistory(RecordKind.PAYMENT, it) },
                                                 openBundle = {
                                                     if (it in ledger.bundles) navigate(Screen(Page.BUNDLE, it))
                                                     else showHistory(RecordKind.BUNDLE, it)
                                                 },
-                                            ) { navigate(Screen(Page.SUBSCRIPTION, it)) }
+                                            ) { if (it in ledger.subscriptions) navigate(Screen(Page.SUBSCRIPTION, it)) else showHistory(RecordKind.SUBSCRIPTION, it) }
                                             Page.SETTINGS -> SettingsScreen(ledger, actions, pendingImport,
                                                 showHistory = { navigate(Screen(Page.HISTORY)) },
                                                 showCategories = { navigate(Screen(Page.CATEGORIES)) },

@@ -66,10 +66,12 @@ internal fun summaryLines(overview: Overview, today: Long): List<SummaryLine> = 
         add(SummaryLine("${it.subscription.name}$event", it.subscription.id))
     }
     if (isEmpty()) {
-        val change = overview.changeFromLastMonth
-        when (change.signum()) {
-            1 -> add(SummaryLine("较上月同期多 ${displayAmount(change, overview.currency)}"))
-            -1 -> add(SummaryLine("较上月同期少 ${displayAmount(change.abs(), overview.currency)}"))
+        if (overview.changeKnown) {
+            val change = overview.changeFromLastMonth
+            when (change.signum()) {
+                1 -> add(SummaryLine("较上月同期多 ${displayAmount(change, overview.currency)}"))
+                -1 -> add(SummaryLine("较上月同期少 ${displayAmount(change.abs(), overview.currency)}"))
+            }
         }
         overview.upcoming.firstOrNull()?.let {
             val event = if (it.estimated) "预计续费" else "到期"
@@ -100,7 +102,9 @@ internal fun LedgerOverview(overview: Overview, today: Long, compact: Boolean, o
     var trendDay by rememberSaveable { mutableStateOf<Long?>(null) }
     val hasCost = overview.recent.days.last().hasCost
     val dailyLabel = if (hasCost) "今日已记录摊销" else "今日有效"
-    val dailyAmount = if (hasCost) displayAmount(overview.todayCost, overview.currency) else "${overview.activeCount} 项"
+    val dailyAmount = if (hasCost) reportAmountText(overview.todayCost, overview.currency, overview.recent.days.last().unknownCost) else "${overview.activeCount} 项"
+    val monthlyAmount = reportAmountText(overview.monthPaid, overview.currency, overview.month.unknownCashCount > 0)
+    val recentDays = overview.recent.endExclusive - overview.recent.startDay
     Column(Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (compact && !expanded) Surface(
@@ -113,7 +117,7 @@ internal fun LedgerOverview(overview: Overview, today: Long, compact: Boolean, o
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("$dailyLabel $dailyAmount", style = MaterialTheme.typography.titleMedium.tabularNumbers())
-                    if (overview.month.payments.isNotEmpty()) Text("本月已记录实付 ${displayAmount(overview.monthPaid, overview.currency)}", style = MaterialTheme.typography.bodySmall.tabularNumbers())
+                    if (overview.month.payments.isNotEmpty()) Text("本月已记录实付 $monthlyAmount", style = MaterialTheme.typography.bodySmall.tabularNumbers())
                 }
                 DisclosureArrow(false)
             }
@@ -147,7 +151,7 @@ internal fun LedgerOverview(overview: Overview, today: Long, compact: Boolean, o
                     }
                 }
                 if (overview.month.payments.isNotEmpty()) Column(Modifier.padding(top = 8.dp)) {
-                    DetailLine("本月已记录实付", displayAmount(overview.monthPaid, overview.currency))
+                    DetailLine("本月已记录实付", monthlyAmount)
                 }
                 for (line in summaryLines(overview, today)) {
                     val target = line.subscriptionId
@@ -177,9 +181,9 @@ internal fun LedgerOverview(overview: Overview, today: Long, compact: Boolean, o
         RevealSection(expanded) {
             FormGroup {
                 DetailLine("今日有效", overview.activeCount.toString())
-                if (overview.recent.items.isNotEmpty()) DetailLine("近 30 天日均摊销", displayAmount(overview.recent.dailyAverage, overview.currency))
+                if (overview.recent.items.isNotEmpty()) DetailLine("近 $recentDays 天日均摊销", if (overview.recent.unknownCostCount == 0) displayAmount(overview.recent.dailyAverage, overview.currency) else "—")
                 if (overview.recent.trend.any { it.hasAmounts }) {
-                    Section("近 30 天支出趋势")
+                    Section("近 $recentDays 天支出趋势")
                     ReportTrend(overview.recent.trend, overview.currency, today, trendDay) { trendDay = it }
                 }
                 Section("未来 30 天续费日程")

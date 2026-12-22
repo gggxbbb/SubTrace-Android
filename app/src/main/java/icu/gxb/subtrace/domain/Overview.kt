@@ -15,6 +15,7 @@ internal data class Overview(
     val upcoming: List<Renewal>,
     val overdue: Renewal?,
     val month: Report,
+    val changeKnown: Boolean = true,
 ) {
     val activeCount: Int get() = activeIds.size
 }

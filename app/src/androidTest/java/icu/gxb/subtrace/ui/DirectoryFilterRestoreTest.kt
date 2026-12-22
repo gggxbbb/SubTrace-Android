@@ -20,6 +20,7 @@ import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.platform.newId
 import java.io.ObjectInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -42,14 +43,15 @@ class DirectoryFilterRestoreTest {
         } finally {
             parcel.recycle()
         }
-        val sub = Subscription("paid", "已记录金额的订阅", startDay = 1)
-        val payment = Payment("period", sub.id, 1, 1, 31, Money("30", "CNY"))
+        val sub = Subscription(newId(), "已记录金额的订阅", startDay = 1)
+        val payment = Payment(newId(), sub.id, 1, 1, 31, Money("30", "CNY"))
         val ledger = LedgerState(subscriptions = mapOf(sub.id to sub), payments = mapOf(payment.id to payment))
+        val compiled = compileUiFixture(ledger)
         val mounted = mutableStateOf(true)
         var registry = SaveableStateRegistry(null) { true }
         compose.setContent {
             if (mounted.value) CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
-                SubscriptionList(ledger, 2) {}
+                SubscriptionList(compiled, 2) {}
             }
         }
         val state = compose.runOnIdle { registry.performSave().also { mounted.value = false } }

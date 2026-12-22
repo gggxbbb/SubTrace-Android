@@ -195,7 +195,7 @@ class ReportsTest {
         val yen = known.copy(amount = kwd.money("123", "JPY", "1.234"))
         val foreign = Reports.calculate(kwd.copy(payments = mapOf(yen.id to yen)), day, day + 8)
         val row = CSVFormat.RFC4180.parse(StringReader(Reports.paymentsCsv(foreign).drop(1))).use { it.records[1] }
-        assertEquals(listOf("123", "JPY", "1.234"), row.toList().takeLast(3))
+        assertEquals(listOf("123", "JPY", "1.234"), row.toList().subList(2, 5))
         val cost = CSVFormat.RFC4180.parse(StringReader(Reports.itemsCsv(foreign).drop(1))).use { it.records[1] }
         assertEquals("1.234", cost[3])
         assertEquals("100.00", cost[5])

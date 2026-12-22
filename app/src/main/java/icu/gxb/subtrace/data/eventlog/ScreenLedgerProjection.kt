@@ -42,13 +42,13 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
         val bundles = linkedMapOf<String, Bundle>()
         val receipts = linkedMapOf<String, BundleReceipt>()
         for (purchase in purchases) {
-            val payment = ledger.cash.getValue(purchase.cash)
-            val cashPayload = ledger.facts.facts.getValue(payment.id).payload as LedgerEventPayload.CashPay
-            val total = money(payment.original, cashPayload.booking) ?: continue
-            val members = purchase.members.mapNotNull { payments[it.value] }
+            val cash = ledger.cash.getValue(purchase.cash)
+            val cashPayload = ledger.facts.facts.getValue(cash.id).payload as LedgerEventPayload.CashPay
+            val total = money(cash.original, cashPayload.booking) ?: continue
+            val members = purchase.members.map { payment(ledger.entitlements.getValue(it), keepBundleEvidence = true) }
             if (members.isEmpty()) continue
             val rule = bundleRules[purchase.purchase]?.lastOrNull()
-            val bundle = Bundle(purchase.purchase.value, bundleNames.getValue(purchase.bundle), total, payment.on,
+            val bundle = Bundle(purchase.purchase.value, bundleNames.getValue(purchase.bundle), total, cash.on,
                 members.minOf { it.startDay }, if (members.any { it.endDay == null }) null else members.maxOf { requireNotNull(it.endDay) },
                 archived = purchase.bundle in dissolved, allocationRule = if (rule?.method == BundleAllocationMethod.EQUAL) AllocationRule.EQUAL else AllocationRule.COMPLETE_PRICES)
             if (purchase.bundle in dissolved) {
@@ -92,12 +92,13 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             categoryId = profile.category?.value, templateId = record.template, fieldValues = record.fieldValues)
     }
 
-    private fun payment(timeline: EntitlementTimeline): Payment {
+    private fun payment(timeline: EntitlementTimeline, keepBundleEvidence: Boolean = false): Payment {
         val definition = timeline.definition
         val allocations = allocationOwners[timeline.id].orEmpty()
-        val payment = allocations.firstOrNull()?.cash?.let(ledger.cash::get)
         val purchase = purchases.firstOrNull { timeline.id in it.members }
+        val payment = (purchase?.cash ?: allocations.firstOrNull()?.cash)?.let(ledger.cash::get)
         val member = purchase?.let { bundleRules[it.purchase]?.lastOrNull()?.members?.firstOrNull { row -> row.entitlement == timeline.id } }
+        val showBundleEvidence = keepBundleEvidence || purchase?.bundle !in dissolved
         val payload = payment?.let { ledger.facts.facts[it.id]?.payload as? LedgerEventPayload.CashPay }
         val amount = if (purchase != null) {
             val allocation = allocations.firstOrNull()
@@ -133,7 +134,8 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
         return Payment(timeline.id.value, timeline.subscription.value, payment?.on,
             definition.start, timeline.plannedEnd, amount, refundPayload?.let { money(it.amount, it.booking) }, source,
             bundleId = purchase?.purchase?.value?.takeIf { purchase.bundle !in dissolved }, note = payload?.note.orEmpty(),
-            bundleWeight = member?.weight?.let { Money(it.value, "CNY") }, bundleFixed = member?.fixed?.let { money(it, null) },
+            bundleWeight = member?.weight?.takeIf { showBundleEvidence }?.let { Money(it.value, "CNY") },
+            bundleFixed = member?.fixed?.takeIf { showBundleEvidence }?.let { money(it, null) },
             confirmedRefundExcess = refundPayload?.confirmedExchangeDifference?.value,
             planName = plan.name.takeUnless { plan.implicit && upgrade == null }, upgrade = upgrade,
             onlyExpiry = definition.source == EntitlementSource.HOLD, term = definition.period?.let { ServiceTerm(it.unit.screenUnit(), it.count) },

@@ -140,6 +140,7 @@ class FormAccessibilityTest {
             Payment(newId(), expired.id, day - 7, day - 7, day - 1),
             Payment(newId(), active.id, day, day, day + 1, ledger.money("123.456", "KWD", null)),
         ).associateBy(Payment::id)
+        val compiled = compileUiFixture(ledger.copy(payments = payments))
         val schemes = listOf(false, true).flatMap { dark ->
             listOf(false, true).map { dynamic -> ledgerColorScheme(context, dark, dynamic) }
         }
@@ -150,7 +151,7 @@ class FormAccessibilityTest {
             compose.setContent {
                 CompactLargeText {
                     MaterialExpressiveTheme(colorScheme = scheme) {
-                        SubscriptionList(ledger.copy(payments = payments), day, selectedId = expired.id, open = {})
+                        SubscriptionList(compiled, day, selectedId = expired.id, open = {})
                     }
                 }
             }

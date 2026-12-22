@@ -100,7 +100,7 @@ class AdaptiveShowcaseTest {
                         val firstRow = compose.onAllNodesWithTag("subscription-row").onFirst()
                             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
                         assertTrue("首条订阅应出现在首页内", firstRow.height > 0 && firstRow.top >= filter.bottom)
-                        val first = directoryContent(runBlocking { store.state.first() }, today).rows
+                        val first = directoryContent(runBlocking { store.awaitCompiled() }, today).rows
                             .filter { it.matches(SubscriptionFilter.ALL, today) }
                             .minWith(subscriptionOrder(SubscriptionSort.ATTENTION, true, today))
                         val inRow = hasAnyAncestor(hasTestTag("subscription-row"))

@@ -20,6 +20,7 @@ import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.platform.RenewalReminders
+import icu.gxb.subtrace.platform.newId
 import java.time.LocalDate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -33,10 +34,11 @@ class BusinessDayUiTest {
     @Test
     fun directoryAndSummaryUpdateWhileTheSamePageIsOpen() {
         val day = mutableLongStateOf(december31)
-        val sub = Subscription("video", "视频会员", startDay = december31)
-        val payment = Payment("paid", sub.id, december31, december31, december31 + 1, Money("10", "CNY"))
+        val sub = Subscription(newId(), "视频会员", startDay = december31)
+        val payment = Payment(newId(), sub.id, december31, december31, december31 + 1, Money("10", "CNY"))
         val state = LedgerState(subscriptions = mapOf(sub.id to sub), payments = mapOf(payment.id to payment))
-        compose.setContent { SubscriptionList(state, day.longValue) {} }
+        val compiled = compileUiFixture(state)
+        compose.setContent { SubscriptionList(compiled, day.longValue) {} }
         awaitText("视频会员明天到期，续费后请登记")
         compose.runOnIdle { day.longValue = december31 + 1 }
         awaitText("视频会员今天已到期，续费后请登记")
@@ -48,20 +50,21 @@ class BusinessDayUiTest {
     @Test
     fun dateOnlyReportShowsTheServiceDates() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val sub = Subscription("reading", "阅读年卡", startDay = december31 - 20)
-        val period = Payment("period", sub.id, december31 - 20, december31 - 20, december31 + 10)
+        val sub = Subscription(newId(), "阅读年卡", startDay = december31 - 20)
+        val period = Payment(newId(), sub.id, null, december31 - 20, december31 + 10, onlyExpiry = true)
         val ledger = LedgerState(subscriptions = mapOf(sub.id to sub), payments = mapOf(period.id to period))
+        val compiled = compileUiFixture(ledger)
         LedgerStore.open(context).use { store ->
             compose.setContent {
                 val scope = rememberCoroutineScope()
                 val actions = remember { LedgerActions(store, scope, SnackbarHostState()) { RenewalReminders.scanSoon(context) } }
-                ReportScreen(ledger, actions, december31) {}
+                ReportScreen(ledger, compiled, actions, december31) {}
             }
-            awaitText("本期间没有已记录的支出")
+            awaitText("未知权益或费用")
             compose.onNodeWithText("已记录实付").assertDoesNotExist()
-            compose.onNodeWithText("¥0.00", substring = true).assertDoesNotExist()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("金额未知").fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasScrollAction()).performScrollToNode(hasText("阅读年卡"))
-            compose.onNodeWithText("2026-12-11 至 2027-01-10").assertIsDisplayed()
+            compose.onNodeWithText("2027-01-10 到期").assertIsDisplayed()
         }
     }
 
@@ -71,10 +74,11 @@ class BusinessDayUiTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         LedgerStore.open(context).use { store ->
             val ledger = runBlocking { store.state.first() }
+            val compiled = runBlocking { store.awaitCompiled() }
             compose.setContent {
                 val scope = rememberCoroutineScope()
                 val actions = remember { LedgerActions(store, scope, SnackbarHostState()) { RenewalReminders.scanSoon(context) } }
-                ReportScreen(ledger, actions, day.longValue) {}
+                ReportScreen(ledger, compiled, actions, day.longValue) {}
             }
             awaitText("2026 年 12 月")
             compose.runOnIdle { day.longValue = december31 + 1 }

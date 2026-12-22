@@ -85,7 +85,10 @@ import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Report
 import icu.gxb.subtrace.domain.ReportBucket
+import icu.gxb.subtrace.domain.ReportExpenseKind
 import icu.gxb.subtrace.domain.Reports
+import icu.gxb.subtrace.data.eventlog.CompiledLedger
+import icu.gxb.subtrace.data.eventlog.CompiledReports
 import icu.gxb.subtrace.domain.currencyFractionDigits
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import java.math.BigDecimal
@@ -107,13 +110,23 @@ private enum class ReportExport(val title: String) {
 
 internal data class ReportRange(val start: Long, val endExclusive: Long, val label: String)
 
+internal fun reportAmountText(amount: BigDecimal, currency: String, incomplete: Boolean): String = when {
+    !incomplete -> displayAmount(amount, currency)
+    amount.signum() == 0 -> "金额未知"
+    else -> "${displayAmount(amount, currency)}（另有未知金额）"
+}
+
 internal fun ReportRange.through(today: Long): ReportRange =
     if (today in start until endExclusive) copy(endExclusive = today + 1) else this
 
-internal data class ReportPage(val report: Report, val difference: BigDecimal?) {
+internal data class ReportPage(val report: Report, val difference: BigDecimal?, val ledgerId: String = "", val revisionId: String? = null) {
     val paymentKeys: List<String> = buildList {
         val occurrences = mutableMapOf<Pair<Long, String>, Int>()
         for (payment in report.payments) {
+            if (payment.factId != null) {
+                add("cash-fact:${payment.factId}")
+                continue
+            }
             if (payment.refundOfPaymentId != null) {
                 add("refund:${payment.refundOfPaymentId}")
                 continue
@@ -134,21 +147,22 @@ internal data class ReportPage(val report: Report, val difference: BigDecimal?) 
     }
 }
 
-internal data class ReportRequest(val state: LedgerState, val period: ReportPeriod, val range: ReportRange) {
+internal data class ReportRequest(val ledger: CompiledLedger, val period: ReportPeriod, val range: ReportRange) {
     fun calculate(): ReportPage {
-        val report = Reports.calculate(state, range.start, range.endExclusive)
+        val reports = CompiledReports(ledger)
+        val report = reports.calculate(range.start, range.endExclusive)
         val previous = previousRange(period, range)
-        val previousTotal = Reports.calculate(state, previous.start, previous.endExclusive).totalAmortized
-        val difference = if (previousTotal.signum() > 0) {
-            (report.totalAmortized - previousTotal).divide(previousTotal, MathContext.DECIMAL128)
+        val previousReport = reports.calculate(previous.start, previous.endExclusive)
+        val difference = if (previousReport.totalAmortized.signum() > 0 && previousReport.unknownCostCount == 0 && report.unknownCostCount == 0) {
+            (report.totalAmortized - previousReport.totalAmortized).divide(previousReport.totalAmortized, MathContext.DECIMAL128)
         } else null
-        return ReportPage(report, difference)
+        return ReportPage(report, difference, ledger.facts.ledgerId.value, ledger.facts.head?.value)
     }
 }
 
 @Composable
 internal fun ReportScreen(
-    state: LedgerState, actions: LedgerActions, today: Long, pages: LedgerPageCache = remember { LedgerPageCache() },
+    state: LedgerState, compiled: CompiledLedger, actions: LedgerActions, today: Long, pages: LedgerPageCache = remember { LedgerPageCache() },
     onPeriodLabel: (String) -> Unit = {},
     openPayment: (String) -> Unit = {},
     openBundle: (String) -> Unit = {},
@@ -169,7 +183,7 @@ internal fun ReportScreen(
         customStart > customEnd -> "结束日期必须在开始日期当天或之后"
         else -> null
     }
-    val request = remember(state, period, range) { ReportRequest(state, period, range) }
+    val request = remember(compiled, period, range) { ReportRequest(compiled, period, range) }
     LaunchedEffect(pages, request, customError) {
         if (customError == null) pages.report.refresh(request, request::calculate)
     }
@@ -188,6 +202,8 @@ internal fun ReportScreen(
     var exportKind by rememberSaveable { mutableStateOf<ReportExport?>(null) }
     var exportStart by rememberSaveable { mutableLongStateOf(0L) }
     var exportEnd by rememberSaveable { mutableLongStateOf(0L) }
+    var exportLedgerId by rememberSaveable { mutableStateOf("") }
+    var exportRevisionId by rememberSaveable { mutableStateOf<String?>(null) }
     val createFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         val kind = exportKind
         exportKind = null
@@ -196,7 +212,10 @@ internal fun ReportScreen(
             val stop = exportEnd
             actions.run {
                 val content = withContext(Dispatchers.Default) {
-                    val report = Reports.calculate(state, start, stop)
+                    val revision = requireNotNull(exportRevisionId) { "报表版本不存在" }
+                    val source = if (compiled.facts.head?.value == revision) compiled else actions.store.compiledAt(revision)
+                    require(source.facts.ledgerId.value == exportLedgerId) { "账本已更新，请重新导出报表" }
+                    val report = CompiledReports(source).calculate(start, stop)
                     when (kind) {
                         ReportExport.ITEMS -> Reports.itemsCsv(report)
                         ReportExport.PAYMENTS -> Reports.paymentsCsv(report)
@@ -207,10 +226,13 @@ internal fun ReportScreen(
             }
         }
     }
-    val export: (ReportExport) -> Unit = { kind ->
+    val export: (ReportExport) -> Unit = export@{ kind ->
+        val rendered = page ?: return@export
         exportKind = kind
         exportStart = range.start
         exportEnd = range.endExclusive
+        exportLedgerId = rendered.ledgerId
+        exportRevisionId = rendered.revisionId
         createFile.launch("SubTrace-${kind.title}-${dateText(range.start)}_${dateText(range.endExclusive - 1)}.csv")
     }
 
@@ -274,7 +296,7 @@ internal fun ReportScreen(
             }
             if (page != null && customError == null) {
                 val report = page.report
-                fun currency(amount: BigDecimal) = displayAmount(amount, report.baseCurrency)
+                fun currency(amount: BigDecimal, unknown: Int = 0) = reportAmountText(amount, report.baseCurrency, unknown > 0)
                 val hasTrend = report.trend.any(ReportBucket::hasAmounts)
                 if (wide && hasTrend) {
                     item {
@@ -299,14 +321,18 @@ internal fun ReportScreen(
                 }
                 if (report.categories.isNotEmpty()) {
                     item { Box(Modifier.padding(top = 12.dp)) {
-                        Section(if (report.categories.first().share == null) "分类净摊销（占比不适用）" else "分类占比")
+                        Section(when {
+                            report.categories.first().share == null -> "分类净摊销（占比不适用）"
+                            report.unknownCostCount > 0 -> "分类占比（已知部分）"
+                            else -> "分类占比"
+                        })
                     } }
                     items(report.categories, key = { "category:${it.id ?: "@uncategorized"}" }) { category ->
                         Column(Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec())
                             .padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             val share = category.share
-                            if (share == null) DetailLine(category.name, currency(category.cost)) else {
-                                DetailLine(category.name, "${currency(category.cost)} · ${percent(share)}")
+                            if (share == null) DetailLine(category.name, currency(category.cost, category.unknownCount)) else {
+                                DetailLine(category.name, "${currency(category.cost, category.unknownCount)} · ${percent(share)}")
                                 val progress = animateFloatAsState(share.toFloat(), motion.defaultSpatialSpec(), label = "分类占比")
                                 LinearProgressIndicator(progress = { progress.value.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                             }
@@ -318,17 +344,37 @@ internal fun ReportScreen(
                     ReportTableHeader(ReportExport.ITEMS, !actions.busy && exportKind == null, export)
                     if (report.items.isEmpty()) ReportEmpty("本区间没有摊销记录")
                 }
-                itemsIndexed(report.items, key = { _, item -> "item:${item.id.length}:${item.id}:${item.upgradeLoss}:${item.planName.orEmpty()}" }) { index, item ->
+                itemsIndexed(report.items, key = { _, item -> "item:${item.id.length}:${item.id}:${item.kind}:${item.planId ?: item.planName.orEmpty()}" }) { index, item ->
                     SegmentedListItem(
-                        onClick = { openSubscription(item.id) }, shapes = ListItemDefaults.segmentedShapes(index, report.items.size),
+                        onClick = { if (item.id.isNotEmpty()) openSubscription(item.id) }, shapes = ListItemDefaults.segmentedShapes(index, report.items.size),
                         modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
                         leadingContent = state.subscriptions[item.id]?.let { { SubscriptionAvatar(it) } },
                         supportingContent = {
                             val share = item.share?.let { " · ${percent(it)}" }.orEmpty()
-                            Text("${item.category} · 日均 ${currency(item.daily)}$share",
+                            val calendarDaily = if (item.unknownCount > 0) "—" else currency(item.daily)
+                            val service = if (item.kind == ReportExpenseKind.SERVICE && item.serviceDays != null)
+                                " · 服务 ${item.serviceDays} 天 · 服务日均 ${item.serviceDaily?.let { currency(it) } ?: "—"}" else ""
+                            Text("${item.category} · 日均 $calendarDaily$service$share",
                                 style = MaterialTheme.typography.bodyMedium.tabularNumbers())
                         },
-                    ) { DetailLine(item.name, currency(item.cost), mergeDescendants = false) }
+                    ) { DetailLine(item.name, currency(item.cost, item.unknownCount), mergeDescendants = false) }
+                }
+
+                val combined = report.serviceDaily.filter { total -> report.items.count { it.id == total.subscriptionId && it.kind == ReportExpenseKind.SERVICE } > 1 }
+                if (combined.isNotEmpty()) {
+                    item { Section("订阅服务日均") }
+                    items(combined, key = { "service-daily:${it.subscriptionId}" }) { row ->
+                        DetailLine("${row.name} · ${row.days?.let { "$it 天" } ?: "服务日数未知"}", row.daily?.let { currency(it) } ?: "—")
+                    }
+                }
+                if (report.lifetimeItems.isNotEmpty()) {
+                    item { Section("终身费用") }
+                    itemsIndexed(report.lifetimeItems, key = { _, row -> "lifetime:${row.id}:${row.planId ?: row.planName.orEmpty()}" }) { index, row ->
+                        SegmentedListItem(onClick = { if (row.id.isNotEmpty()) openSubscription(row.id) },
+                            shapes = ListItemDefaults.segmentedShapes(index, report.lifetimeItems.size)) {
+                            DetailLine(row.name, currency(row.cost, row.unknownCount))
+                        }
+                    }
                 }
                 item {
                     ReportTableHeader(ReportExport.PAYMENTS, !actions.busy && exportKind == null, export)
@@ -345,18 +391,23 @@ internal fun ReportScreen(
                         supportingContent = {
                             val date = dateText(payment.day)
                             val event = if (payment.refundOfPaymentId == null) date else "退款 · $date"
+                            val original = when {
+                                !payment.originalKnown -> "原币金额未知"
+                                payment.partialPurchase -> "整单 ${displayAmount(payment.amount, payment.currency)}"
+                                payment.currency != report.baseCurrency -> displayAmount(payment.amount, payment.currency)
+                                else -> null
+                            }
+                            val excluded = if (payment.partialPurchase) "未计入 ${reportAmountText(payment.excludedBase, report.baseCurrency, payment.excludedUnknown)}" else null
+                            val pending = if (payment.pendingUnknown || payment.pendingBase.signum() != 0)
+                                "待分摊 ${reportAmountText(payment.pendingBase, report.baseCurrency, payment.pendingUnknown && payment.pendingBase.signum() == 0)}${if (payment.pendingUnknown && payment.pendingBase.signum() != 0) "（归属未知）" else ""}" else null
                             Text(
-                                text = if (payment.currency != report.baseCurrency) {
-                                    "$event · ${displayAmount(payment.amount, payment.currency)}"
-                                } else {
-                                    event
-                                },
+                                text = listOfNotNull(event, original, excluded, pending).joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall.tabularNumbers(),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         },
                     ) {
-                        DetailLine(payment.name, currency(payment.amountBase),
+                        DetailLine(payment.name, currency(payment.amountBase, payment.unknownCount),
                             mergeDescendants = false)
                     }
                 }
@@ -368,22 +419,27 @@ internal fun ReportScreen(
 @Composable
 private fun ReportTotals(page: ReportPage, modifier: Modifier, today: Long) {
     val report = page.report
-    fun currency(amount: BigDecimal) = displayAmount(amount, report.baseCurrency)
+    fun currency(amount: BigDecimal, unknown: Int = 0) = reportAmountText(amount, report.baseCurrency, unknown > 0)
     Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${dateText(report.startDay)} 至 ${dateText(report.endExclusive - 1)}",
                 style = MaterialTheme.typography.labelLarge)
-            if (report.items.isNotEmpty()) {
-                AmountFigure(if (report.endExclusive > today + 1) "完整期间已记录摊销" else "已记录摊销", currency(report.totalAmortized))
+            if (report.items.isNotEmpty() || report.unknownCostCount > 0) {
+                AmountFigure(if (report.endExclusive > today + 1) "完整期间已记录摊销" else "已记录摊销", currency(report.totalAmortized, report.unknownCostCount))
                 page.difference?.let { difference ->
                     DetailLine("较上期同期", (if (difference.signum() > 0) "+" else "") + percent(difference))
                 }
-                DetailLine("日均摊销", currency(report.dailyAverage))
+                DetailLine("日均摊销", if (report.unknownCostCount == 0) currency(report.dailyAverage) else "—")
             }
-            if (report.payments.isNotEmpty()) DetailLine("已记录实付", currency(report.totalPaid))
-            if (report.unallocated.signum() > 0) DetailLine("其中待分摊", currency(report.unallocated))
-            if (report.items.isEmpty() && report.payments.isEmpty()) ReportEmpty("本期间没有已记录的支出")
+            if (report.payments.isNotEmpty()) DetailLine("已记录实付", currency(report.totalPaid, report.unknownCashCount))
+            if (report.hasLifetimeCosts) DetailLine("终身费用", currency(report.lifetime, report.lifetimeUnknownCount))
+            if (report.unallocated.signum() > 0 || report.unallocatedUnknownCount > 0) DetailLine("其中待分摊", currency(report.unallocated, report.unallocatedUnknownCount))
+            if (report.unknownCashCount > 0) DetailLine("未知现金流水", "${report.unknownCashCount} 笔")
+            if (report.unknownCostCount > 0) DetailLine("未知权益或费用", "${report.unknownCostCount} 项")
+            if (report.unknownExchangeCount > 0) DetailLine("缺少汇率依据", "${report.unknownExchangeCount} 项")
+            if (report.unknownAllocationCount > 0) DetailLine("分摊归属未确定", "${report.unknownAllocationCount} 项")
+            if (report.items.isEmpty() && report.payments.isEmpty() && !report.hasLifetimeCosts && report.unknownCostCount == 0) ReportEmpty("本期间没有已记录的支出")
         }
     }
 }
@@ -444,6 +500,8 @@ internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String, today:
     fun currency(amount: BigDecimal) = displayAmount(amount, currencyCode)
     val selected = trendIndex(trend, today, selectedDay)
     val bucket = trend[selected]
+    val paidText = reportAmountText(bucket.paid, currencyCode, bucket.unknownCash)
+    val costText = reportAmountText(bucket.amortized, currencyCode, bucket.unknownCost)
     fun select(index: Int) = onSelect(trend[index].startDay)
     val handleSelect by rememberUpdatedState(onSelect)
     val currentSelected by rememberUpdatedState(selected)
@@ -491,7 +549,7 @@ internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String, today:
         Modifier.fillMaxWidth()
             .semantics {
                 contentDescription = "摊销成本和实付净额趋势"
-                stateDescription = "${bucket.label}，摊销 ${currency(bucket.amortized)}，实付 ${currency(bucket.paid)}"
+                stateDescription = "${bucket.label}，摊销 $costText，实付 $paidText"
                 if (trend.size > 1) {
                     progressBarRangeInfo = ProgressBarRangeInfo(selected.toFloat(), 0f..trend.lastIndex.toFloat(), trend.size - 2)
                     setProgress { target ->
@@ -512,10 +570,16 @@ internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String, today:
     ) {
         val axisWidth = minOf(labelWidth + 8.dp, maxWidth * 0.4f)
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            TrendPanel("实付净额", currency(bucket.paid), paid, MaterialTheme.colorScheme.tertiary, axisWidth,
+            TrendPanel("实付净额", paidText, paid, MaterialTheme.colorScheme.tertiary, axisWidth,
                 labelHeight, selected, highlight, focused, plotInput.testTag("trend-paid"))
-            TrendPanel("摊销成本", currency(bucket.amortized), amortized, MaterialTheme.colorScheme.primary, axisWidth,
+            TrendPanel("摊销成本", costText, amortized, MaterialTheme.colorScheme.primary, axisWidth,
                 labelHeight, selected, highlight, focused, plotInput.testTag("trend-amortized"))
+            val days = bucket.endExclusive - bucket.startDay
+            if (days > 1) {
+                val dailyCost = if (bucket.unknownCost) "—" else currency(bucket.amortized.divide(days.toBigDecimal(), MathContext.DECIMAL128))
+                val dailyCash = if (bucket.unknownCash) "—" else currency(bucket.paid.divide(days.toBigDecimal(), MathContext.DECIMAL128))
+                Text("$days 天 · 日均摊销 $dailyCost · 日均实付 $dailyCash", style = MaterialTheme.typography.bodySmall)
+            }
             Row(Modifier.fillMaxWidth().padding(start = axisWidth), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(trend.first().label, Modifier.weight(1f), style = axisStyle)
                 if (trend.size > 1) {

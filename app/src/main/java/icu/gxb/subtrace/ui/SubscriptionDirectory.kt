@@ -68,16 +68,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.R
-import icu.gxb.subtrace.domain.Billing
-import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.data.eventlog.CompiledLedger
+import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.LedgerQueries
+import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
+import icu.gxb.subtrace.data.eventlog.compiledOverview
 import icu.gxb.subtrace.domain.Overview
 import icu.gxb.subtrace.domain.Payment
-import icu.gxb.subtrace.domain.PlanPeriods
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
-import icu.gxb.subtrace.domain.ledgerOverview
 import icu.gxb.subtrace.domain.includedInReports
-import icu.gxb.subtrace.domain.renewalSchedule
 import icu.gxb.subtrace.platform.SubscriptionAvatar
 import java.math.BigDecimal
 import java.text.Collator
@@ -109,6 +109,8 @@ internal data class SubscriptionRow(
     val activeToday: Boolean,
     val estimatedDay: Long? = null,
     val lifetime: Payment? = null,
+    val dailyUnknown: Boolean = false,
+    val monthlyUnknown: Boolean = false,
 ) {
     val attentionDay: Long? get() = estimatedDay ?: expiry
 
@@ -141,21 +143,26 @@ private fun SubscriptionRow.attentionGroup(today: Long): AttentionGroup {
     }
 }
 
-internal fun directoryContent(state: LedgerState, today: Long): DirectoryContent {
-    val overview = ledgerOverview(state, today)
-    val payments = state.payments.values.groupBy(Payment::subscriptionId)
-    val monthly = overview.month.items.groupBy { it.id }.mapValues { (_, parts) -> parts.sumOf { it.cost } }
+internal fun directoryContent(compiled: CompiledLedger, today: Long): DirectoryContent {
+    val state = ScreenLedgerProjection(compiled, today).state()
+    val queries = LedgerQueries(compiled)
+    val overview = compiledOverview(compiled, state, today, queries)
+    val monthly = overview.month.items.groupBy { it.id }
+    val timelinesBySubscription = compiled.entitlements.values.groupBy { it.subscription }
     val rows = state.subscriptions.values.map { subscription ->
-        val records = payments[subscription.id].orEmpty()
-        val daily = Billing.costSegments(subscription, records, today, today + 1).takeIf { it.isNotEmpty() }
-            ?.let { segments -> state.fx.display(segments.sumOf { it.amountBetween(today, today + 1) }) }
-        val expiry = Billing.expiry(subscription, records, today)
-        val renewal = renewalSchedule(subscription, records, today)
-        val periods = PlanPeriods(subscription, records)
-        val lifetime = periods.latestLifetime(today) ?: periods.nextLifetime(today).takeIf { expiry == null && renewal == null }
-        SubscriptionRow(subscription, expiry, daily,
-            monthly[subscription.id], subscription.id in overview.activeIds,
-            renewal?.day?.takeIf { renewal.estimated }, lifetime)
+        val id = LedgerId(subscription.id)
+        val daily = queries.costOn(id, today)
+        val expiry = queries.coverageEnd(id, today)
+        val renewal = queries.renewalDate(id, today)
+        val timelines = timelinesBySubscription[id].orEmpty()
+        val latest = timelines.filter { it.definition.start <= today }.maxWithOrNull(compareBy({ it.definition.start }, { it.lifetime }, { it.id.value }))
+        val lifetime = latest?.takeIf { it.lifetime }
+            ?: timelines.filter { it.lifetime && it.definition.start > today }.minByOrNull { it.definition.start }?.takeIf { expiry == null && renewal == null }
+        val record = lifetime?.let { state.payments.getValue(it.id.value).copy(endDay = it.actualEnd) }
+        val month = monthly[subscription.id]
+        SubscriptionRow(subscription, expiry, daily?.known, month?.sumOf { it.cost }, subscription.id in overview.activeIds,
+            renewal.takeIf { expiry == null && queries.renewalEnabled(id, today) }, record,
+            daily?.complete == false, month?.any { it.unknownCount > 0 } == true)
     }
     return DirectoryContent(overview, rows)
 }
@@ -180,8 +187,8 @@ internal fun subscriptionOrder(sort: SubscriptionSort, ascending: Boolean, today
             SubscriptionSort.EXPIRY -> compareAmounts(left.expiry, right.expiry)
             SubscriptionSort.NAME -> if (ascending) names.compare(left.subscription.name, right.subscription.name)
                 else names.compare(right.subscription.name, left.subscription.name)
-            SubscriptionSort.DAILY -> compareAmounts(left.daily, right.daily)
-            SubscriptionSort.MONTHLY -> compareAmounts(left.monthly, right.monthly)
+            SubscriptionSort.DAILY -> compareAmounts(left.daily.takeUnless { left.dailyUnknown }, right.daily.takeUnless { right.dailyUnknown })
+            SubscriptionSort.MONTHLY -> compareAmounts(left.monthly.takeUnless { left.monthlyUnknown }, right.monthly.takeUnless { right.monthlyUnknown })
         }
     }.thenBy(names) { it.subscription.name }.thenBy { it.subscription.id }
 }
@@ -189,7 +196,7 @@ internal fun subscriptionOrder(sort: SubscriptionSort, ascending: Boolean, today
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SubscriptionList(
-    state: LedgerState, today: Long, selectedId: String? = null,
+    compiled: CompiledLedger, today: Long, selectedId: String? = null,
     pages: LedgerPageCache = remember { LedgerPageCache() },
     create: (() -> Unit)? = null,
     compactOverview: Boolean = false,
@@ -206,9 +213,9 @@ internal fun SubscriptionList(
     var showFilters by rememberSaveable { mutableStateOf(false) }
     val filter = savedFilter.current
     if (savedFilter != filter) SideEffect { savedFilter = filter }
-    LaunchedEffect(pages, state, today) {
-        pages.directory.refresh(state to today) { directoryContent(state, today) }
-        pages.warmCurrentMonth(state, today)
+    LaunchedEffect(pages, compiled, today) {
+        pages.directory.refresh(compiled to today) { directoryContent(compiled, today) }
+        pages.warmCurrentMonth(compiled, today)
     }
     val directory = pages.directory.current ?: return LoadingLedger()
     val rows = directory.rows
@@ -300,8 +307,8 @@ internal fun SubscriptionList(
             val subscription = row.subscription
             val active = subscription.id == selectedId
             val summary = subscriptionRowSummary(row, today, selected = active)
-            val daily = row.daily?.let { displayAmount(it, directory.overview.currency) }
-            val monthly = row.monthly?.let { displayAmount(it, directory.overview.currency) }
+            val daily = row.daily?.let { reportAmountText(it, directory.overview.currency, row.dailyUnknown) }
+            val monthly = row.monthly?.let { reportAmountText(it, directory.overview.currency, row.monthlyUnknown) }
             val excluded = !subscription.includedInReports
             val showMonthly = sort == SubscriptionSort.MONTHLY
             val amount = if (showMonthly) monthly else daily

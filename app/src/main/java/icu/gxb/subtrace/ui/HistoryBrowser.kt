@@ -31,11 +31,14 @@ import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.RecordRef
 import icu.gxb.subtrace.data.Revision
 import icu.gxb.subtrace.data.toRecords
+import icu.gxb.subtrace.data.eventlog.CompiledLedger
+import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
 import icu.gxb.subtrace.domain.FieldTemplate
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.availableFieldTemplates
 import icu.gxb.subtrace.domain.domainFieldTemplate
-import icu.gxb.subtrace.platform.BeijingCalendar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.time.Instant
 
@@ -92,17 +95,19 @@ private fun fieldsForSearch(change: RecordDiff, names: Map<RecordRef, String>, t
 
 @Composable
 internal fun HistoricalLedgerScreen(actions: LedgerActions, revisionId: String, occurredAt: Long) {
-    var state by remember(revisionId) { mutableStateOf<LedgerState?>(null) }
+    var state by remember(revisionId) { mutableStateOf<Pair<CompiledLedger, LedgerState>?>(null) }
     var unavailable by remember(revisionId) { mutableStateOf<String?>(null) }
     LaunchedEffect(revisionId) {
         try {
-            state = actions.store.snapshotAt(revisionId)
+            val compiled = actions.store.compiledAt(revisionId)
+            val day = Instant.ofEpochMilli(occurredAt).atZone(compiled.timezone).toLocalDate().toEpochDay()
+            state = withContext(Dispatchers.Default) { compiled to ScreenLedgerProjection(compiled, day).state() }
         } catch (missing: IllegalArgumentException) {
             unavailable = missing.message ?: "找不到这个历史版本"
         }
     }
-    val ledger = state ?: return unavailable?.let { EmptyPage(it) } ?: LoadingLedger()
-    val day = remember(occurredAt) { Instant.ofEpochMilli(occurredAt).atZone(BeijingCalendar.zone).toLocalDate().toEpochDay() }
+    val (compiled, ledger) = state ?: return unavailable?.let { EmptyPage(it) } ?: LoadingLedger()
+    val day = remember(occurredAt, compiled.timezone) { Instant.ofEpochMilli(occurredAt).atZone(compiled.timezone).toLocalDate().toEpochDay() }
     val records = remember(ledger) { ledger.toRecords().mapValues { (ref, json) -> RecordDiff(ref, ChangeKind.ADDED, null, json.toString()) } }
     val templates = remember(ledger) { ledger.availableFieldTemplates() }
     val names = remember(ledger) { buildMap {
@@ -124,7 +129,7 @@ internal fun HistoricalLedgerScreen(actions: LedgerActions, revisionId: String, 
                 ConnectedChoices(listOf("账目", "报表"), section, { it }) { section = it }
             }
             if (section == "报表") {
-                ReportScreen(ledger, actions, day, openPayment = { show(RecordKind.PAYMENT, it) }, openBundle = {
+                ReportScreen(ledger, compiled, actions, day, openPayment = { show(RecordKind.PAYMENT, it) }, openBundle = {
                     show(if (it in ledger.bundles) RecordKind.BUNDLE else RecordKind.BUNDLE_RECEIPT, it)
                 }) { show(RecordKind.SUBSCRIPTION, it) }
             } else {

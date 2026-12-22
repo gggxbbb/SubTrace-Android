@@ -5,12 +5,19 @@ import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Reports
 import icu.gxb.subtrace.domain.Subscription
+import icu.gxb.subtrace.data.eventlog.compileScreenFixture
+import icu.gxb.subtrace.platform.newId
+import java.io.File
 import java.time.LocalDate
 import org.apache.commons.csv.CSVFormat
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import kotlinx.coroutines.runBlocking
 
 class ReportPeriodTest {
+    @get:Rule val folder = TemporaryFolder(File("build/report-period-tests").apply { mkdirs() })
     private fun day(value: String) = LocalDate.parse(value).toEpochDay()
 
     @Test
@@ -35,19 +42,20 @@ class ReportPeriodTest {
     }
 
     @Test
-    fun screenTrendAndCsvUseTheSelectedDaysAndRegisteredPayments() {
+    fun screenTrendAndCsvUseTheSelectedDaysAndRegisteredPayments() = runBlocking {
         val today = day("2026-12-02")
         val month = reportRange(ReportPeriod.MONTH, today, today, today)
         val november = day("2026-11-01")
-        val subscription = Subscription("music", "音乐", startDay = november)
+        val subscription = Subscription(newId(), "音乐", startDay = november)
         val payments = listOf(
-            Payment("last", "music", november, november, month.start, Money("30", "CNY")),
-            Payment("this", "music", month.start, month.start, month.endExclusive, Money("31", "CNY")),
-            Payment("next", "music", month.start + 20, month.endExclusive, month.endExclusive + 7, Money("7", "CNY")),
+            Payment(newId(), subscription.id, november, november, month.start, Money("30", "CNY")),
+            Payment(newId(), subscription.id, month.start, month.start, month.endExclusive, Money("31", "CNY")),
+            Payment(newId(), subscription.id, month.start + 20, month.endExclusive, month.endExclusive + 7, Money("7", "CNY")),
         )
-        val state = LedgerState(subscriptions = mapOf("music" to subscription), payments = payments.associateBy(Payment::id))
-        val partial = ReportRequest(state, ReportPeriod.MONTH, month.through(today)).calculate()
-        val full = ReportRequest(state, ReportPeriod.MONTH, month).calculate()
+        val state = LedgerState(subscriptions = mapOf(subscription.id to subscription), payments = payments.associateBy(Payment::id))
+        val compiled = compileScreenFixture(folder.root, state, today)
+        val partial = ReportRequest(compiled, ReportPeriod.MONTH, month.through(today)).calculate()
+        val full = ReportRequest(compiled, ReportPeriod.MONTH, month).calculate()
         assertEquals(0, partial.report.totalAmortized.compareTo("2".toBigDecimal()))
         assertEquals(0, requireNotNull(partial.difference).signum())
         assertEquals(2, partial.report.trend.size)

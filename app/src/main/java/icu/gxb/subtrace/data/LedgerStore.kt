@@ -35,11 +35,15 @@ class LedgerStore private constructor(private val eventStore: EventLedgerStore) 
     internal val repositoryStatus get() = eventStore.status
 
     internal suspend fun awaitState(): LedgerState = eventStore.awaitState()
+
+    internal suspend fun awaitCompiled(): CompiledLedger = eventStore.awaitCompiled()
     internal suspend fun retryLoad() = eventStore.retryLoad()
     internal suspend fun exportRaw(resolver: ContentResolver, uri: Uri) = eventStore.exportRaw(resolver, uri)
     internal suspend fun recoverTail() = eventStore.recoverTail()
 
     suspend fun snapshotAt(revisionId: String): LedgerState = eventStore.snapshotAt(revisionId)
+
+    internal suspend fun compiledAt(revisionId: String): CompiledLedger = eventStore.compiledAt(revisionId)
 
     suspend fun update(description: String, transform: (LedgerState) -> LedgerState) {
         eventStore.updateWithReceipt(description, null, transform)

@@ -2,6 +2,7 @@ package icu.gxb.subtrace.data.eventlog
 
 import icu.gxb.subtrace.domain.AllocationRule
 import icu.gxb.subtrace.domain.Bundle
+import icu.gxb.subtrace.domain.BundleReceipt
 import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Money
@@ -13,6 +14,7 @@ import icu.gxb.subtrace.domain.SubscriptionIcon
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.UpgradeCompensationMethod
 import icu.gxb.subtrace.domain.domainFieldTemplate
+import icu.gxb.subtrace.domain.withCategoryIdentities
 import icu.gxb.subtrace.platform.newId
 import java.math.RoundingMode
 import java.time.LocalDate
@@ -23,13 +25,15 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
     private val facts = ledger.facts.activeFacts.toList()
     private val screen = ScreenLedgerProjection(ledger, on.toEpochDay()).state()
     private val events = mutableListOf<FactEvent>()
+    private val voided = mutableSetOf<LedgerId>()
     private val plans = ledger.plans.toMutableMap()
     private val quotes = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxQuote)?.let { fact.id to it } }.toMutableList()
     private val switches = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxSwitch)?.let { fact.id to icu.gxb.subtrace.domain.CurrencySwitch(it.to.value, it.oldUnitsPerNew.value) } }.toMutableList()
     private val currentPlans = mutableMapOf<LedgerId, LedgerId>()
     private val priceIds = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanPrice)?.let { it.plan to fact.id } }.toMap().toMutableMap()
 
-    fun plan(target: LedgerState): List<FactEvent> {
+    fun plan(requested: LedgerState): List<FactEvent> {
+        val target = requested.withCategoryIdentities()
         if (target == screen) return emptyList()
         applyCurrency(target)
         applyMetadata(target)
@@ -48,10 +52,13 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         for ((id, bundle) in targetBundles) {
             val previous = screen.bundles[id] ?: screen.bundleReceipts[id]?.bundle
             val members = target.payments.values.filter { it.bundleId == id || target.bundleReceipts[id]?.memberIds?.contains(it.id) == true }
-            if (bundle != previous || members.any { it != screen.payments[it.id] } || (id in target.bundleReceipts) != (id in screen.bundleReceipts)) {
-                saveBundle(bundle, members, id in target.bundleReceipts)
+            val previousMembers = screen.bundleReceipts[id]?.memberIds ?: screen.payments.values.filter { it.bundleId == id }.mapTo(mutableSetOf()) { it.id }
+            if (bundle != previous || members.mapTo(mutableSetOf()) { it.id } != previousMembers || members.any { it != screen.payments[it.id] } ||
+                (id in target.bundleReceipts) != (id in screen.bundleReceipts)) {
+                saveBundle(bundle, members, target.bundleReceipts[id])
             }
         }
+        removePurchases((screen.bundles.keys + screen.bundleReceipts.keys) - targetBundles.keys)
         for ((id, payment) in target.payments) if (payment != screen.payments[id]) savePaymentFacts(payment, target)
         val retained = target.bundleReceipts.values.flatMap { it.memberIds }.toSet()
         for (id in screen.payments.keys - target.payments.keys - retained) removePayment(LedgerId(id))
@@ -73,7 +80,7 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         return old.id
     }
 
-    private fun void(old: EffectiveFact?) { if (old != null) add(FactVoid(old.id, old.version, "移除记录")) }
+    private fun void(old: EffectiveFact?) { if (old != null && voided.add(old.id)) add(FactVoid(old.id, old.version, "移除记录")) }
 
     private fun saveSubscription(subscription: Subscription, old: Subscription?) {
         val id = LedgerId(subscription.id)
@@ -215,29 +222,38 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
 
     private val bundleCash = facts.mapNotNull { fact -> (fact.payload as? BundlePurchase)?.let { it.purchase.value to it.cash } }.toMap().toMutableMap()
 
-    private fun saveBundle(bundle: Bundle, payments: List<Payment>, dissolved: Boolean) {
-        if (payments.isEmpty()) return
+    private fun saveBundle(bundle: Bundle, payments: List<Payment>, receipt: BundleReceipt?) {
+        if (payments.isEmpty() && receipt == null) return
         val id = LedgerId(bundle.id)
-        replace(current { it is BundleDefine && it.bundle == id }, BundleDefine(id, bundle.name))
         val oldPurchase = current { it is BundlePurchase && it.purchase == id }
-        val oldCash = (oldPurchase?.payload as? BundlePurchase)?.cash?.let { ledger.facts.facts[it] }
-        val cash = replace(oldCash, LedgerEventPayload.CashPay(bundle = id, on = date(bundle.paidDay), amount = amount(bundle.total), booking = booking(bundle.total), source = CashSource.BUNDLE))
+        val existingPurchase = oldPurchase?.payload as? BundlePurchase
+        val bundleId = existingPurchase?.bundle ?: id
+        replace(current { it is BundleDefine && it.bundle == bundleId }, BundleDefine(bundleId, bundle.name))
+        val oldCash = existingPurchase?.cash?.let { ledger.facts.facts[it] }
+        val cash = replace(oldCash, LedgerEventPayload.CashPay(bundle = bundleId, on = date(bundle.paidDay), amount = amount(bundle.total), booking = booking(bundle.total), source = CashSource.BUNDLE))
         bundleCash[bundle.id] = cash
-        replace(oldPurchase, BundlePurchase(id, id, cash, payments.map { LedgerId(it.id) }, date(bundle.paidDay)))
+        val members = receipt?.memberIds?.toList() ?: payments.map { it.id }
+        replace(oldPurchase, BundlePurchase(bundleId, id, cash, members.map(::LedgerId), date(bundle.paidDay)))
         val previousRule = current { it is BundleAllocate && it.purchase == id }
         val previous = previousRule?.payload as? BundleAllocate
-        val proposedMembers = payments.map { member ->
-            val entitlement = LedgerId(member.id)
-            val plan = ledger.entitlements[entitlement]?.definition?.plan ?: currentPlans[LedgerId(member.subscriptionId)]
-                ?: plans.values.firstOrNull { it.subscription.value == member.subscriptionId }?.id
-            BundleAllocationMember(entitlement, member.bundleFixed?.let(::amount), plan?.let(priceIds::get),
-                member.bundleWeight?.base?.let(::DecimalValue), member.bundleFixed?.amount?.toBigDecimal()?.signum() == 0)
+        val paymentsById = payments.associateBy(Payment::id)
+        val proposedMembers = members.map { memberId ->
+            val entitlement = LedgerId(memberId)
+            val row = paymentsById[memberId]
+            val historical = receipt?.members?.get(memberId)
+            val subscriptionId = historical?.subscriptionId ?: requireNotNull(row).subscriptionId
+            val fixed = if (historical != null) historical.fixed else row?.bundleFixed
+            val weight = if (historical != null) historical.weight else row?.bundleWeight
+            val plan = ledger.entitlements[entitlement]?.definition?.plan ?: currentPlans[LedgerId(subscriptionId)]
+                ?: plans.values.firstOrNull { it.subscription.value == subscriptionId }?.id
+            BundleAllocationMember(entitlement, fixed?.let(::amount), plan?.let(priceIds::get),
+                weight?.base?.let(::DecimalValue), fixed?.amount?.toBigDecimal()?.signum() == 0)
         }
         val method = if (bundle.allocationRule == AllocationRule.EQUAL) BundleAllocationMethod.EQUAL else BundleAllocationMethod.COMPLETE_PRICES
         val same = previous?.members?.map { Triple(it.entitlement, it.fixed, it.weight) } == proposedMembers.map { Triple(it.entitlement, it.fixed, it.weight) } && method == previous?.method
         if (!same) replace(previousRule, BundleAllocate(id, method, proposedMembers,
             proposedMembers.all { method == BundleAllocationMethod.EQUAL || it.fixed != null || it.price != null || it.weight != null || it.gifted }))
-        if (dissolved && current { it is BundleDissolve && it.bundle == id } == null) add(BundleDissolve(id, date(on)))
+        if (receipt != null && current { it is BundleDissolve && it.bundle == bundleId } == null) add(BundleDissolve(bundleId, date(on)))
     }
 
     private fun removePayment(id: LedgerId) {
@@ -250,6 +266,27 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         } }.forEach(::void)
         related.forEach { cash -> ledger.cash[cash]?.takeIf { it.bundle == null }?.let { void(ledger.facts.facts[cash]) } }
         void(ledger.facts.facts[id])
+    }
+
+    private fun removePurchases(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val purchases = facts.mapNotNull { fact -> (fact.payload as? BundlePurchase)?.let { fact to it } }
+        val removed = purchases.filter { (_, purchase) -> purchase.purchase.value in ids }
+        val removedBundles = removed.map { it.second.bundle }.toSet() - (purchases - removed.toSet()).map { it.second.bundle }.toSet()
+        val removedCash = removed.mapTo(mutableSetOf()) { it.second.cash }
+        val removedPurchaseIds = removed.mapTo(mutableSetOf()) { it.second.purchase }
+        val removedAllocations = facts.filter { (it.payload as? LedgerEventPayload.AllocationAssign)?.cash in removedCash }.mapTo(mutableSetOf()) { it.id }
+        removed.forEach { (fact, purchase) -> void(fact); void(ledger.facts.facts[purchase.cash]) }
+        facts.filter { fact -> when (val payload = fact.payload) {
+            is BundleAllocate -> payload.purchase in removedPurchaseIds
+            is BundleDefine -> payload.bundle in removedBundles
+            is BundleMember -> payload.bundle in removedBundles
+            is BundleDissolve -> payload.bundle in removedBundles
+            is LedgerEventPayload.CashRefund -> payload.payment in removedCash
+            is LedgerEventPayload.AllocationAssign -> payload.cash in removedCash
+            is LedgerEventPayload.AllocationAdjust -> payload.allocation in removedAllocations
+            else -> false
+        } }.forEach(::void)
     }
 
     private fun applyMetadata(target: LedgerState) {

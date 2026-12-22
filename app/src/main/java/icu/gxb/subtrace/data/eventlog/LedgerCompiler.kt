@@ -102,7 +102,14 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
     private fun collectDeclaredCosts() {
         for (timeline in timelines.values) {
             val amount = timeline.definition.declaredAmount ?: continue
-            placeEntitlement(timeline.id, timeline.id, exchange.value(timeline.id, amount), false)
+            val value = exchange.value(timeline.id, amount)
+            if (timeline.definition.unknownStart && timeline.plannedAmortization.isEmpty()) {
+                val hold = projection.state.facts.getValue(timeline.id).payload as LedgerEventPayload.EntitlementHold
+                if (amount is RecordedAmount.Known && (value.known.signum() != 0 || !value.complete)) {
+                    entries.add(LedgerCostEntry(timeline.id, timeline.subscription, hold.registeredOn.day.toEpochDay(), value,
+                        AllocationTargetKind.UNALLOCATED, timeline.id))
+                }
+            } else placeEntitlement(timeline.id, timeline.id, value, false)
         }
     }
 
@@ -378,7 +385,7 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         val assigned = costs.map { it.entitlement }.toSet() + entries.mapNotNull { it.entitlement }
         for (timeline in timelines.values) {
             if (timeline.id !in assigned && timeline.plannedAmortization.isNotEmpty()) {
-                placeEntitlement(timeline.id, timeline.id, LedgerValue.unknown(timeline.id, UnknownReason.ALLOCATION), false)
+                placeEntitlement(timeline.id, timeline.id, LedgerValue.unknown(timeline.id, UnknownReason.USER), false)
             }
         }
     }

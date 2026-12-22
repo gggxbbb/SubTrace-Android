@@ -70,6 +70,44 @@ class ScreenEventPlannerTest {
         assertEquals(bundle.id, state(repository).bundles.values.single().id)
     }
 
+    @Test fun removingAllPurchaseRecordsVoidsItsCashMembersAndAllocationsTogether() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("remove-purchase.jsonl"), LedgerId(newId()))
+        repository.open()
+        val first = Subscription(newId(), "影音", category = "娱乐", startDay = day, mode = TrackingMode.MANUAL)
+        val second = Subscription(newId(), "音乐", startDay = day, mode = TrackingMode.MANUAL)
+        val bundle = Bundle(newId(), "联合会员", Money("60", "CNY"), day, day, day + 30)
+        val bought = Billing.saveBundle(state(repository), bundle, listOf(first, second).map { BundlePart(it, day, day + 30, fixed = Money("30", "CNY")) })
+        commit(repository, bought)
+        val stored = state(repository)
+        assertEquals("娱乐", stored.categories.getValue(requireNotNull(stored.subscriptions.getValue(first.id).categoryId)).name)
+        val removed = stored.copy(subscriptions = emptyMap(), payments = emptyMap(), bundles = emptyMap())
+        commit(repository, removed)
+        assertTrue(ready(repository).cash.isEmpty())
+        assertTrue(ready(repository).entitlements.isEmpty())
+        assertTrue(ready(repository).allocations.isEmpty())
+        assertTrue(state(repository).bundles.isEmpty())
+    }
+
+    @Test fun dissolvingAnUnequallyAllocatedBundlePreservesFrozenSharesAndUnassignedCash() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("dissolve-purchase.jsonl"), LedgerId(newId()))
+        repository.open()
+        val first = Subscription(newId(), "影音", startDay = day, mode = TrackingMode.MANUAL)
+        val second = Subscription(newId(), "音乐", startDay = day, mode = TrackingMode.MANUAL)
+        val bundle = Bundle(newId(), "联合会员", Money("100", "CNY"), day, day, day + 30)
+        val bought = Billing.saveBundle(state(repository), bundle, listOf(BundlePart(first, day, day + 30, fixed = Money("40", "CNY")),
+            BundlePart(second, day, day + 30, fixed = Money("20", "CNY"))))
+        commit(repository, bought)
+        val before = CompiledReports(ready(repository)).calculate(day, day + 30)
+        commit(repository, Billing.removeBundle(state(repository), bundle.id))
+        val after = CompiledReports(ready(repository)).calculate(day, day + 30)
+        assertEquals(before, after)
+        assertEquals(0, after.unallocated.compareTo("40".toBigDecimal()))
+        val detached = state(repository)
+        Billing.validate(detached)
+        assertEquals(setOf("40", "20"), detached.bundleReceipts.getValue(bundle.id).members.values.map { it.fixed?.amount }.toSet())
+        assertTrue(detached.payments.values.all { it.bundleId == null && it.bundleFixed == null })
+    }
+
     @Test fun dayCompensationRoundTripsWithSeparateCashAndExtensionCosts() = runBlocking {
         val path = folder.root.resolve("day-compensation.jsonl")
         val writer = LedgerId(newId())

@@ -23,27 +23,47 @@ internal enum class LedgerNoticeKind { RENEWAL, EXPIRY, TRIAL_END, FIRST_CHARGE,
 internal data class LedgerNotice(val subscription: LedgerId, val fact: LedgerId, val day: Long, val kind: LedgerNoticeKind)
 
 internal class LedgerQueries(private val ledger: CompiledLedger) {
+    private val entitlements = ledger.entitlements.values.groupBy { it.subscription }
+    private val costsByEntitlement = ledger.costs.groupBy { it.entitlement }
+    private val costsBySubscription = ledger.costs.groupBy { ledger.entitlements.getValue(it.entitlement).subscription }
+    private val adjustmentsBySubscription = ledger.entries.filter { it.kind in setOf(AllocationTargetKind.LOSS,
+        AllocationTargetKind.REFUND_ADJUSTMENT, AllocationTargetKind.EXCHANGE_ADJUSTMENT) }.groupBy { it.subscription }
+    private val renewalChanges = ledger.facts.activeFacts.mapNotNull { fact ->
+        when (val payload = fact.payload) {
+            is LedgerEventPayload.RenewalCancel -> payload.subscription to (payload.effective.day.toEpochDay() to false)
+            is LedgerEventPayload.RenewalResume -> payload.subscription to (payload.effective.day.toEpochDay() to true)
+            else -> null
+        }
+    }.groupBy({ it.first }, { it.second })
+    private val estimatedSchedules = ledger.facts.activeFacts.mapNotNull { it.payload as? LedgerEventPayload.PlanSchedule }
+        .filter { it.estimated }.groupBy { it.subscription }
+
     fun entitlementCost(id: LedgerId): LedgerValue {
         val timeline = ledger.entitlements.getValue(id)
         val value = if (timeline.lifetime) {
             ledger.entries.filter { it.entitlement == id && it.kind == AllocationTargetKind.LIFETIME }.map { it.value }.totalValue()
         } else {
-            ledger.costs.filter { it.entitlement == id }.map { it.between(Long.MIN_VALUE, Long.MAX_VALUE) }.totalValue()
+            costsByEntitlement[id].orEmpty().map { it.between(Long.MIN_VALUE, Long.MAX_VALUE) }.totalValue()
         }
         return ledger.exchange.displayValue(value)
     }
 
     fun remainingCost(id: LedgerId, on: Long): LedgerValue = ledger.exchange.displayValue(
-        ledger.costs.filter { it.entitlement == id }.map { it.remaining(on) }.totalValue())
+        costsByEntitlement[id].orEmpty().map { it.remaining(on) }.totalValue())
 
-    fun activeOn(subscription: LedgerId, day: Long): Boolean = ledger.entitlements.values.any {
-        it.subscription == subscription && it.activeOn(day)
+    fun activeOn(subscription: LedgerId, day: Long): Boolean = entitlements[subscription].orEmpty().any { it.activeOn(day) }
+
+    fun costOn(subscription: LedgerId, day: Long): LedgerValue? {
+        val costs = costsBySubscription[subscription].orEmpty().filter { cost -> cost.currentDays.any { day in it } }
+        val entries = adjustmentsBySubscription[subscription].orEmpty().filter { it.date == day }
+        if (costs.isEmpty() && entries.isEmpty()) return null
+        return ledger.exchange.displayValue(costs.map { it.between(day, day + 1) }.totalValue() + entries.map { it.value }.totalValue())
     }
 
     fun remainingDaily(subscription: LedgerId, today: Long): RemainingDaily? = remainingDailySegments(subscription, today).firstOrNull()
 
     fun remainingDailySegments(subscription: LedgerId, today: Long): List<RemainingDaily> {
-        val own = ledger.entitlements.values.filter { it.subscription == subscription }
+        val own = entitlements[subscription].orEmpty()
         if (own.any { it.lifetime && it.activeOn(today) }) return emptyList()
         val primary = own.filter { !it.lifetime && it.definition.coverage == CoverageKind.PRIMARY }
         val consecutive = primary.mapNotNull { timeline -> timeline.actualEnd?.let { DayRange(timeline.definition.start, it) } }.unionRanges()
@@ -52,7 +72,7 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
             val eligible = own.filter { !it.lifetime && it.definition.start < interval.end && (it.actualEnd ?: Long.MIN_VALUE) > interval.start }
             val days = eligible.flatMap { it.amortizationDays }.mapNotNull { it.intersection(interval) }.unionRanges().sumOf(DayRange::days)
             val ids = eligible.map { it.id }.toSet()
-            val value = ledger.costs.filter { it.entitlement in ids }.map { it.between(interval.start, interval.end) }.totalValue()
+            val value = ids.flatMap { costsByEntitlement[it].orEmpty() }.map { it.between(interval.start, interval.end) }.totalValue()
             RemainingDaily(interval, days, ledger.exchange.displayValue(value), today < segment.start)
         }
     }
@@ -60,24 +80,24 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
     fun renewalEnabled(subscription: LedgerId, today: Long): Boolean {
         val record = requireNotNull(ledger.subscriptions[subscription])
         if (record.archived || record.removed) return false
-        val changes = ledger.facts.activeFacts.mapNotNull { fact ->
-            when (val payload = fact.payload) {
-                is LedgerEventPayload.RenewalCancel -> if (payload.subscription == subscription) payload.effective.day.toEpochDay() to false else null
-                is LedgerEventPayload.RenewalResume -> if (payload.subscription == subscription) payload.effective.day.toEpochDay() to true else null
-                else -> null
-            }
-        }.filter { it.first <= today }.toList()
+        val changes = renewalChanges[subscription].orEmpty().filter { it.first <= today }
         return changes.sortedBy { it.first }.lastOrNull()?.second ?: true
     }
 
-    fun renewalDate(subscription: LedgerId, today: Long): Long? {
-        val own = ledger.entitlements.values.filter { it.subscription == subscription && it.definition.coverage == CoverageKind.PRIMARY }
+    fun coverageEnd(subscription: LedgerId, today: Long): Long? {
+        val own = entitlements[subscription].orEmpty().filter { it.definition.coverage == CoverageKind.PRIMARY }
         if (own.any { it.lifetime && it.activeOn(today) }) return null
         val ranges = own.filter { !it.lifetime }.map { DayRange(it.definition.start, requireNotNull(it.actualEnd)) }.unionRanges()
         return ranges.firstOrNull { it.end > today }?.end ?: ranges.lastOrNull()?.end
-            ?: ledger.facts.activeFacts.mapNotNull { it.payload as? LedgerEventPayload.PlanSchedule }
-                .filter { it.subscription == subscription && it.estimated && it.from.day.toEpochDay() <= today }
-                .toList().sortedBy { it.from.day }.lastOrNull()?.let { schedule -> schedule.term.endFrom(schedule.anchor.origin.day, schedule.anchor).toEpochDay() }
+    }
+
+    fun estimatedRenewalDate(subscription: LedgerId, today: Long): Long? =
+        estimatedSchedules[subscription].orEmpty().filter { it.from.day.toEpochDay() <= today }.maxByOrNull { it.from.day }
+            ?.let { schedule -> schedule.term.endFrom(schedule.anchor.origin.day, schedule.anchor).toEpochDay() }
+
+    fun renewalDate(subscription: LedgerId, today: Long): Long? {
+        if (entitlements[subscription].orEmpty().any { it.lifetime && it.activeOn(today) }) return null
+        return coverageEnd(subscription, today) ?: estimatedRenewalDate(subscription, today)
     }
 
     fun notices(today: Long): List<LedgerNotice> = buildList {
@@ -138,53 +158,14 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
 
     fun report(from: Long, to: Long): LedgerReport {
         val interval = DayRange(from, to)
-        fun included(id: LedgerId?): Boolean {
-            if (id == null) return true
-            val subscription = ledger.subscriptions[id] ?: return false
-            if (subscription.removed && !subscription.retainCash) return false
-            return subscription.profile.reportIncluded ?: !subscription.archived
-        }
-        val purchases = ledger.facts.activeFacts.mapNotNull { it.payload as? BundlePurchase }.associateBy { it.cash }
-        fun owners(payment: LedgerCash): List<LedgerId> = purchases[payment.id]?.members.orEmpty()
-            .mapNotNull { ledger.entitlements[it]?.subscription }
-        fun pending(payment: LedgerId): LedgerValue = ledger.entries.filter { it.fact == payment && it.kind == AllocationTargetKind.UNALLOCATED }.map { it.value }.totalValue()
-        val paid = ledger.cash.values.filter { it.on in interval }.map { payment ->
-            if (payment.bundle == null) {
-                if (included(payment.subscription)) payment.value else LedgerValue.ZERO
-            } else {
-                val parts = ledger.allocations.filter { it.cash == payment.id }
-                val targetIds = owners(payment)
-                when {
-                    targetIds.isNotEmpty() && targetIds.all(::included) -> payment.value
-                    targetIds.none(::included) -> LedgerValue.ZERO
-                    else -> {
-                        val known = parts.filter { allocation -> allocation.destination.reference?.let(ledger.entitlements::get)?.subscription?.let(::included) == true }
-                            .map { it.amount }.totalValue()
-                        val undistributed = pending(payment.id)
-                        if (undistributed.known.signum() != 0 || !undistributed.complete) known.withUnknown(payment.id, UnknownReason.ALLOCATION) else known
-                    }
-                }
-            }
-        }.totalValue()
-        val returned = ledger.refunds.values.filter { it.on in interval && it.purpose != RefundPurpose.MERCHANT_BALANCE }.map { refund ->
-            val payment = ledger.cash.getValue(refund.payment)
-            val owner = refund.entitlement?.let { ledger.entitlements[it]?.subscription } ?: payment.subscription
-            if (owner != null || payment.bundle == null) {
-                if (included(owner)) refund.value else LedgerValue.ZERO
-            } else {
-                val targetIds = owners(payment)
-                when {
-                    targetIds.isNotEmpty() && targetIds.all(::included) -> refund.value
-                    targetIds.none(::included) -> LedgerValue.ZERO
-                    else -> LedgerValue.unknown(refund.id, UnknownReason.ALLOCATION)
-                }
-            }
-        }.totalValue()
-        val amortized = ledger.costs.filter { included(ledger.entitlements.getValue(it.entitlement).subscription) }.map { it.between(from, to) }.totalValue()
-        val entries = ledger.entries.filter { it.date in interval && included(it.subscription) }
+        val inputs = LedgerReportInputs(ledger)
+        val movements = inputs.cash(interval)
+        val cash = movements.map { it.signedValue }.totalValue()
+        val amortized = inputs.costs.map { it.between(from, to) }.totalValue()
+        val entries = inputs.entries(interval)
         fun sumKinds(vararg kinds: AllocationTargetKind): LedgerValue = entries.filter { it.kind in kinds }.map { it.value }.totalValue()
-        return LedgerReport(interval, ledger.exchange.displayValue(paid - returned), ledger.exchange.displayValue(amortized),
+        return LedgerReport(interval, ledger.exchange.displayValue(cash), ledger.exchange.displayValue(amortized),
             ledger.exchange.displayValue(sumKinds(AllocationTargetKind.LOSS, AllocationTargetKind.REFUND_ADJUSTMENT, AllocationTargetKind.EXCHANGE_ADJUSTMENT)),
-            ledger.exchange.displayValue(sumKinds(AllocationTargetKind.LIFETIME)), ledger.exchange.displayValue(sumKinds(AllocationTargetKind.UNALLOCATED)))
+            ledger.exchange.displayValue(sumKinds(AllocationTargetKind.LIFETIME)), ledger.exchange.displayValue(inputs.unallocated(interval, movements)))
     }
 }

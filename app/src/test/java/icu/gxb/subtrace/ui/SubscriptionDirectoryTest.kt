@@ -8,13 +8,20 @@ import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.PaymentSource
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
+import icu.gxb.subtrace.data.eventlog.compileScreenFixture
+import icu.gxb.subtrace.platform.newId
+import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 class SubscriptionDirectoryTest {
+    @get:Rule val folder = TemporaryFolder(File("build/directory-tests").apply { mkdirs() })
     private val sub = Subscription("video", "视频", startDay = 0)
 
     @Test
@@ -52,11 +59,12 @@ class SubscriptionDirectoryTest {
     }
 
     @Test
-    fun monthToDateIncludesRecordedCostsBeforeAGapAndActiveFilterUsesTodaysCoverage() {
-        val first = Payment("first", sub.id, 2, 2, 5, Money("30", "CNY"))
-        val next = first.copy(id = "next", paidDay = 8, startDay = 8, endDay = 11)
-        val ledger = LedgerState(subscriptions = mapOf(sub.id to sub), payments = mapOf(first.id to first, next.id to next))
-        val directory = directoryContent(ledger, 6)
+    fun monthToDateIncludesRecordedCostsBeforeAGapAndActiveFilterUsesTodaysCoverage() = runBlocking {
+        val subscription = sub.copy(id = newId())
+        val first = Payment(newId(), subscription.id, 2, 2, 5, Money("30", "CNY"))
+        val next = first.copy(id = newId(), paidDay = 8, startDay = 8, endDay = 11)
+        val ledger = LedgerState(subscriptions = mapOf(subscription.id to subscription), payments = mapOf(first.id to first, next.id to next))
+        val directory = directoryContent(compileScreenFixture(folder.root, ledger, 6), 6)
         val row = directory.rows.single()
         assertNull(row.daily)
         assertEquals(0, row.monthly!!.compareTo("30".toBigDecimal()))

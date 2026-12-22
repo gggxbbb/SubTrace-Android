@@ -48,7 +48,8 @@ import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
-import icu.gxb.subtrace.domain.ledgerOverview
+import icu.gxb.subtrace.data.eventlog.compiledOverview
+import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
 import icu.gxb.subtrace.domain.currencyFractionDigits
 import icu.gxb.subtrace.platform.newId
 import java.io.ByteArrayOutputStream
@@ -194,6 +195,7 @@ class ReportFlowTest {
         val today = BeijingCalendar.today()
         val independent = Subscription(newId(), "独立付费 ${newId().take(8)}", startDay = today)
         val member = Subscription(newId(), "联合子订阅 ${newId().take(8)}", startDay = today)
+        val removedMember = Subscription(newId(), "已删除联合子订阅 ${newId().take(8)}", startDay = today)
         val cost = Money("19.00", "CNY")
         val payment = Payment(newId(), independent.id, today, today, today + 7, cost)
         val active = Bundle(newId(), "有效联合会员 ${newId().take(8)}", cost, today, today, today + 7)
@@ -204,7 +206,7 @@ class ReportFlowTest {
                 store.update("登记付费与联合会员验收记录") { state ->
                     val withPayment = state.copy(subscriptions = state.subscriptions + (independent.id to independent),
                         payments = state.payments + (payment.id to payment))
-                    Billing.saveBundle(Billing.saveBundle(withPayment, active, listOf(part)), removed, listOf(part))
+                    Billing.saveBundle(Billing.saveBundle(withPayment, active, listOf(part)), removed, listOf(part.copy(subscription = removedMember)))
                 }
                 store.update("删除联合会员 ${removed.name}") { Billing.removeBundle(it, removed.id) }
             }
@@ -236,8 +238,9 @@ class ReportFlowTest {
             } finally {
                 runBlocking {
                     store.update("移除实付流水验收记录") {
-                        it.copy(subscriptions = it.subscriptions - setOf(independent.id, member.id),
-                            payments = it.payments.filterValues { row -> row.subscriptionId !in setOf(independent.id, member.id) },
+                        val ids = setOf(independent.id, member.id, removedMember.id)
+                        it.copy(subscriptions = it.subscriptions - ids,
+                            payments = it.payments.filterValues { row -> row.subscriptionId !in ids },
                             bundles = it.bundles - active.id, bundleReceipts = it.bundleReceipts - removed.id)
                     }
                 }
@@ -333,11 +336,14 @@ class ReportFlowTest {
 
     private fun verifyOverviewTrend(today: Long, trendLabel: String) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val overview = runBlocking { LedgerStore.open(context).use { ledgerOverview(it.state.first(), today) } }
+        val overview = runBlocking { LedgerStore.open(context).use { store ->
+            val compiled = store.awaitCompiled()
+            compiledOverview(compiled, ScreenLedgerProjection(compiled, today).state(), today)
+        } }
         val expected = overview.recent.trend
         fun expectedDescription(index: Int): String {
             val bucket = expected[index]
-            return "${bucket.label}，摊销 ${displayAmount(bucket.amortized, overview.currency)}，实付 ${displayAmount(bucket.paid, overview.currency)}"
+            return "${bucket.label}，摊销 ${reportAmountText(bucket.amortized, overview.currency, bucket.unknownCost)}，实付 ${reportAmountText(bucket.paid, overview.currency, bucket.unknownCash)}"
         }
         val directory = compose.onNodeWithTag("subscription-directory")
         directory.performScrollToNode(hasText("查看概览"))

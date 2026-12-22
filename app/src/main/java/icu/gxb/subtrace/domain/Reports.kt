@@ -27,11 +27,25 @@ data class Report(
     val baseCurrency: String,
     val unallocated: BigDecimal,
     val services: List<ReportService>,
+    val unknownCashCount: Int = 0,
+    val unknownCostCount: Int = 0,
+    val unknownExchangeCount: Int = 0,
+    val unknownAllocationCount: Int = 0,
+    val lifetime: BigDecimal = BigDecimal.ZERO,
+    val hasLifetimeCosts: Boolean = false,
+    val lifetimeUnknownCount: Int = 0,
+    val unallocatedUnknownCount: Int = 0,
+    val lifetimeItems: List<ReportItem> = emptyList(),
+    val serviceDaily: List<ReportServiceDaily> = emptyList(),
 )
 
-data class ReportService(val subscriptionId: String, val name: String, val start: Long?, val end: Long?, val lifetime: Boolean = false)
+data class ReportServiceDaily(val subscriptionId: String, val name: String, val days: Long?, val daily: BigDecimal?, val cost: BigDecimal)
 
-data class ReportDay(val day: Long, val amortized: BigDecimal, val paid: BigDecimal, val hasCost: Boolean = false)
+data class ReportService(val subscriptionId: String, val name: String, val start: Long?, val end: Long?, val lifetime: Boolean = false,
+    val category: String = "未分类")
+
+data class ReportDay(val day: Long, val amortized: BigDecimal, val paid: BigDecimal, val hasCost: Boolean = false,
+    val unknownCost: Boolean = false, val unknownCash: Boolean = false)
 
 data class ReportBucket(
     val startDay: Long,
@@ -39,11 +53,17 @@ data class ReportBucket(
     val label: String,
     val amortized: BigDecimal,
     val paid: BigDecimal,
+    val unknownCost: Boolean = false,
+    val unknownCash: Boolean = false,
 ) {
-    val hasAmounts: Boolean get() = amortized.signum() != 0 || paid.signum() != 0
+    val hasAmounts: Boolean get() = amortized.signum() != 0 || paid.signum() != 0 || unknownCost || unknownCash
 }
 
-data class ReportCategory(val name: String, val cost: BigDecimal, val share: BigDecimal?, val id: String?)
+data class ReportCategory(val name: String, val cost: BigDecimal, val share: BigDecimal?, val id: String?, val unknownCount: Int = 0)
+
+enum class ReportExpenseKind(val label: String) {
+    SERVICE("订阅"), LOSS("权益损失"), REFUND_ADJUSTMENT("退款调整"), EXCHANGE_ADJUSTMENT("汇兑调整"), LIFETIME("终身权益"),
+}
 
 data class ReportItem(
     val id: String,
@@ -55,6 +75,11 @@ data class ReportItem(
     val planName: String?,
     val upgradeLoss: Boolean,
     val categoryId: String?,
+    val unknownCount: Int = 0,
+    val serviceDays: Long? = null,
+    val serviceDaily: BigDecimal? = null,
+    val kind: ReportExpenseKind = if (upgradeLoss) ReportExpenseKind.LOSS else ReportExpenseKind.SERVICE,
+    val planId: String? = null,
 )
 
 data class ReportPayment(
@@ -66,6 +91,14 @@ data class ReportPayment(
     val paymentId: String? = null,
     val bundleId: String? = null,
     val refundOfPaymentId: String? = null,
+    val factId: String? = null,
+    val originalKnown: Boolean = true,
+    val unknownCount: Int = 0,
+    val partialPurchase: Boolean = false,
+    val excludedBase: BigDecimal = BigDecimal.ZERO,
+    val pendingBase: BigDecimal = BigDecimal.ZERO,
+    val pendingUnknown: Boolean = false,
+    val excludedUnknown: Boolean = false,
 )
 
 object Reports {
@@ -220,27 +253,50 @@ object Reports {
         if (plan.isNullOrBlank() || plan == name) name else "$name · $plan"
 
     fun itemsCsv(report: Report): String = csv(
-        listOf("名称", "类型", "分类", "摊销成本（${report.baseCurrency}）", "日均（${report.baseCurrency}）", "占比%"),
-        report.items.map { item ->
-            listOf(item.name, "订阅", item.category, item.cost.csvAmount(report.baseCurrency),
-                item.daily.csvAmount(report.baseCurrency), item.share?.let { it.movePointRight(2).setScale(2, RoundingMode.HALF_UP).toPlainString() }.orEmpty())
+        listOf("名称", "类型", "分类", "摊销成本（${report.baseCurrency}）", "日均（${report.baseCurrency}）", "占比%", "金额状态",
+            "服务日数", "服务日均（${report.baseCurrency}）", "占比口径", "终身费用（${report.baseCurrency}）", "服务起始日", "到期日"),
+        (report.items + report.lifetimeItems).map { item ->
+            val lifetime = item.kind == ReportExpenseKind.LIFETIME
+            val known = item.cost.takeIf { item.unknownCount == 0 || it.signum() != 0 }?.csvAmount(report.baseCurrency).orEmpty()
+            listOf(item.name, item.kind.label, item.category, known.takeUnless { lifetime }.orEmpty(),
+                item.daily.takeIf { item.unknownCount == 0 && !lifetime }?.csvAmount(report.baseCurrency).orEmpty(),
+                item.share?.let { it.movePointRight(2).setScale(2, RoundingMode.HALF_UP).toPlainString() }.orEmpty(),
+                amountStatus(item.unknownCount, item.cost), item.serviceDays?.toString().orEmpty(), item.serviceDaily?.csvAmount(report.baseCurrency).orEmpty(),
+                if (item.share == null) "" else if (report.unknownCostCount > 0) "已知部分" else "全部", known.takeIf { lifetime }.orEmpty(), "", "")
+        } + report.services.map { service ->
+            listOf(service.name, "权益日期", service.category, "", "", "", "权益日期声明", "", "", "", "",
+                service.start?.let { LocalDate.ofEpochDay(it).toString() }.orEmpty(), service.end?.let { LocalDate.ofEpochDay(it).toString() }.orEmpty())
         },
     )
 
     fun paymentsCsv(report: Report): String = csv(
-        listOf("日期", "名称", "原币金额", "币种", "折算主币金额（${report.baseCurrency}）"),
+        listOf("日期", "名称", "原币金额", "币种", "折算主币金额（${report.baseCurrency}）", "金额状态", "归属范围",
+            "未计入份额（${report.baseCurrency}）", "未计入份额状态", "待分摊余额（${report.baseCurrency}）", "余额归属状态", "流水标识"),
         report.payments.map { payment ->
             listOf(
                 LocalDate.ofEpochDay(payment.day).toString(),
                 payment.name,
-                payment.amount.csvAmount(payment.currency),
+                payment.amount.takeIf { payment.originalKnown }?.csvAmount(payment.currency).orEmpty(),
                 payment.currency,
-                payment.amountBase.csvAmount(report.baseCurrency),
+                payment.amountBase.takeIf { payment.unknownCount == 0 || it.signum() != 0 }?.csvAmount(report.baseCurrency).orEmpty(),
+                amountStatus(payment.unknownCount, payment.amountBase),
+                if (payment.partialPurchase) "部分成员" else "全部",
+                payment.excludedBase.takeIf { payment.partialPurchase && (!payment.excludedUnknown || it.signum() != 0) }?.csvAmount(report.baseCurrency).orEmpty(),
+                if (payment.partialPurchase) amountStatus(if (payment.excludedUnknown) 1 else 0, payment.excludedBase) else "",
+                payment.pendingBase.takeIf { it.signum() != 0 }?.csvAmount(report.baseCurrency).orEmpty(),
+                if (payment.pendingUnknown) "归属未知" else "",
+                payment.factId.orEmpty(),
             )
         },
     )
 
-    private fun trend(days: List<ReportDay>): List<ReportBucket> {
+    private fun amountStatus(unknownCount: Int, known: BigDecimal): String = when {
+        unknownCount == 0 -> "已知"
+        known.signum() == 0 -> "未知"
+        else -> "部分已知"
+    }
+
+    internal fun trend(days: List<ReportDay>): List<ReportBucket> {
         val grouped = when {
             days.size <= 62 -> days.groupBy { LocalDate.ofEpochDay(it.day).toString() }
             days.size <= 210 -> days.chunked(7).associateBy { LocalDate.ofEpochDay(it.first().day).toString() }
@@ -248,7 +304,7 @@ object Reports {
         }
         return grouped.map { (label, bucket) ->
             ReportBucket(bucket.first().day, bucket.last().day + 1, label,
-                bucket.sumOf(ReportDay::amortized), bucket.sumOf(ReportDay::paid))
+                bucket.sumOf(ReportDay::amortized), bucket.sumOf(ReportDay::paid), bucket.any(ReportDay::unknownCost), bucket.any(ReportDay::unknownCash))
         }
     }
 

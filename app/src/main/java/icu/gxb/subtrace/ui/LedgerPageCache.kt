@@ -3,18 +3,18 @@ package icu.gxb.subtrace.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.data.eventlog.CompiledLedger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal class LedgerPageCache {
-    val directory = LedgerPageSlot<Pair<LedgerState, Long>, DirectoryContent>()
+    val directory = LedgerPageSlot<Pair<CompiledLedger, Long>, DirectoryContent>()
     val report = LedgerPageSlot<ReportRequest, ReportPage>()
 
-    suspend fun warmCurrentMonth(state: LedgerState, today: Long) {
+    suspend fun warmCurrentMonth(ledger: CompiledLedger, today: Long) {
         if (report.hasRequestedPage) return
         val range = reportRange(ReportPeriod.MONTH, today, today, today).through(today)
-        val request = ReportRequest(state, ReportPeriod.MONTH, range)
+        val request = ReportRequest(ledger, ReportPeriod.MONTH, range)
         report.refresh(request, request::calculate)
     }
 }

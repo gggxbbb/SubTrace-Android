@@ -1,12 +1,14 @@
 package icu.gxb.subtrace.data.eventlog
 
 import icu.gxb.subtrace.platform.newId
+import icu.gxb.subtrace.domain.Reports
 import java.math.BigDecimal
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.apache.commons.csv.CSVFormat
 
 class LedgerCompilerTest {
     @Test fun prepaymentCombinesRemainingDailyWithoutChangingEarlierCosts() {
@@ -122,12 +124,100 @@ class LedgerCompilerTest {
         assertEquals("USD", (compiled.cash.values.single().original as RecordedAmount.Known).currency.value)
     }
 
+    @Test fun compiledReportKeepsUnknownRightsAndForeignCashVisibleWithKnownCostsAndLifetime() {
+        val account = Scenario()
+        val start = date("2027-01-01")
+        val end = date("2027-01-11")
+        val knownSub = account.subscription("已知")
+        account.purchase(knownSub, account.plan(knownSub), start, end, "100")
+        val foreign = account.subscription("外币")
+        account.purchase(foreign, account.plan(foreign), start, end, "10", currency = "USD")
+        val hold = account.subscription("仅日期")
+        account.add(LedgerEventPayload.EntitlementHold(hold, account.plan(hold), start, end = end))
+        val lifetime = account.subscription("终身")
+        val cash = account.add(LedgerEventPayload.CashPay(subscription = lifetime, on = start, amount = known("20"), source = CashSource.MANUAL))
+        val entitlement = account.add(LedgerEventPayload.EntitlementGrant(lifetime, account.plan(lifetime), EntitlementKind.LIFETIME, start))
+        account.add(LedgerEventPayload.AllocationAssign(cash, AllocationDestination(AllocationTargetKind.LIFETIME, entitlement), AllocationAmount.Full))
+        val compiled = account.compile()
+        val report = CompiledReports(compiled).calculate(start.epoch, end.epoch)
+        assertEquals(1, report.unknownCashCount)
+        assertEquals(2, report.unknownCostCount)
+        assertEquals(1, report.unknownExchangeCount)
+        equal(BigDecimal("120"), report.totalPaid)
+        equal(BigDecimal("100"), report.totalAmortized)
+        equal(BigDecimal("20"), report.lifetime)
+        assertEquals(3, report.items.size)
+        assertEquals(1, report.lifetimeItems.size)
+        assertEquals(hold.value, report.services.single { it.start == null }.subscriptionId)
+        assertEquals(null, report.serviceDaily.single { it.subscriptionId == foreign.value }.daily)
+        val format = CSVFormat.RFC4180.builder().setHeader().setSkipHeaderRecord(true).build()
+        format.parse(Reports.paymentsCsv(report).removePrefix("\uFEFF").reader()).use { csv ->
+            val unknown = csv.single { it["币种"] == "USD" }
+            assertEquals("10.00", unknown["原币金额"])
+            assertEquals("", unknown["折算主币金额（CNY）"])
+            assertEquals("未知", unknown["金额状态"])
+        }
+    }
+
+    @Test fun mixedBundleReportUsesIncludedFrozenSharesAndExposesUnattributedBalance() {
+        val account = Scenario()
+        val date = date("2027-01-01")
+        val end = date("2027-01-11")
+        val included = account.subscription("计入")
+        val excluded = account.subscription("排除", false)
+        val pending = account.subscription("待分摊")
+        val members = listOf(included, excluded, pending).map { subscription ->
+            account.add(LedgerEventPayload.EntitlementGrant(subscription, account.plan(subscription), EntitlementKind.FINITE, date, end))
+        }
+        val bundle = id()
+        val purchase = id()
+        account.add(BundleDefine(bundle, "联合会员"))
+        val cash = account.add(LedgerEventPayload.CashPay(bundle = bundle, on = date, amount = known("100"), source = CashSource.BUNDLE))
+        account.add(BundlePurchase(bundle, purchase, cash, members, date))
+        account.add(BundleAllocate(purchase, BundleAllocationMethod.COMPLETE_PRICES, listOf(
+            BundleAllocationMember(members[0], fixed = known("30")), BundleAllocationMember(members[1], fixed = known("20")),
+            BundleAllocationMember(members[2])), frozen = false))
+        val compiled = account.compile()
+        val report = CompiledReports(compiled).calculate(date.epoch, end.epoch)
+        val aggregate = LedgerQueries(compiled).report(date.epoch, end.epoch)
+        equal(aggregate.cash.known, report.totalPaid)
+        equal(aggregate.consumptionTotal.known, report.totalAmortized)
+        val row = report.payments.single()
+        assertEquals(purchase.value, row.bundleId)
+        assertTrue(row.partialPurchase)
+        equal(BigDecimal("100"), row.amount)
+        equal(BigDecimal("30"), row.amountBase)
+        equal(BigDecimal("20"), row.excludedBase)
+        equal(BigDecimal("50"), row.pendingBase)
+        assertTrue(row.pendingUnknown)
+        assertEquals(1, report.unknownCashCount)
+        assertEquals(1, report.unallocatedUnknownCount)
+        assertTrue(report.items.none { it.id == excluded.value })
+    }
+
+    @Test fun expiredUnknownStartDeclarationIsRecordedWithoutInventingCashOrServiceDays() {
+        val account = Scenario()
+        val subscription = account.subscription()
+        val end = date("2027-01-04")
+        account.add(LedgerEventPayload.EntitlementHold(subscription, account.plan(subscription), date("2027-01-10"), end = end))
+        val compiled = account.compile()
+        assertTrue(compiled.cash.isEmpty())
+        assertTrue(compiled.costs.isEmpty())
+        val report = CompiledReports(compiled).calculate(date("2027-01-01").epoch, date("2027-02-01").epoch)
+        assertEquals(end.epoch, report.services.single().end)
+        assertEquals(null, report.services.single().start)
+        assertEquals(1, report.unknownCostCount)
+        assertTrue(report.payments.isEmpty())
+    }
+
     private class Scenario {
         val events = mutableListOf<FactEvent>()
         private val ledger = id()
         init { add(LedgerEventPayload.LedgerInit(CurrencyCode("CNY"), "Asia/Shanghai")) }
         fun add(payload: LedgerEventPayload): LedgerId = id().also { events.add(LedgerEventCodec.encode(it, payload)) }
-        fun subscription(): LedgerId = id().also { add(SubscriptionCreate(it, SubscriptionProfile("订阅", date("2027-01-01")))) }
+        fun subscription(name: String = "订阅", reportIncluded: Boolean? = null): LedgerId = id().also {
+            add(SubscriptionCreate(it, SubscriptionProfile(name, date("2027-01-01"), reportIncluded = reportIncluded)))
+        }
         fun plan(subscription: LedgerId): LedgerId = id().also { add(LedgerEventPayload.PlanDefine(subscription, it, "标准")) }
         fun purchase(subscription: LedgerId, plan: LedgerId, start: BusinessDate, end: BusinessDate, amount: String,
             on: BusinessDate = start, term: BillingPeriod? = null, currency: String = "CNY"): LedgerId {

@@ -63,9 +63,12 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
 
     suspend fun awaitState(): LedgerState = withContext(Dispatchers.Default) { screen(ready().ledger) }
 
+    suspend fun awaitCompiled(): CompiledLedger = ready().ledger
+
     private fun today(ledger: CompiledLedger) = LocalDate.now(ledger.timezone)
     private fun screen(ledger: CompiledLedger) = ScreenLedgerProjection(ledger, today(ledger).toEpochDay()).state()
-    suspend fun snapshotAt(id: String): LedgerState = screen(repository.snapshotAt(LedgerId(id)))
+    suspend fun compiledAt(id: String): CompiledLedger = repository.snapshotAt(LedgerId(id))
+    suspend fun snapshotAt(id: String): LedgerState = screen(compiledAt(id))
 
     fun currentCompiled(): CompiledLedger? = (status.value as? RepositoryState.Ready)?.ledger
 

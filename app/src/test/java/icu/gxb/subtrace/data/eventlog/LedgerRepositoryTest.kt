@@ -123,6 +123,46 @@ class LedgerRepositoryTest {
         Unit
     }
 
+    @Test fun mergeCombinesIndependentProfileChangesAndRequiresSameFieldResolution() = runBlocking {
+        val directory = File("build/journal-repository-tests/${newId()}").apply { mkdirs() }
+        val local = LedgerRepository(directory.resolve("local.jsonl"), LedgerId(newId()))
+        val incoming = LedgerRepository(directory.resolve("incoming.jsonl"), LedgerId(newId()))
+        local.open()
+        incoming.open()
+        val subscription = LedgerId(newId())
+        local.commit(requireNotNull(local.preview("登记", day, listOf(event(SubscriptionCreate(subscription,
+            SubscriptionProfile("影音", BusinessDate(day.toString()))))))))
+        incoming.applyImport(incoming.previewImport(local.exportBackup(directory.resolve("common.jsonl")), day))
+        suspend fun edit(repository: LedgerRepository, change: (SubscriptionProfile) -> SubscriptionProfile) {
+            val record = ready(repository).ledger.subscriptions.getValue(subscription)
+            val preview = requireNotNull(repository.preview("修改", day, listOf(event(SubscriptionEdit(subscription, record.profileVersion, change(record.profile))))))
+            repository.commit(preview)
+        }
+        edit(local) { it.copy(name = "视频") }
+        edit(incoming) { it.copy(note = "年度套餐") }
+        val first = local.previewImport(incoming.exportBackup(directory.resolve("independent.jsonl")), day)
+        assertTrue(first.conflicts.isEmpty())
+        local.applyImport(first)
+        assertEquals("视频", ready(local).ledger.subscriptions.getValue(subscription).profile.name)
+        assertEquals("年度套餐", ready(local).ledger.subscriptions.getValue(subscription).profile.note)
+        incoming.applyImport(incoming.previewImport(local.exportBackup(directory.resolve("merged.jsonl")), day))
+        edit(local) { it.copy(name = "本机名称", remindDays = listOf(2, 1)) }
+        edit(incoming) { it.copy(name = "备份名称", note = "续费套餐") }
+        val source = incoming.exportBackup(directory.resolve("conflicting.jsonl"))
+        val conflict = local.previewImport(source, day)
+        assertEquals(setOf("name"), conflict.conflicts.single().fields)
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { local.applyImport(conflict) } }
+        val resolved = local.previewImport(source, day, mapOf(conflict.conflicts.single().fact to MergeChoice.INCOMING))
+        assertTrue(resolved.conflicts.isEmpty())
+        local.applyImport(resolved)
+        val profile = ready(local).ledger.subscriptions.getValue(subscription).profile
+        assertEquals("备份名称", profile.name)
+        assertEquals("续费套餐", profile.note)
+        assertEquals(listOf(2, 1), profile.remindDays)
+        directory.deleteRecursively()
+        Unit
+    }
+
     private fun ready(repository: LedgerRepository) = repository.state.value as RepositoryState.Ready
     private fun event(payload: LedgerEventPayload) = LedgerEventCodec.encode(LedgerId(newId()), payload)
     private val day = LocalDate.of(2027, 1, 1)

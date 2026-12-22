@@ -3,12 +3,19 @@ package icu.gxb.subtrace.data.eventlog
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.serialization.SerializationException
+import java.time.Instant
+import java.time.OffsetDateTime
+
+internal data class FactPosition(val instant: Instant, val writer: String, val revision: String, val event: String) : Comparable<FactPosition> {
+    override fun compareTo(other: FactPosition): Int = compareValuesBy(this, other, FactPosition::instant, FactPosition::writer, FactPosition::revision, FactPosition::event)
+}
 
 internal data class EffectiveFact(
     val id: LedgerId,
     val version: LedgerId,
     val eventType: String,
     val payload: LedgerEventPayload,
+    val position: FactPosition,
     val active: Boolean = true,
 )
 
@@ -36,9 +43,11 @@ internal object FactCompiler {
         val facts = parent.facts.builder()
         var initializer = parent.initializer
         val eventIds = mutableSetOf<LedgerId>()
+        val instant = OffsetDateTime.parse(header.recordedAt).toInstant()
         for (event in revision.events) {
             try {
                 val eventId = LedgerId(event.id)
+                val position = FactPosition(instant, header.writerId, header.id, event.id)
                 require(eventIds.add(eventId)) { "修改版本内事件标识重复" }
                 val payload = LedgerEventCodec.decode(event)
                 when (payload) {
@@ -51,13 +60,13 @@ internal object FactCompiler {
                             "事实类型不能这样更正"
                         }
                         val replacement = LedgerEventCodec.decode(FactEvent(target.id.value, replacementType, 1, payload.replacement))
-                        facts[target.id] = target.copy(version = eventId, eventType = replacementType, payload = replacement, active = true)
+                        facts[target.id] = target.copy(version = eventId, eventType = replacementType, payload = replacement, position = position, active = true)
                     }
                     is FactVoid -> {
                         val target = requireNotNull(facts[payload.target]) { "找不到被冲销的事实" }
                         require(target.active && target.version == payload.expected) { "被冲销的事实版本已改变" }
                         require(target.id != initializer) { "账本初始化事实不能冲销" }
-                        facts[target.id] = target.copy(version = eventId, active = false)
+                        facts[target.id] = target.copy(version = eventId, position = position, active = false)
                     }
                     is FactAdopt -> {
                         val from = requireNotNull(secondary) { "采纳事实必须指定第二父版本" }
@@ -82,7 +91,7 @@ internal object FactCompiler {
                             require(initializer == null && parent.head == null && facts.isEmpty()) { "账本初始化事实必须位于根版本开头" }
                             initializer = eventId
                         } else require(initializer != null) { "缺少账本初始化事实" }
-                        facts[eventId] = EffectiveFact(eventId, eventId, event.type, payload)
+                        facts[eventId] = EffectiveFact(eventId, eventId, event.type, payload, position)
                     }
                 }
             } catch (error: SerializationException) {

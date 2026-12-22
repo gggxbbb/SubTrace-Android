@@ -39,6 +39,7 @@ import androidx.compose.material3.TimeInput
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -72,6 +73,12 @@ import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.ChangeKind
 import icu.gxb.subtrace.data.ImportKind
 import icu.gxb.subtrace.data.ImportPreview
+import icu.gxb.subtrace.data.eventlog.EffectiveFact
+import icu.gxb.subtrace.data.eventlog.LedgerEventCodec
+import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.LedgerMergeConflict
+import icu.gxb.subtrace.data.eventlog.MergeChoice
+import icu.gxb.subtrace.domain.containsSuspectedCredential
 import icu.gxb.subtrace.data.PlanCostChange
 import icu.gxb.subtrace.data.PlanCostSnapshot
 import icu.gxb.subtrace.data.RecordDiff
@@ -107,6 +114,8 @@ import icu.gxb.subtrace.platform.iconDescription
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.io.IOException
 import java.time.Instant
@@ -493,6 +502,7 @@ internal fun SettingsScreen(
             pendingImport.show(null)
         },
             exportSafety = { safetyDocument.launch("SubTrace-安全备份-${java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}.jsonl") },
+            resolve = { choices -> actions.run { pendingImport.show(actions.store.resolveImport(preview, choices)) } },
             apply = {
                 actions.run {
                     if (!actions.confirmCredentials(preview.credentialLocations, LedgerActions.CredentialAction.IMPORT)) return@run
@@ -592,8 +602,11 @@ private fun ImportDialog(
     busy: Boolean,
     dismiss: () -> Unit,
     exportSafety: () -> Unit,
+    resolve: (Map<LedgerId, MergeChoice>) -> Unit,
     apply: () -> Unit,
 ) {
+    val conflicts = preview.journalPreview?.conflicts.orEmpty()
+    var choices by remember(preview) { mutableStateOf<Map<LedgerId, MergeChoice>>(emptyMap()) }
     val message = when (preview.kind) {
         ImportKind.FRESH -> "导入备份的账本和修改历史。"
         ImportKind.CURRENT -> "当前账本已包含此备份。"
@@ -605,6 +618,7 @@ private fun ImportDialog(
     }
     val exporting = preview.requiresSafetyBackup && !safetySaved
     val confirm = when {
+        conflicts.isNotEmpty() -> "预览合并结果"
         exporting -> "导出安全备份"
         preview.kind == ImportKind.DIFFERENT -> "替换账本"
         preview.kind == ImportKind.OLDER -> "恢复为新版本"
@@ -616,7 +630,10 @@ private fun ImportDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(message)
-                Text("${preview.revisionCount} 个历史版本 · ${summarize(preview.changes)}")
+                Text("${preview.revisionCount} 个历史版本 · ${if (conflicts.isNotEmpty()) "${conflicts.size} 项冲突" else summarize(preview.changes)}")
+                for (conflict in conflicts) {
+                    MergeConflictChoice(conflict, choices[conflict.fact], !busy) { choice -> choices = choices + (conflict.fact to choice) }
+                }
                 if (preview.credentialLocations.isNotEmpty()) {
                     Text("备份含有疑似敏感信息", color = MaterialTheme.colorScheme.error)
                 }
@@ -626,10 +643,52 @@ private fun ImportDialog(
             val colors = if (preview.kind == ImportKind.DIFFERENT && !exporting) {
                 ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
             } else ButtonDefaults.textButtonColors()
-            TextButton(enabled = !busy, onClick = if (exporting) exportSafety else apply, colors = colors) { Text(confirm) }
+            TextButton(enabled = !busy && conflicts.all { it.fact in choices }, onClick = {
+                when {
+                    conflicts.isNotEmpty() -> resolve(choices)
+                    exporting -> exportSafety()
+                    else -> apply()
+                }
+            }, colors = colors) { Text(confirm) }
         },
         dismissButton = { TextButton(enabled = !busy, onClick = dismiss) { Text("取消") } },
     )
+}
+
+@Composable
+private fun MergeConflictChoice(conflict: LedgerMergeConflict, choice: MergeChoice?, enabled: Boolean, select: (MergeChoice) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        DetailLine("本机版本", mergeFactSummary(conflict.local, conflict.fields))
+        DetailLine("备份版本", mergeFactSummary(conflict.incoming, conflict.fields))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(choice == MergeChoice.LOCAL, onClick = { select(MergeChoice.LOCAL) }, enabled = enabled, label = { Text("采用本机") })
+            FilterChip(choice == MergeChoice.INCOMING, onClick = { select(MergeChoice.INCOMING) }, enabled = enabled, label = { Text("采用备份") })
+        }
+    }
+}
+
+private fun mergeFactSummary(fact: EffectiveFact?, fields: Set<String>): String {
+    if (fact == null || !fact.active) return "已移除"
+    val data = LedgerEventCodec.encode(fact.id, fact.payload).data
+    val selected = if (fields.isNotEmpty()) (data["profile"] as? JsonObject ?: data).filterKeys { it in fields }
+        else data.filterKeys { it !in setOf("expected", "argbZlib") }
+    return selected.entries.joinToString("\n") { (key, value) ->
+        val text = (value as? JsonPrimitive)?.content ?: value.toString()
+        val label = when (key) {
+            "name" -> "名称"
+            "registeredOn" -> "登记日期"
+            "category" -> "分类"
+            "merchant" -> "商户"
+            "account" -> "账号"
+            "url" -> "网址"
+            "note" -> "备注"
+            "linkedPackage" -> "关联应用"
+            "remindDays" -> "提醒天数"
+            "reportIncluded" -> "计入报表"
+            else -> key
+        }
+        "$label ${if (containsSuspectedCredential(text, key)) "疑似敏感信息" else text.take(240)}"
+    }.ifBlank { fact.eventType }
 }
 
 internal suspend fun writeDocument(resolver: ContentResolver, uri: Uri, contents: String) = withContext(Dispatchers.IO) {

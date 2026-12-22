@@ -186,9 +186,10 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         return LedgerBackup(null, screen(backup.compiled).toRecords(), backup)
     }
 
-    suspend fun previewImport(backup: LedgerBackup): ImportPreview {
+    suspend fun previewImport(backup: LedgerBackup, choices: Map<LedgerId, MergeChoice> = emptyMap(), previous: ImportPreview? = null): ImportPreview {
         val base = ready()
-        val preview = repository.previewImport(requireNotNull(backup.eventBackup) { "请选择新版 JSONL 备份" }, today(base.ledger))
+        if (previous != null && (base.inspection.head != previous.expectedHead || base.inspection.header.ledgerId != previous.expectedDataset)) throw StalePreviewException()
+        val preview = repository.previewImport(requireNotNull(backup.eventBackup) { "请选择新版 JSONL 备份" }, today(base.ledger), choices)
         val kind = when (preview.kind) {
             LedgerImportKind.FRESH -> ImportKind.FRESH
             LedgerImportKind.CURRENT -> ImportKind.CURRENT
@@ -197,7 +198,7 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
             LedgerImportKind.DIVERGED -> ImportKind.MERGE
             LedgerImportKind.DIFFERENT -> ImportKind.DIFFERENT
         }
-        val expected = preview.prepared?.result ?: preview.backup.compiled
+        val expected = if (preview.conflicts.isNotEmpty()) base.ledger else preview.prepared?.result ?: preview.backup.compiled
         return ImportPreview(kind, difference(screen(base.ledger), screen(expected)), base.inspection.head, base.inspection.header.ledgerId,
             backup, preview)
     }

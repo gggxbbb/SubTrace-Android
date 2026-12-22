@@ -185,19 +185,19 @@ internal class LedgerRepository(
                 }
                 LedgerImportKind.DIVERGED -> {
                     val ancestor = compile(base.inspection, requireNotNull(common).value)
-                    val merged = LedgerImports.merge(ancestor.facts, base.ledger.facts, incoming.compiled.facts, choices)
-                    conflicts = merged.first
-                    adopted = merged.second
-                    if (conflicts.isEmpty()) mergePreview(base, incoming, date, adopted) else null
+                    val merged = LedgerImports.merge(ancestor, base.ledger, incoming.compiled, choices)
+                    conflicts = merged.conflicts
+                    adopted = merged.adopted
+                    if (conflicts.isEmpty()) mergePreview(base, incoming, date, merged) else null
                 }
             }
             LedgerImportPreview(kind, incoming, requireNotNull(base.ledger.facts.head), base.ledger.facts.ledgerId, common,
                 conflicts, adopted, credentials + prepared?.credentials.orEmpty(), prepared)
         } }
 
-    private fun mergePreview(base: RepositoryState.Ready, backup: EventBackup, date: LocalDate, adopted: List<FactAdopt>): LedgerPreview {
+    private fun mergePreview(base: RepositoryState.Ready, backup: EventBackup, date: LocalDate, merged: LedgerMergeResult): LedgerPreview {
         val incomingHead = requireNotNull(backup.compiled.facts.head)
-        val events = listOf(event(RevisionMerge(incomingHead))) + adopted.map(::event)
+        val events = listOf(event(RevisionMerge(incomingHead))) + merged.voided.map(::event) + merged.adopted.map(::event) + merged.edits.map(::event)
         val drafted = revision(base.inspection, "合并账本分支", date, events, JournalAction.MERGE)
         val sequence = maxOf(drafted.header.sequence - 1, backup.inspection.revisions.lastOrNull { it.header.writerId == writer.value }?.header?.sequence ?: 0) + 1
         val revision = drafted.copy(header = drafted.header.copy(parents = listOf(requireNotNull(base.inspection.head), incomingHead.value), sequence = sequence))

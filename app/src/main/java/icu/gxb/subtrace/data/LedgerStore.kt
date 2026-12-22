@@ -261,6 +261,9 @@ class LedgerStore private constructor(
 
     internal fun discardBackup(backup: LedgerBackup) { backup.eventBackup?.let { requireNotNull(eventStore).discard(it) } }
 
+    internal suspend fun resolveImport(preview: ImportPreview, choices: Map<icu.gxb.subtrace.data.eventlog.LedgerId, icu.gxb.subtrace.data.eventlog.MergeChoice>): ImportPreview =
+        requireNotNull(eventStore).previewImport(preview.backup, choices, preview)
+
     fun parseBackup(text: String): LedgerBackup = eventStore?.parseBackup(text) ?: validateBackup(ledgerJson.decodeFromString(text))
 
     suspend fun previewImport(backup: LedgerBackup): ImportPreview = eventStore?.previewImport(backup) ?: database.withTransaction {

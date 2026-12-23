@@ -142,8 +142,10 @@ class SubscriptionFlowTest {
                 compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
                 visibleNode(name, row).performClick()
                 waitFor("编辑终身权益")
+                compose.onNodeWithTag("subscription-date-progress").assertDoesNotExist()
+                clickText("资料")
                 waitFor("示例注册商")
-                clickText("编辑")
+                clickDescription("编辑")
                 visibleNode("管理链接", hasText("管理链接") and hasSetTextAction()).performTextReplacement("https://")
                 clickText("字段模板")
                 clickText("无")
@@ -310,6 +312,7 @@ class SubscriptionFlowTest {
                 val row = hasText(name) and hasClickAction()
                 compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
                 compose.onNode(row).performClick()
+                clickText("记录")
                 clickText("核对服务区间（1）")
                 clickText("调整后续服务区间")
                 waitFor("调整 1 笔服务区间")
@@ -369,6 +372,7 @@ class SubscriptionFlowTest {
                 subscription to first
             }
         }
+        clickText("记录")
         clickText("筛选服务记录")
         enterText("搜索备注", "无此备注")
         waitFor("没有符合条件的服务记录")
@@ -383,6 +387,7 @@ class SubscriptionFlowTest {
         compose.onNode(hasText("服务开始日期") and hasText(dateText(firstEnd))).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("到期日") and hasText(dateText(nextEnd))).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("保存").assertIsDisplayed().performClick()
+        clickText("概况")
         waitFor("¥58.00")
         runBlocking {
             LedgerStore.open(context).use { store ->
@@ -425,6 +430,7 @@ class SubscriptionFlowTest {
                 visibleNode(name, row).performClick()
                 waitFor("${dateText(day)} 到期")
                 waitFor("记一笔")
+                compose.onNodeWithTag("subscription-date-progress").assertDoesNotExist()
                 compose.onNodeWithText("已记录实付").assertDoesNotExist()
                 compose.onNodeWithText("待补金额").assertDoesNotExist()
             } finally {
@@ -464,6 +470,7 @@ class SubscriptionFlowTest {
         clickText("更多信息")
         enterText("退款金额", "2.00")
         compose.onNodeWithText("保存").assertIsDisplayed().performClick()
+        clickText("记录")
         waitFor("¥18.00")
         dismissServiceSaveFeedback()
 
@@ -476,7 +483,7 @@ class SubscriptionFlowTest {
         waitFor("¥18.00")
         goBack()
 
-        clickText("编辑")
+        clickDescription("编辑")
         val renamed = "改名 $name"
         compose.onNodeWithText("订阅名称").performTextReplacement(renamed)
         val window = compose.activity.window
@@ -489,6 +496,7 @@ class SubscriptionFlowTest {
             }
         }
         compose.onNode(hasText("保存") and hasClickAction()).assertIsDisplayed().assertIsEnabled().performClick()
+        clickText("概况")
         waitFor("已记录实付")
         visibleNode(renamed, hasText(renamed) and !hasSetTextAction()).assertIsDisplayed()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -499,7 +507,7 @@ class SubscriptionFlowTest {
                 assertTrue(snapshot.history.any { it.description == "编辑订阅 $renamed" })
             }
         }
-        clickText("修改历史")
+        clickDescription("修改历史")
         clickText("新建订阅 $name")
         clickText("恢复此版本")
         waitFor("恢复")
@@ -508,8 +516,10 @@ class SubscriptionFlowTest {
         waitFor("恢复历史版本")
         goBack()
         waitFor(name)
+        clickText("记录")
         waitFor("¥18.00")
         compose.waitUntil(10_000) { compose.onAllNodes(hasText("已保存恢复版本")).fetchSemanticsNodes().isEmpty() }
+        clickText("资料")
         clickText("归档")
         waitFor("已归档订阅")
         clickText("撤销")
@@ -713,6 +723,7 @@ class SubscriptionFlowTest {
                 val row = hasText(sub.name) and hasClickAction()
                 compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
                 compose.onNode(row).performClick()
+                clickText("资料")
                 clickText("删除")
                 val plans = hasText("Lite", substring = true) and hasText("Standard", substring = true)
                 visibleNode("两期套餐", plans).assertIsDisplayed()
@@ -802,6 +813,7 @@ class SubscriptionFlowTest {
                 val row = hasText(sub.name) and hasClickAction()
                 compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
                 compose.onNode(row).performClick()
+                clickText("记录")
                 clickText(paymentAmountText(original.payments.getValue(paymentId)))
                 openRefundEditor()
                 replace("退款金额", "500")
@@ -855,6 +867,10 @@ class SubscriptionFlowTest {
 
     private fun clickText(text: String) {
         visibleNode(text, hasText(text) and hasClickAction()).performClick()
+    }
+
+    private fun clickDescription(description: String) {
+        visibleNode(description, hasContentDescription(description) and hasClickAction()).performClick()
     }
 
     private fun goBack() = compose.onNodeWithContentDescription("返回").performClick()

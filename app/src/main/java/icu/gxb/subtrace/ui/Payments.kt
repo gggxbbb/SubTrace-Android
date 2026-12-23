@@ -62,8 +62,6 @@ import icu.gxb.subtrace.domain.PlanUpgrade
 import icu.gxb.subtrace.domain.UpgradeCompensationMethod
 import icu.gxb.subtrace.domain.ServiceTerm
 import icu.gxb.subtrace.domain.currencyFractionDigits
-import icu.gxb.subtrace.domain.enteredDecimal
-import icu.gxb.subtrace.domain.requireCurrencyPrecision
 import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.domain.isBundleAllocation
 import icu.gxb.subtrace.domain.savePayment
@@ -465,6 +463,22 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             }
         }
     }
+    val invoiceResult = if (!linkedBundle && upgrading && compensationMethod == UpgradeCompensationMethod.MONEY && amount.isNotBlank() && showInvoice) {
+        invoiceCredit(invoice, amount, currency)
+    } else null
+    val canShowUpgradeSummary = !linkedBundle && upgrading && currentDraft && selected != null && planError == null && sourceError == null && endError == null &&
+        moneyError == null && refundError == null && compensationError == null && referenceError == null && transferError == null &&
+        (creditError == null || compensationMethod == UpgradeCompensationMethod.MONEY && credit.isBlank())
+    val upgradeSummary = if (canShowUpgradeSummary) {
+        val resultLedger = livePrepared?.preview?.result ?: compiled?.takeIf { liveRow == payment && liveRow != null }
+        paymentUpgradeSummary(makeRow(), previousPlan, nextPlan, resultLedger)
+    } else emptyList()
+    val remainingEstimate = if (canShowUpgradeSummary && compensationMethod == UpgradeCompensationMethod.MONEY && credit.isBlank() && compiled != null) {
+        val queries = LedgerQueries(compiled)
+        val remainder = sourceIds.map { queries.remainingCost(LedgerId(it), start) }.totalValue()
+        remainder.known.takeIf { sourceIds.isNotEmpty() && remainder.complete && it.signum() > 0 }
+            ?.setScale(currencyFractionDigits(state.fx.baseCurrency), RoundingMode.HALF_UP)?.toPlainString()
+    } else null
     ScrollPage {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             SubscriptionAvatar(subscription)
@@ -491,7 +505,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                 }
             }
             if (upgrading) {
-                FormGroup {
+                FormGroup(if (lifetime) "转为终身权益" else "变更套餐") {
                     if (sources.size > 1) SelectField("折算哪一笔权益", selected, sources,
                         { option -> option?.let { "${it.planName} · ${dateText(it.startDay)} 至 ${dateText(it.endDay)}" } ?: "选择旧权益" }) {
                         sourceKey = it?.paymentId.orEmpty()
@@ -515,34 +529,45 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     TextField("新套餐名称", nextPlan, { nextPlan = it }, error = planError.takeIf { submitted }, modifier = errors.field("plan"))
                 }
             }
-            FormGroup {
-                MoneyFields("本次实付（可留空）", amount, { amount = it; base = ""; cashMode = null; pendingReminder = null }, currency, {
-                    currency = it; base = ""
-                    if (cashMode == CashEntryMode.UNCONVERTED) cashMode = null
-                    if (refund.isBlank()) refundCurrency = it
-                    if (credit.isBlank()) creditCurrency = it
-                }, base, { base = it }, error = moneyError.takeIf { submitted }, modifier = errors.field("money"), compactCurrency = true,
-                    showConversion = cashMode != CashEntryMode.UNCONVERTED)
-                if (!onlyCompensatedDuration) CashIssueOptions(amount, currency, cashMode, pendingReminder,
-                    { cashMode = it; if (it != CashEntryMode.PENDING) pendingReminder = null }, { pendingReminder = it })
-                if (payment == null && amount.isBlank() && suggestion != null) {
-                    FilterChip(false, onClick = {
-                        amount = suggestion.value.value; currency = suggestion.currency.value
-                        base = ""; cashMode = null; pendingReminder = null
-                        if (refund.isBlank()) refundCurrency = currency
-                    }, label = { Text("采用 ${displayAmount(suggestion.value.number, suggestion.currency.value)}") })
-                }
-                if (lifetime) LifetimeEndField(selectedEnd, endError.takeIf { submitted }, errors.field("end")) { endOverride = it }
-                else ServiceEndField(selectedEnd, termUnit, endError.takeIf { submitted }, errors.field("end"),
-                    chooseDate = { endOverride = it; termUnit = null; termCount = 1 },
-                    chooseUnit = { termUnit = it; termCount = 1; endOverride = null })
-                DateField(if (lifetime) "权益开始日期" else "服务开始日期", start.takeUnless { onlyExpiry }) { startOverride = it }
-                if (!lifetime && !upgrading && payment == null && previousEnd != null && previousEnd < paymentDate) {
-                    FilterChip(selected = start == previousEnd, onClick = { startOverride = if (start == previousEnd) null else previousEnd },
-                        label = { Text("接上期 · ${dateText(previousEnd)}") })
-                }
-            }
-            if (upgrading) FormGroup {
+            PaymentAmountPanel(
+                title = when {
+                    lifetime -> "终身权益"
+                    upgrading -> "新套餐付费"
+                    else -> null
+                },
+                amount = {
+                    MoneyFields("本次实付（可留空）", amount, { amount = it; base = ""; cashMode = null; pendingReminder = null }, currency, {
+                        currency = it; base = ""
+                        if (cashMode == CashEntryMode.UNCONVERTED) cashMode = null
+                        if (refund.isBlank()) refundCurrency = it
+                        if (credit.isBlank()) creditCurrency = it
+                    }, base, { base = it }, error = moneyError.takeIf { submitted }, modifier = errors.field("money"), compactCurrency = true,
+                        showConversion = cashMode != CashEntryMode.UNCONVERTED)
+                    if (payment == null && amount.isBlank() && suggestion != null) {
+                        FilterChip(false, onClick = {
+                            amount = suggestion.value.value; currency = suggestion.currency.value
+                            base = ""; cashMode = null; pendingReminder = null
+                            if (refund.isBlank()) refundCurrency = currency
+                        }, label = { Text("采用 ${displayAmount(suggestion.value.number, suggestion.currency.value)}") })
+                    }
+                },
+                dates = {
+                    PaymentServiceDates(paidDay ?: paymentDate.takeUnless { lifetime && amount.isBlank() },
+                        start.takeUnless { onlyExpiry }, selectedEnd, lifetime, termUnit, endError.takeIf { submitted }, errors.field("end"),
+                        choosePaidDay = { paidDay = it }, chooseStart = { startOverride = it },
+                        chooseEnd = { endOverride = it; if (!lifetime) { termUnit = null; termCount = 1 } },
+                        chooseTerm = { termUnit = it; termCount = 1; endOverride = null })
+                    if (!lifetime && !upgrading && payment == null && previousEnd != null && previousEnd < paymentDate) {
+                        FilterChip(selected = start == previousEnd, onClick = { startOverride = if (start == previousEnd) null else previousEnd },
+                            label = { Text("接上期 · ${dateText(previousEnd)}") })
+                    }
+                },
+                details = {
+                    if (!onlyCompensatedDuration) CashIssueOptions(amount, currency, cashMode, pendingReminder,
+                        { cashMode = it; if (it != CashEntryMode.PENDING) pendingReminder = null }, { pendingReminder = it })
+                },
+            )
+            if (upgrading) FormGroup("折算补偿") {
                 Column(errors.field("compensation"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SelectField<UpgradeCompensationMethod?>("折算补偿方式", compensationMethod,
                         UpgradeCompensationMethod.entries.filter { !lifetime || it != UpgradeCompensationMethod.DAYS },
@@ -583,64 +608,29 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     TextButton(onClick = { showInvoice = !showInvoice }) { Text("按成交金额计算抵扣") }
                     if (showInvoice) {
                         TextField("抵扣前成交金额（$currency）", invoice, { invoice = it }, KeyboardType.Decimal)
-                        var value: String? = null
-                        val invoiceError = if (invoice.isBlank()) null else inputError {
-                            val gross = enteredDecimal(invoice, "成交金额")
-                            requireCurrencyPrecision(gross, currency)
-                            val difference = gross - enteredDecimal(amount, "本次实付")
-                            require(difference.signum() >= 0) { "成交金额须大于或等于本次实付" }
-                            value = difference.stripTrailingZeros().toPlainString()
-                        }
-                        if (invoiceError != null) SubscriptionFieldError(invoiceError)
-                        value?.let { result ->
+                        invoiceResult?.error?.let { SubscriptionFieldError(it) }
+                        invoiceResult?.value?.let { result ->
                             TextButton(onClick = { credit = result; creditCurrency = currency; creditBase = ""; showInvoice = false }) {
                                 Text("采用抵扣 $currency $result")
                             }
                         }
                     }
                 }
-                if (currentDraft && selected != null && planError == null && sourceError == null && endError == null &&
-                    moneyError == null && refundError == null && compensationError == null && referenceError == null && transferError == null &&
-                    (creditError == null || compensationMethod == UpgradeCompensationMethod.MONEY && credit.isBlank())) {
-                    val row = makeRow()
-                    if (compensationMethod == UpgradeCompensationMethod.MONEY && credit.isBlank() && compiled != null) {
-                        val queries = LedgerQueries(compiled)
-                        val ids = listOfNotNull(selected.paymentId) + additionalSources
-                        val remainder = ids.map { queries.remainingCost(LedgerId(it), start) }.totalValue()
-                        if (ids.isNotEmpty() && remainder.complete && remainder.known.signum() > 0) {
-                            val main = state.fx.baseCurrency
-                            val suggested = remainder.known.setScale(currencyFractionDigits(main), RoundingMode.HALF_UP).toPlainString()
-                            TextButton(onClick = { credit = suggested; creditCurrency = main; creditBase = "" }) {
-                                Text("采用剩余天数估算 ${displayAmount(suggested.toBigDecimal(), main)}")
-                            }
-                        }
+                remainingEstimate?.let { suggested ->
+                    val main = state.fx.baseCurrency
+                    TextButton(onClick = { credit = suggested; creditCurrency = main; creditBase = "" }) {
+                        Text("采用剩余天数估算 ${displayAmount(suggested.toBigDecimal(), main)}")
                     }
-                    val result = listOfNotNull(
-                        "${previousPlan.trim()} 至 ${dateText(start)}",
-                        row.upgrade?.merchantCredit?.let { "商户抵扣 ${moneyText(it)}" },
-                        row.upgrade?.compensatedDays?.let { "折算 $it 天" },
-                        row.amount?.let { "本次实付 ${moneyText(it)}" },
-                        if (lifetime) "${nextPlan.trim()} · ${servicePeriodText(start, selectedEnd)}"
-                        else "${nextPlan.trim()} 至 ${dateText(requireNotNull(selectedEnd))}",
-                    )
-                    DetailLine("升级后", result.joinToString("，"))
-                    val resultLedger = livePrepared?.preview?.result ?: compiled?.takeIf { liveRow == payment && liveRow != null }
-                    resultLedger?.let { ledger ->
-                        val target = LedgerId(row.id)
-                        val currencyCode = ledger.exchange.display.code.value
-                        val change = ledger.upgrades.single { it.target == target }
-                        DetailLine("旧权益转入成本", ledgerValueText(ledger.exchange.displayValue(change.transferred), currencyCode))
-                        DetailLine("升级未抵扣成本", ledgerValueText(ledger.exchange.displayValue(change.loss), currencyCode))
-                        DetailLine("新套餐成本", ledgerValueText(LedgerQueries(ledger).entitlementCost(target), currencyCode))
-                    }
-                    liveError?.let { SubscriptionFieldError(it) }
                 }
+            }
+            if (upgradeSummary.isNotEmpty()) FormGroup {
+                for ((label, value) in upgradeSummary) DetailLine(label, value)
+                liveError?.let { SubscriptionFieldError(it) }
             }
         }
         FormDisclosure("更多信息", more) { more = !more }
         if (more) FormGroup {
             if (!linkedBundle) {
-                DateField("付款日期", paidDay ?: paymentDate.takeUnless { lifetime && amount.isBlank() }) { paidDay = it }
                 if (amount.isNotBlank() || payment != null) SelectField("付款来源", source, individualPaymentSources, ::paymentSourceText) { source = it }
                 if (upgrading && selected != null) TextField("原套餐名称", previousPlan, { previousPlanOverride = it })
             }
@@ -659,54 +649,54 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             }
             TextField("备注", note, { note = it }, imeAction = ImeAction.Done)
         }
-        BindFormSave {
-            submitted = true
-            if (renewalDay != null && compiled?.matchesReminder(subscription.id, renewalDay, renewalProof) != true) {
-                actions.tell("这期提醒已更新，请从订阅详情重新登记")
-                return@BindFormSave
-            }
-            if (!currentDraft) {
-                actions.tell("订阅记录已变更，请重新打开登记")
-                return@BindFormSave
-            }
-            val firstError = when {
-                (!linkedBundle || lifetime) && endError != null -> "end"
-                sourceError != null -> "upgradeSource"
-                planError != null -> "plan"
-                moneyError != null -> "money"
-                compensationError != null -> "compensation"
-                referenceError != null -> "referencePrice"
-                creditError != null -> "credit"
-                transferError != null -> "sourceTransfers"
-                refundError != null -> "refund"
-                refundDateError != null -> "refundDate"
-                else -> null
-            }
-            if (firstError != null) {
-                if (firstError in setOf("refund", "refundDate") || (firstError == "upgradeSource" && previousPlan.isBlank())) more = true
-                errors.reveal(firstError)
-                return@BindFormSave
-            }
-            val row = makeRow()
-            var preview: PlanChangePreview? = null
-            val message = inputError {
-                preview = state.previewPlanChange(subscription.id, row.id) { it.savePayment(row, payment, planNameEdited) }
-            }
-            if (message != null) actions.tell(message) else actions.run {
-                val draft = requireNotNull(preview)
-                val shown = livePrepared?.takeIf { row == liveRow }
-                val prepared = shown ?: prepare(draft)
-                if (prepared == null) { back(); return@run }
-                if (draft.requiresReview || prepared.preview.warnings.isNotEmpty() || manualTransfers || (payment?.amount != null && row.amount == null) || (upgrading && shown == null)) {
-                    val details = (listOf(prepared.describeEntries(draft.affectedPaymentIds + row.id)) + prepared.preview.warnings.map { it.message })
-                        .filter(String::isNotBlank).joinToString("\n")
-                    actions.formReviews[entryId] = prepared to details
-                    awaitingReview = true
-                } else actions.savePreparedWithUndo(prepared, "已保存服务记录", {
-                    if (pendingReminder != null) actions.requestReminderPermission()
-                    back()
-                })
-            }
+    }
+    BindFormSave {
+        submitted = true
+        if (renewalDay != null && compiled?.matchesReminder(subscription.id, renewalDay, renewalProof) != true) {
+            actions.tell("这期提醒已更新，请从订阅详情重新登记")
+            return@BindFormSave
+        }
+        if (!currentDraft) {
+            actions.tell("订阅记录已变更，请重新打开登记")
+            return@BindFormSave
+        }
+        val firstError = when {
+            (!linkedBundle || lifetime) && endError != null -> "end"
+            sourceError != null -> "upgradeSource"
+            planError != null -> "plan"
+            moneyError != null -> "money"
+            compensationError != null -> "compensation"
+            referenceError != null -> "referencePrice"
+            creditError != null -> "credit"
+            transferError != null -> "sourceTransfers"
+            refundError != null -> "refund"
+            refundDateError != null -> "refundDate"
+            else -> null
+        }
+        if (firstError != null) {
+            if (firstError in setOf("refund", "refundDate") || (firstError == "upgradeSource" && previousPlan.isBlank())) more = true
+            errors.reveal(firstError)
+            return@BindFormSave
+        }
+        val row = makeRow()
+        var preview: PlanChangePreview? = null
+        val message = inputError {
+            preview = state.previewPlanChange(subscription.id, row.id) { it.savePayment(row, payment, planNameEdited) }
+        }
+        if (message != null) actions.tell(message) else actions.run {
+            val draft = requireNotNull(preview)
+            val shown = livePrepared?.takeIf { row == liveRow }
+            val prepared = shown ?: prepare(draft)
+            if (prepared == null) { back(); return@run }
+            if (draft.requiresReview || prepared.preview.warnings.isNotEmpty() || manualTransfers || (payment?.amount != null && row.amount == null) || (upgrading && shown == null)) {
+                val details = (listOf(prepared.describeEntries(draft.affectedPaymentIds + row.id)) + prepared.preview.warnings.map { it.message })
+                    .filter(String::isNotBlank).joinToString("\n")
+                actions.formReviews[entryId] = prepared to details
+                awaitingReview = true
+            } else actions.savePreparedWithUndo(prepared, "已保存服务记录", {
+                if (pendingReminder != null) actions.requestReminderPermission()
+                back()
+            })
         }
     }
     review?.let { (preview, detail) ->

@@ -9,13 +9,14 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.vectorResource
@@ -36,28 +37,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.eventlog.LedgerId
-import icu.gxb.subtrace.data.eventlog.BillingPeriod
-import icu.gxb.subtrace.data.eventlog.RecordedAmount
-import icu.gxb.subtrace.data.eventlog.effectivePlanPrices
-import icu.gxb.subtrace.data.eventlog.eventUnit
-import icu.gxb.subtrace.data.eventlog.priceOn
 import icu.gxb.subtrace.data.eventlog.LedgerQueries
-import icu.gxb.subtrace.data.eventlog.RemainingDaily
 import icu.gxb.subtrace.data.eventlog.RepositoryState
-import icu.gxb.subtrace.data.eventlog.RefundPurpose
-import icu.gxb.subtrace.data.eventlog.totalValue
 import icu.gxb.subtrace.data.PreparedScreenChange
 import icu.gxb.subtrace.data.previewPlanChange
 import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.ServiceTerm
 import icu.gxb.subtrace.domain.CycleUnit
-import icu.gxb.subtrace.domain.editableServiceDates
 import icu.gxb.subtrace.domain.includedInReports
 import icu.gxb.subtrace.domain.withStatus
 import icu.gxb.subtrace.domain.LedgerState
@@ -76,18 +67,14 @@ import icu.gxb.subtrace.domain.SubscriptionCategory
 import icu.gxb.subtrace.domain.availableFieldTemplates
 import icu.gxb.subtrace.domain.templateValueErrors
 import icu.gxb.subtrace.domain.applyFormCategories
-import icu.gxb.subtrace.platform.SubscriptionAvatar
 import icu.gxb.subtrace.platform.SubscriptionIconField
 import icu.gxb.subtrace.platform.rememberIconDraft
 import icu.gxb.subtrace.platform.LinkedAppField
 import icu.gxb.subtrace.platform.LinkedAppOpenButton
 import icu.gxb.subtrace.platform.ReminderPermission
 import icu.gxb.subtrace.platform.RenewalNotificationPermission
-import icu.gxb.subtrace.domain.renewalSchedule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.math.BigDecimal
-import java.math.RoundingMode
 
 @Composable
 internal fun SubscriptionDetail(
@@ -102,38 +89,15 @@ internal fun SubscriptionDetail(
 ) {
     val subscription = state.subscriptions[id] ?: return EmptyPage("找不到这笔订阅")
     val payments = remember(state.payments, id) { state.payments.values.filter { it.subscriptionId == id }.sortedByDescending(Payment::paidDay) }
-    val periods = remember(subscription, payments) { PlanPeriods(subscription, payments) }
     val compiled = (actions.store.repositoryStatus.collectAsStateWithLifecycle().value as? RepositoryState.Ready)?.ledger
         ?: return EmptyPage("账本正在加载")
-    val queries = remember(compiled) { LedgerQueries(compiled) }
-    val owner = LedgerId(id)
-    val active = queries.activeOn(owner, today)
-    val expiry = queries.coverageEnd(owner, today)
-    val renewal = queries.renewalDate(owner, today)?.let { icu.gxb.subtrace.domain.RenewalSchedule(it, expiry == null) }
-    val nextStart = queries.nextServiceStart(owner, today).takeIf { !active && (expiry == null || expiry <= today) }
-    val upcomingLifetime = periods.nextLifetime(today)
-    val lifetime = periods.latestLifetime(today) ?: upcomingLifetime.takeIf { expiry == null && renewal == null }
-    val editableLifetime = lifetime?.takeUnless { it.endDay?.let { end -> end <= today } == true }
-    val todayCost = remember(queries, owner, today) { queries.costOn(owner, today) }
-    val remaining by produceState<List<RemainingDaily>>(emptyList(), compiled, id, today) {
-        value = withContext(Dispatchers.Default) { queries.remainingDailySegments(owner, today) }
+    val queries = remember(compiled) { SubscriptionDetailQueries(compiled) }
+    val baseCurrency = state.fx.baseCurrency
+    val presentation = remember(queries, subscription, payments, today, baseCurrency) {
+        queries.prepare(subscription, payments, today, baseCurrency)
     }
-    val personal = compiled.cash.values.filter { it.subscription == owner && it.bundle == null }
-    val personalIds = personal.mapTo(mutableSetOf()) { it.id }
-    val shares = compiled.allocations.filter { allocation -> compiled.cash[allocation.cash]?.bundle != null &&
-        compiled.entitlements[allocation.destination.reference]?.subscription == owner }
-    val personalRefunds = compiled.refunds.values.filter { refund ->
-        refund.purpose != RefundPurpose.MERCHANT_BALANCE && (refund.payment in personalIds || refund.owner == owner) }
-    val shareRefunds = compiled.refunds.values.filter { refund -> refund.purpose != RefundPurpose.MERCHANT_BALANCE &&
-        shares.any { it.cash == refund.payment && it.destination.reference == refund.entitlement } }
-    val currentPlan = Billing.currentPlanDetails(subscription, payments, today)
-    val currentPlanId = compiled.entitlements.values.filter { it.subscription == owner && it.activeOn(today) &&
-        compiled.plans[it.definition.plan]?.name == currentPlan.name }.maxByOrNull { it.definition.start }?.definition?.plan
-        ?: compiled.plans.values.firstOrNull { it.subscription == owner && it.name == currentPlan.name }?.id
-    val priceTerm = currentPlan.term?.let { BillingPeriod(it.unit.eventUnit(), it.count) }
-        ?: BillingPeriod(subscription.cycleUnit.eventUnit(), subscription.cycleCount)
-    val standard = remember(compiled, currentPlanId, priceTerm, today) {
-        currentPlanId?.let { compiled.facts.effectivePlanPrices().priceOn(it, priceTerm, today)?.price?.amount }
+    val remaining by produceState<List<SubscriptionDetailLine>>(emptyList(), queries, id, today, baseCurrency) {
+        value = withContext(Dispatchers.Default) { queries.remainingDetails(id, today, baseCurrency) }
     }
     val delete = rememberEntryDeletion(state, id, null, actions, "删除订阅", "删除订阅 ${subscription.name}",
         "已删除订阅", "从账本移除「${subscription.name}」及其服务记录。可以从修改历史恢复。", back) { current ->
@@ -142,95 +106,49 @@ internal fun SubscriptionDetail(
         }
         current.copy(subscriptions = current.subscriptions - id, payments = current.payments.filterValues { it.subscriptionId != id })
     }
-    ScrollPage {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SubscriptionAvatar(subscription, size = 64.dp)
-            Column(Modifier.weight(1f)) {
-                Text(subscription.name, style = MaterialTheme.typography.headlineSmall)
-                if (currentPlan.name != subscription.name && currentPlan.name.isNotBlank()) Text(currentPlan.name)
-                if (lifetime != null) {
-                    Text("终身权益 · ${servicePeriodText(lifetime.startDay, lifetime.endDay)}")
-                } else if (nextStart != null) {
-                    Text("已预购 · ${dateText(nextStart)} 开始")
-                } else if (expiry != null) {
-                    Text("${dateText(expiry)} 到期")
-                } else if (renewal?.estimated == true && subscription.status == SubscriptionStatus.ACTIVE) {
-                    Text("预计续费 · ${dateText(renewal.day)}")
-                } else if (subscription.status == SubscriptionStatus.ACTIVE) {
-                    Text("待登记到期日")
-                }
+    SubscriptionDetailLayout(subscription, presentation.coverage, closeDetail, actions = {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { navigate(Screen(Page.EDIT_PAYMENT, presentation.editableLifetimeId.orEmpty(), related = id)) },
+                modifier = Modifier.weight(1f),
+                shapes = ButtonDefaults.shapes(),
+            ) {
+                Icon(if (presentation.editableLifetimeId == null) Icons.Rounded.Add else Icons.Rounded.Edit, null)
+                Text(if (presentation.editableLifetimeId == null) "记一笔" else "编辑终身权益", Modifier.padding(start = 8.dp))
             }
-            if (closeDetail != null) CloseDetailButton(closeDetail)
+            IconButton(onClick = { navigate(Screen(Page.EDIT_SUBSCRIPTION, id)) }) { Icon(Icons.Rounded.Edit, "编辑") }
+            IconButton(onClick = { history(RecordKind.SUBSCRIPTION, id) }) {
+                Icon(ImageVector.vectorResource(R.drawable.ic_history), "修改历史")
+            }
         }
-        if (personal.isNotEmpty() || shares.isNotEmpty()) Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+    }, overview = {
+        if (presentation.paymentSummary.isNotEmpty()) Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerLow) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (personal.isNotEmpty()) AmountFigure("已记录实付", ledgerValueText(compiled.exchange.displayValue(
-                    personal.map { it.value }.totalValue() - personalRefunds.map { it.value }.totalValue()), state.fx.baseCurrency), large = false)
-                if (shares.isNotEmpty()) AmountFigure("联合会员分摊", ledgerValueText(compiled.exchange.displayValue(
-                    shares.map { it.amount }.totalValue() - shareRefunds.map { it.value }.totalValue()), state.fx.baseCurrency), large = false)
-                todayCost?.let { DetailLine("今日已记录成本", ledgerValueText(it, state.fx.baseCurrency)) }
+                presentation.paymentSummary.forEach { AmountFigure(it.label, it.value, large = false) }
+                presentation.todayCost?.let { DetailLine("今日已记录成本", it) }
             }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Button(onClick = { navigate(Screen(Page.EDIT_PAYMENT, editableLifetime?.id.orEmpty(), related = id)) }, shapes = ButtonDefaults.shapes()) {
-                Text(if (editableLifetime == null) "记一笔" else "编辑终身权益")
-            }
-            FilledTonalButton(onClick = { navigate(Screen(Page.EDIT_SUBSCRIPTION, id)) }, shapes = ButtonDefaults.shapes()) {
-                Icon(Icons.Rounded.Edit, null)
-                Text("编辑", Modifier.padding(start = 8.dp))
-            }
-            FilledTonalButton(onClick = { history(RecordKind.SUBSCRIPTION, id) }, shapes = ButtonDefaults.shapes()) { Text("修改历史") }
-            FilledTonalButton(onClick = { navigate(Screen(Page.ENTITLEMENTS, id)) }, shapes = ButtonDefaults.shapes()) { Text("权益管理") }
-            FilledTonalButton(onClick = { navigate(Screen(Page.FUNDS, id)) }, shapes = ButtonDefaults.shapes()) { Text("资金明细") }
-            LinkedAppOpenButton(subscription.linkedPackage)
+        SettingsGroup("账本") {
+            SettingsAction("资金明细", 0, 2) { navigate(Screen(Page.FUNDS, id)) }
+            SettingsAction("权益管理", 1, 2) { navigate(Screen(Page.ENTITLEMENTS, id)) }
         }
         FormGroup("服务信息") {
-            DetailLine("状态", when {
-                subscription.status != SubscriptionStatus.ACTIVE -> statusText(subscription.status)
-                lifetime?.endDay?.let { it <= today } == true -> "权益已结束"
-                lifetime != null && active -> "今日有效"
-                lifetime != null -> "等待服务开始"
-                nextStart != null -> "等待已购服务开始"
-                expiry == null -> "待登记服务区间"
-                expiry <= today -> "已到期"
-                active -> "今日有效"
-                else -> "等待服务开始"
-            })
-            if (subscription.category.isNotEmpty()) DetailLine("分类", subscription.category)
-            subscription.merchant?.let { DetailLine("商户", it) }
-            subscription.account?.let { DetailLine("账号标识", it) }
-            subscription.url?.let { DetailLine("服务网址", it) }
-            if (subscription.note.isNotBlank()) DetailLine("备注", subscription.note)
-            if (subscription.aliases.isNotEmpty()) DetailLine("历史订阅名称", subscription.aliases.joinToString("、"))
-            if (subscription.mode == TrackingMode.DATE_ONLY) {
-                subscription.expiryDay?.takeIf { it != expiry }?.let { DetailLine("手填到期日", dateText(it)) }
-            } else if (payments.none { it.onlyExpiry && it.startDay == subscription.startDay }) {
-                DetailLine("开始日期", dateText(subscription.startDay))
-            }
-            currentPlan.term?.let { term ->
-                DetailLine("计费周期", cycleFrequency(term.unit, term.count))
-            }
-            if (standard != null) DetailLine("标准价", when (standard) {
-                is RecordedAmount.Known -> displayAmount(standard.value.number, standard.currency.value)
-                RecordedAmount.UserUnknown -> "未知"
-                RecordedAmount.Pending -> "待确认"
-            }) else currentPlan.standardPrice?.let { DetailLine("标准价", moneyText(it)) }
-            remaining.filter { it.days > 0 }.forEachIndexed { index, metric ->
-                val daily = metric.cost.known.divide(BigDecimal.valueOf(metric.days), 18, RoundingMode.HALF_UP)
-                val amount = displayAmount(daily, state.fx.baseCurrency)
-                val text = if (metric.cost.complete) "$amount / 天" else "已知 $amount / 天 · ${metric.cost.unknown.size} 项金额未知"
-                val label = if (index == 0) "已购权益剩余日均" else "后续已购权益日均"
-                DetailLine(label, if (metric.planned) "${dateText(metric.covered.start)} 起 · $text" else text)
-                DetailLine("有效服务天数", "${metric.days} 天")
-            }
-            if (lifetime == null) upcomingLifetime?.let { DetailLine("终身权益生效日", dateText(it.startDay)) }
-            if (lifetime == null) DetailLine("到期提醒", subscription.remindDays.takeIf { it.isNotEmpty() }?.joinToString("、") { "${it} 天" } ?: "关闭")
+            presentation.serviceDetails.forEach { DetailLine(it.label, it.value) }
+            remaining.forEach { DetailLine(it.label, it.value) }
+            presentation.reminderDetails.forEach { DetailLine(it.label, it.value) }
         }
-        SubscriptionFieldDetails(state, subscription)
         PlanPriceSettings(compiled, state, subscription, today, actions)
-        Section("服务记录")
+    }, records = {
         SubscriptionPayments(state, subscription, payments, actions) { navigate(Screen(Page.PAYMENT, it)) }
+    }, profile = {
+        if (presentation.profileDetails.isNotEmpty()) {
+            FormGroup("订阅信息") {
+                presentation.profileDetails.forEach { DetailLine(it.label, it.value) }
+            }
+        }
+        LinkedAppOpenButton(subscription.linkedPackage)
+        SubscriptionFieldDetails(state, subscription)
         SettingsGroup("管理") {
             val archived = subscription.status == SubscriptionStatus.ARCHIVED
             val count = if (archived) 3 else 4
@@ -254,7 +172,7 @@ internal fun SubscriptionDetail(
             }
             Text("归档会收起订阅并停止提醒。取消状态仅记录在本机，商户端需单独退订。", style = MaterialTheme.typography.bodySmall)
         }
-    }
+    })
 }
 
 internal fun cycleFrequency(unit: CycleUnit, count: Int): String {
@@ -285,7 +203,9 @@ private fun updateStatus(actions: LedgerActions, id: String, status: Subscriptio
 }
 
 @Composable
-internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerActions, back: () -> Unit, permission: ReminderPermission) {
+internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerActions, back: () -> Unit, permission: ReminderPermission,
+    chooseAppInitially: Boolean = false,
+) {
     val existing = state.subscriptions[id]
     if (id.isNotEmpty() && existing == null) return EmptyPage("找不到这笔订阅")
     val subscriptionId = rememberSaveable(id) { existing?.id ?: newId() }
@@ -324,7 +244,8 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     )
     val templateErrors = state.templateValueErrors(templateDraft, existing)
     val categories = remember(state.categories) { state.categories.values.map(SubscriptionCategory::name).sorted() }
-    var more by rememberSaveable(id) { mutableStateOf(false) }
+    var more by rememberSaveable(id, chooseAppInitially) { mutableStateOf(chooseAppInitially && existing == null) }
+    var openAppOnEnter by rememberSaveable(id, chooseAppInitially) { mutableStateOf(chooseAppInitially && existing == null) }
     var remindersExpanded by rememberSaveable(id) { mutableStateOf(false) }
     var linkedPackage by rememberSaveable(id) { mutableStateOf(existing?.linkedPackage) }
     var chosenIcon by rememberIconDraft(id, existing?.icon)
@@ -380,17 +301,22 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
         }
     }
     ScrollPage {
-        FormGroup {
+        FormGroup("订阅信息") {
             TextField("订阅名称", name, { name = it }, error = nameError.takeIf { submitted }, modifier = errors.field("name"))
+            SubscriptionIconField(name, linkedPackage, chosenIcon) { chosenIcon = it }
             if (existing != null && (planRow != null || legacyEntry)) {
                 TextField(if (requiredPlan) "套餐名称" else "套餐名称（可留空）", plan, { plan = it },
                     error = planError.takeIf { submitted }, modifier = errors.field("plan"))
             }
-            if (entryForm) {
+        }
+        if (entryForm) {
+            FormGroup("本期权益") {
                 if (existing == null) FilterChip(lifetime, { lifetime = !lifetime }, label = { Text("终身订阅") })
                 if (lifetime) DateField("权益开始日期", start) { startOverride = it }
                 else ServiceEndField(end, termUnit, endError.takeIf { submitted }, errors.field("end"),
                     chooseDate = { endOverride = it; termUnit = null }, chooseUnit = { termUnit = it; endOverride = null })
+            }
+            FormGroup("付款") {
                 MoneyFields("本次实付（可留空）", amount, { amount = it; base = ""; cashMode = null; pendingReminder = null },
                     currency, { currency = it; base = ""; if (cashMode == CashEntryMode.UNCONVERTED) cashMode = null },
                     base, { base = it }, error = moneyError.takeIf { submitted }, modifier = errors.field("money"), compactCurrency = true,
@@ -405,25 +331,30 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
             fieldValues = fieldValues + (selected to (fieldValues[selected].orEmpty() + (fieldId to value)))
         }
         FormDisclosure("更多信息", more) { more = !more }
-        if (more) FormGroup {
-            if (entryForm) {
+        if (more) {
+            if (entryForm && (!lifetime || amount.isNotBlank() || cashMode != null)) FormGroup("服务与付款日期") {
                 if (!lifetime) DateField("服务开始日期", startOverride ?: start.takeUnless { onlyExpiry }) { startOverride = it }
                 if (amount.isNotBlank() || cashMode != null) {
                     DateField("付款日期", paidDay) { paidDay = it }
                     SelectField("付款来源", firstSource, individualPaymentSources, ::paymentSourceText) { firstSource = it }
                 }
             }
-            if (existing == null) TextField("套餐名称（可留空）", plan, { plan = it })
-            LinkedAppField(linkedPackage, { linkedPackage = it }, onLabelSelected = { if (name.isBlank()) name = it })
-            SubscriptionIconField(name, linkedPackage, chosenIcon) { chosenIcon = it }
-            SubscriptionCategoryField(category, categories) { category = it }
-            TextField("商户（可留空）", merchant, { merchant = it })
-            TextField("账号标识（可留空）", account, { account = it })
-            TextField("服务网址（可留空）", url, { url = it })
-            TextField("备注（可留空）", note, { note = it })
-            MoneyFields("标准价（可留空）", standard, { standard = it; standardBase = "" }, standardCurrency,
-                { standardCurrency = it; standardBase = "" }, standardBase, { standardBase = it },
-                error = standardError.takeIf { submitted }, modifier = errors.field("standard"))
+            FormGroup("资料") {
+                if (existing == null) TextField("套餐名称（可留空）", plan, { plan = it })
+                LinkedAppField(linkedPackage, { linkedPackage = it }, onLabelSelected = { if (name.isBlank()) name = it },
+                    initiallyChoosing = openAppOnEnter)
+                LaunchedEffect(openAppOnEnter) { if (openAppOnEnter) openAppOnEnter = false }
+                SubscriptionCategoryField(category, categories) { category = it }
+                TextField("商户（可留空）", merchant, { merchant = it })
+                TextField("账号标识（可留空）", account, { account = it })
+                TextField("服务网址（可留空）", url, { url = it })
+                TextField("备注（可留空）", note, { note = it })
+            }
+            FormGroup("计费") {
+                MoneyFields("标准价（可留空）", standard, { standard = it; standardBase = "" }, standardCurrency,
+                    { standardCurrency = it; standardBase = "" }, standardBase, { standardBase = it },
+                    error = standardError.takeIf { submitted }, modifier = errors.field("standard"))
+            }
         }
         if (!lifetime && currentLifetime == null) FormDisclosure("到期提醒", remindersExpanded) { remindersExpanded = !remindersExpanded }
         if (remindersExpanded && !lifetime && currentLifetime == null) FormGroup {
@@ -546,12 +477,6 @@ private fun parseReminders(text: String): List<Int> =
     reminderTokens(text).map {
         requireNotNull(it.toIntOrNull()?.takeIf { value -> value >= 0 }) { "提醒天数须为大于或等于 0 的整数" }
     }.distinct().sortedDescending()
-
-private fun statusText(status: SubscriptionStatus): String = when (status) {
-    SubscriptionStatus.ACTIVE -> "进行中"
-    SubscriptionStatus.CANCELLED -> "已取消"
-    SubscriptionStatus.ARCHIVED -> "已归档"
-}
 
 internal fun paymentSourceText(source: PaymentSource): String = when (source) {
     PaymentSource.AUTO -> "商户扣款"

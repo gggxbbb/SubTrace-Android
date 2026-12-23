@@ -40,6 +40,8 @@ import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
@@ -74,6 +77,7 @@ import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
 import icu.gxb.subtrace.data.eventlog.compiledOverview
 import icu.gxb.subtrace.data.eventlog.presentationPreferences
 import icu.gxb.subtrace.domain.DirectoryPreferences
+import icu.gxb.subtrace.domain.Billing
 import icu.gxb.subtrace.domain.Overview
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
@@ -113,6 +117,8 @@ internal data class SubscriptionRow(
     val dailyUnknown: Boolean = false,
     val monthlyUnknown: Boolean = false,
     val nextStartDay: Long? = null,
+    val plan: String? = null,
+    val recordedExpiry: Long? = null,
 ) {
     val attentionDay: Long? get() = nextStartDay?.takeIf { !activeToday } ?: estimatedDay ?: expiry
 
@@ -151,6 +157,7 @@ internal fun directoryContent(compiled: CompiledLedger, today: Long): DirectoryC
     val overview = compiledOverview(compiled, state, today, queries)
     val monthly = overview.month.items.groupBy { it.id }
     val timelinesBySubscription = compiled.entitlements.values.groupBy { it.subscription }
+    val paymentsBySubscription = state.payments.values.groupBy(Payment::subscriptionId)
     val rows = state.subscriptions.values.map { subscription ->
         val id = LedgerId(subscription.id)
         val daily = if (subscription.includedInReports) queries.costOn(id, today) else null
@@ -162,10 +169,13 @@ internal fun directoryContent(compiled: CompiledLedger, today: Long): DirectoryC
             ?: timelines.filter { it.lifetime && it.definition.start > today }.minByOrNull { it.definition.start }?.takeIf { expiry == null && renewal == null }
         val record = lifetime?.let { state.payments.getValue(it.id.value).copy(endDay = it.actualEnd) }
         val month = monthly[subscription.id]
+        val payments = paymentsBySubscription[subscription.id].orEmpty()
         SubscriptionRow(subscription, expiry, daily?.known, month?.sumOf { it.cost }, subscription.id in overview.activeIds,
             renewal.takeIf { expiry == null && queries.renewalEnabled(id, today) }, record,
             daily?.complete == false, month?.any { it.unknownCount > 0 } == true,
-            queries.nextServiceStart(id, today).takeIf { subscription.id !in overview.activeIds })
+            queries.nextServiceStart(id, today).takeIf { subscription.id !in overview.activeIds },
+            Billing.currentPlan(subscription, payments, today).takeUnless { it == subscription.name },
+            payments.recordedExpiry())
     }
     return DirectoryContent(overview, rows)
 }
@@ -196,17 +206,49 @@ internal fun subscriptionOrder(sort: SubscriptionSort, ascending: Boolean, today
     }.thenBy(names) { it.subscription.name }.thenBy { it.subscription.id }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LibraryPane(page: Page, onSelect: (Page) -> Unit, content: @Composable () -> Unit) {
+    val pages = listOf(Page.SUBSCRIPTIONS, Page.BUNDLES)
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        PrimaryTabRow(selectedTabIndex = pages.indexOf(page), modifier = Modifier.widthIn(max = 840.dp)) {
+            pages.forEach { target ->
+                Tab(selected = page == target, onClick = { onSelect(target) },
+                    text = { Text(if (target == Page.SUBSCRIPTIONS) "全部订阅" else target.title) })
+            }
+        }
+        content()
+    }
+}
+
 @Composable
 internal fun SubscriptionList(
     compiled: CompiledLedger, today: Long, selectedId: String? = null,
     pages: LedgerPageCache = remember { LedgerPageCache() },
-    create: (() -> Unit)? = null,
+    welcome: @Composable () -> Unit = { EmptyPage("暂无订阅", Icons.Rounded.DateRange) },
     compactOverview: Boolean = false,
     onPreferencesChanged: (DirectoryPreferences) -> Unit = {},
     open: (String) -> Unit,
 ) {
     val persisted = remember(compiled.settings) { presentationPreferences(compiled.settings).directory }
+    LaunchedEffect(pages, compiled, today) {
+        pages.directory.refresh(compiled to today) { directoryContent(compiled, today) }
+        pages.warmCurrentMonth(compiled, today)
+    }
+    val directory = pages.directory.current ?: return LoadingLedger()
+    if (directory.rows.isEmpty()) {
+        Box(Modifier.fillMaxSize().testTag("subscription-directory")) { welcome() }
+        return
+    }
+    DirectoryView(directory, today, selectedId, persisted, compactOverview, onPreferencesChanged, open)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DirectoryView(
+    directory: DirectoryContent, today: Long, selectedId: String?, persisted: DirectoryPreferences,
+    compactOverview: Boolean, onPreferencesChanged: (DirectoryPreferences) -> Unit,
+    open: (String) -> Unit,
+) {
     var cards by rememberSaveable(persisted.cards) { mutableStateOf(persisted.cards) }
     var query by rememberSaveable { mutableStateOf("") }
     var categoryId by rememberSaveable(persisted.categoryId) { mutableStateOf(persisted.categoryId) }
@@ -217,11 +259,6 @@ internal fun SubscriptionList(
     val filter = savedFilter.current
     if (savedFilter != filter) SideEffect { savedFilter = filter }
     fun preferencesChanged() = onPreferencesChanged(DirectoryPreferences(cards, savedFilter.current.name, categoryId, sort.name, ascending))
-    LaunchedEffect(pages, compiled, today) {
-        pages.directory.refresh(compiled to today) { directoryContent(compiled, today) }
-        pages.warmCurrentMonth(compiled, today)
-    }
-    val directory = pages.directory.current ?: return LoadingLedger()
     val rows = directory.rows
     val categories = remember(rows) { rows.mapNotNull { row -> row.subscription.categoryId?.let { it to row.subscription.category } }
         .distinctBy { it.first }.sortedBy { it.second }.toMap() }
@@ -235,6 +272,11 @@ internal fun SubscriptionList(
         }.sortedWith(subscriptionOrder(sort, ascending, today))
     }
     val fontScale = LocalDensity.current.fontScale
+    val focus = LocalFocusManager.current
+    fun selectSubscription(id: String) {
+        focus.clearFocus()
+        open(id)
+    }
     val grid = rememberLazyGridState()
     val motion = MaterialTheme.motionScheme
     val scrollbar = grid.scrollIndicatorState?.let { Modifier.nonInteractiveScrollbar(it, Orientation.Vertical) } ?: Modifier
@@ -250,13 +292,6 @@ internal fun SubscriptionList(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(if (cards) 8.dp else 2.dp),
       ) {
-        item(key = "overview", span = { GridItemSpan(maxLineSpan) }) { LedgerOverview(directory.overview, today, compactOverview, open) }
-        if (rows.isEmpty()) {
-            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                EmptyPage("暂无订阅", Icons.Rounded.DateRange, "添加订阅后即可查看到期日和日均摊销。", "新建订阅", create)
-            }
-            return@LazyVerticalGrid
-        }
         item(key = "tools", span = { GridItemSpan(maxLineSpan) }) {
           Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             LedgerSearchField(query, { query = it }, "搜索订阅", Modifier.fillMaxWidth()) {
@@ -323,7 +358,7 @@ internal fun SubscriptionList(
             val animation = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec())
                 .testTag("subscription-row")
             if (cards) Surface(
-                    onClick = { open(subscription.id) },
+                    onClick = { selectSubscription(subscription.id) },
                     modifier = animation.fillMaxWidth().semantics { if (selectedId != null) selected = active },
                     shape = MaterialTheme.shapes.large,
                     color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
@@ -350,12 +385,12 @@ internal fun SubscriptionList(
                         if (costs.isNotEmpty()) Text(costs.joinToString(" · "), style = MaterialTheme.typography.labelLarge.tabularNumbers())
                     }
                 } else SegmentedListItem(
-                    selected = active, onClick = { open(subscription.id) },
+                    selected = active, onClick = { selectSubscription(subscription.id) },
                     modifier = animation,
                     shapes = ListItemDefaults.segmentedShapes(index, filtered.size),
                     leadingContent = {
                         Box {
-                            SubscriptionAvatar(subscription)
+                            SubscriptionAvatar(subscription, size = if (compactOverview) 36.dp else 44.dp)
                             if (active) Badge(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp), containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary) {
                                 Icon(Icons.Rounded.Check, null, Modifier.size(12.dp))
@@ -372,7 +407,7 @@ internal fun SubscriptionList(
                             if (trailing != null) Text(
                                 trailing,
                                 Modifier.fillMaxWidth(),
-                                style = MaterialTheme.typography.labelLarge.tabularNumbers(), textAlign = TextAlign.End,
+                                style = MaterialTheme.typography.titleMedium.tabularNumbers(), textAlign = TextAlign.End,
                             )
                         }
                     },
@@ -413,7 +448,7 @@ private fun ActiveFilterChip(label: String, clear: () -> Unit) {
 @Composable
 private fun subscriptionRowSummary(row: SubscriptionRow, today: Long, selected: Boolean): androidx.compose.ui.text.AnnotatedString {
     val colors = MaterialTheme.colorScheme
-    val expiry = row.expiry
+    val expiry = row.expiry ?: row.recordedExpiry
     val near = row.matches(SubscriptionFilter.DUE, today)
     val expired = row.matches(SubscriptionFilter.EXPIRED, today)
     val status = when {
@@ -431,6 +466,7 @@ private fun subscriptionRowSummary(row: SubscriptionRow, today: Long, selected: 
         else -> "${dateText(expiry)} 到期"
     }
     return buildAnnotatedString {
+        row.plan?.let { append("$it · ") }
         if (row.subscription.category.isNotBlank()) append("${row.subscription.category} · ")
         when {
             !selected && expired -> withStyle(SpanStyle(color = colors.error)) { append(status) }

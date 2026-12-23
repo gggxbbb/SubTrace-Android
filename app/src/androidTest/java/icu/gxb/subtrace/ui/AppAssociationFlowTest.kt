@@ -58,7 +58,7 @@ class AppAssociationFlowTest {
             runBlocking { store.update("登记会员付款") { it.copy(payments = it.payments + (payment.id to payment)) } }
 
             fun edit() {
-                compose.onNodeWithText("编辑").performScrollTo().performClick()
+                compose.onNodeWithContentDescription("编辑").performScrollTo().performClick()
                 compose.onNodeWithText("更多信息").performScrollTo().performClick()
             }
             fun verify(expected: String?) {
@@ -71,7 +71,7 @@ class AppAssociationFlowTest {
             }
             for ((index, app) in apps.withIndex()) {
                 edit()
-                compose.onNodeWithText(if (index == 0) "关联应用" else "更换关联应用").performClick()
+                compose.onNodeWithText(if (index == 0) "关联应用" else "更换关联应用").performScrollTo().performClick()
                 compose.onNodeWithText("搜索应用名或软件包名").performTextReplacement(app.packageName)
                 val result = hasText(app.packageName) and hasClickAction() and !hasSetTextAction()
                 compose.waitUntil(10_000) { compose.onAllNodes(result).fetchSemanticsNodes().isNotEmpty() }
@@ -81,7 +81,7 @@ class AppAssociationFlowTest {
                 verify(app.packageName)
             }
             edit()
-            compose.onNodeWithText("解除关联").performClick()
+            compose.onNodeWithText("解除关联").performScrollTo().performClick()
             save()
             verify(null)
             assertTrue(runBlocking { store.history.first() }.count { it.description == "编辑订阅 $title" } == 3)
@@ -124,6 +124,7 @@ class AppAssociationFlowTest {
                 val row = hasText(sub.name) and hasClickAction() and !hasSetTextAction()
                 list.performScrollToNode(row)
                 compose.onNode(row).performClick()
+                compose.onNodeWithText("资料").performScrollTo().performClick()
                 waitForText("打开应用", true)
                 packageCommand("disable-user")
                 waitForText("打开应用", false)
@@ -132,7 +133,7 @@ class AppAssociationFlowTest {
                 assertTrue(requireNotNull(installed.icon).sameAs(requireNotNull(cached.icon)))
                 packageCommand(restoreCommand)
                 waitForText("打开应用", true)
-                compose.onNodeWithText("编辑").performScrollTo().performClick()
+                compose.onNodeWithContentDescription("编辑").performScrollTo().performClick()
                 compose.onNodeWithText("更多信息").performScrollTo().performClick()
                 compose.onNodeWithText("更换关联应用").performScrollTo().performClick()
                 compose.onNodeWithText("搜索应用名或软件包名").performTextReplacement(fixture)

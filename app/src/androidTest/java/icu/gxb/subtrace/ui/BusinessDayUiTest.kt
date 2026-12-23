@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -74,11 +75,20 @@ class BusinessDayUiTest {
         val state = LedgerState(subscriptions = mapOf(sub.id to sub), payments = mapOf(payment.id to payment))
         val compiled = compileUiFixture(state)
         compose.setContent { SubscriptionList(compiled, day.longValue) {} }
-        awaitText("视频会员明天到期，续费后请登记")
+        fun assertStatus(status: String, summary: String) {
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(hasTestTag("subscription-row") and hasText("视频会员") and hasText(status))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            val current = recentAgenda(compiled, day.longValue)
+            org.junit.Assert.assertEquals(summary, summaryLines(current.overview, day.longValue).first().text)
+            org.junit.Assert.assertEquals(sub.id, current.days.getValue(december31 + 1).single().subscription.id)
+        }
+        assertStatus("1 天后到期 · 2027-01-01", "视频会员明天到期，续费后请登记")
         compose.runOnIdle { day.longValue = december31 + 1 }
-        awaitText("视频会员今天已到期，续费后请登记")
+        assertStatus("今天已到期", "视频会员今天已到期，续费后请登记")
         compose.runOnIdle { day.longValue = december31 + 2 }
-        awaitText("视频会员已于 2027-01-01 到期，续费后请登记")
+        assertStatus("已到期 · 2027-01-01", "视频会员已于 2027-01-01 到期，续费后请登记")
         compose.onNodeWithText("14 天内到期 0").assertDoesNotExist()
     }
 

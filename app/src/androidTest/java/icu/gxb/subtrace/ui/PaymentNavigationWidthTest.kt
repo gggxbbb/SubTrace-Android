@@ -1,9 +1,11 @@
 package icu.gxb.subtrace.ui
 
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
@@ -84,8 +86,11 @@ class PaymentNavigationWidthTest(private val animationScale: Float) {
                     assertEquals("$label 内容左边距", 32f, (content.left - page.left).value, 1f)
                     assertEquals("$label 内容右边距", 32f, (page.right - content.right).value, 1f)
                 }
-                val status = hasText("状态") and hasText("今日有效")
+                val status = hasText("今日有效")
                 checkEdges("订阅详情", status)
+                compose.onNodeWithTag("subscription-date-progress").assert(
+                    SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(180f / 365f, 0f..1f))
+                )
                 navigate { compose.onNodeWithText("记一笔").performClick() }
                 checkEdges("登记服务", hasText("到期日") and hasClickAction())
                 compose.onNodeWithText("折算升级").performClick()

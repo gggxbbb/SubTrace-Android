@@ -245,10 +245,11 @@ fun LinkedAppField(
     modifier: Modifier = Modifier,
     showOpenButton: Boolean = false,
     onLabelSelected: (String) -> Unit = {},
+    initiallyChoosing: Boolean = false,
 ) {
     val directory = rememberAppDirectory()
     val app = linkedAppInfo(directory, packageName)
-    var choosing by rememberSaveable { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(initiallyChoosing) }
     var savingSelection by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 

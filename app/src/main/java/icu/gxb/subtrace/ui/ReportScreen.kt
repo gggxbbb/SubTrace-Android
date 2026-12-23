@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +38,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -109,6 +112,10 @@ private enum class ReportExport(val title: String) {
     ITEMS("摊销明细"), PAYMENTS("实付流水"),
 }
 
+private enum class ReportView(val label: String) {
+    AMORTIZED("摊销"), PAID("实付"), TREND("趋势"),
+}
+
 internal data class ReportRange(val start: Long, val endExclusive: Long, val label: String)
 
 internal fun reportAmountText(amount: BigDecimal, currency: String, incomplete: Boolean): String = when {
@@ -165,7 +172,6 @@ internal data class ReportRequest(val ledger: CompiledLedger, val period: Report
 @Composable
 internal fun ReportScreen(
     state: LedgerState, compiled: CompiledLedger, actions: LedgerActions, today: Long, pages: LedgerPageCache = remember { LedgerPageCache() },
-    onPeriodLabel: (String) -> Unit = {},
     onPreferencesChanged: (ReportPreferences) -> Unit = {},
     openPayment: (String) -> Unit = {},
     openBundle: (String) -> Unit = {},
@@ -179,6 +185,7 @@ internal fun ReportScreen(
     var customStart by rememberSaveable(persisted.customStartDay) { mutableLongStateOf(persisted.customStartDay ?: LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()) }
     var customEnd by rememberSaveable(persisted.customEndDay) { mutableLongStateOf(persisted.customEndDay ?: today) }
     var wholePeriod by rememberSaveable(persisted.wholePeriod) { mutableStateOf(persisted.wholePeriod) }
+    var view by rememberSaveable { mutableStateOf(ReportView.AMORTIZED) }
     fun preferencesChanged() = onPreferencesChanged(ReportPreferences(period.name, wholePeriod,
         customStart.takeIf { period == ReportPeriod.CUSTOM || persisted.customStartDay != null },
         customEnd.takeIf { period == ReportPeriod.CUSTOM || persisted.customEndDay != null }))
@@ -204,8 +211,6 @@ internal fun ReportScreen(
             waitingForFirstPage = true
         }
     }
-    val title = range.label.ifEmpty { "${dateText(customStart)} 至 ${dateText(customEnd)}" }
-    LaunchedEffect(title) { onPeriodLabel(title) }
 
     var exportKind by rememberSaveable { mutableStateOf<ReportExport?>(null) }
     var exportStart by rememberSaveable { mutableLongStateOf(0L) }
@@ -249,55 +254,62 @@ internal fun ReportScreen(
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val wide = maxWidth >= 840.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
         val listState = rememberLazyListState()
-        val motion = MaterialTheme.motionScheme
         val scrollbar = listState.scrollIndicatorState?.let { Modifier.nonInteractiveScrollbar(it, Orientation.Vertical) } ?: Modifier
         val horizontal = if (wide) 28.dp else 16.dp
         LazyColumn(
             state = listState,
             modifier = Modifier.widthIn(max = if (wide) 1080.dp else 720.dp).fillMaxWidth().then(scrollbar),
             contentPadding = PaddingValues(horizontal, 12.dp, horizontal, 12.dp + LocalLedgerBottomInset.current),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             item {
-                ConnectedChoices(ReportPeriod.entries, period, ReportPeriod::label) { choice ->
-                    when (choice) {
-                        ReportPeriod.MONTH -> selectedAnchor = null
-                        ReportPeriod.YEAR -> if (period == ReportPeriod.CUSTOM) selectedAnchor = range.start
-                        ReportPeriod.CUSTOM -> if (persisted.customStartDay == null || persisted.customEndDay == null) {
-                            customStart = range.start
-                            customEnd = range.endExclusive - 1
+                Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ConnectedChoices(ReportPeriod.entries, period, ReportPeriod::label, minChoiceWidth = 68.dp) { choice ->
+                            when (choice) {
+                                ReportPeriod.MONTH -> selectedAnchor = null
+                                ReportPeriod.YEAR -> if (period == ReportPeriod.CUSTOM) selectedAnchor = range.start
+                                ReportPeriod.CUSTOM -> if (persisted.customStartDay == null || persisted.customEndDay == null) {
+                                    customStart = range.start
+                                    customEnd = range.endExclusive - 1
+                                }
+                            }
+                            period = choice
+                            preferencesChanged()
+                        }
+                        if (period == ReportPeriod.CUSTOM) {
+                            ReportDateFields(wide, customStart, customEnd, customError,
+                                onStart = { customStart = it; preferencesChanged() },
+                                onEnd = { customEnd = it; preferencesChanged() })
+                        } else {
+                            val noun = if (period == ReportPeriod.MONTH) "月" else "年"
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                PeriodArrows(
+                                    label = range.label,
+                                    previousLabel = "上一${noun}",
+                                    nextLabel = "下一${noun}",
+                                    onPrevious = { selectedAnchor = shiftPeriod(range.start, period, -1) },
+                                    onNext = { selectedAnchor = shiftPeriod(range.start, period, 1) },
+                                )
+                                if (range.start != currentRange.start) {
+                                    TextButton(onClick = { selectedAnchor = null }) {
+                                        Text(if (period == ReportPeriod.MONTH) "回到本月" else "回到今年")
+                                    }
+                                }
+                                if (today in calendarRange.start until calendarRange.endExclusive - 1) {
+                                    ConnectedChoices(listOf(false, true), wholePeriod, { whole ->
+                                        if (whole) "完整期间" else "截至今天"
+                                    }) { wholePeriod = it; preferencesChanged() }
+                                }
+                            }
                         }
                     }
-                    period = choice
-                    preferencesChanged()
                 }
             }
             item {
-                if (period == ReportPeriod.CUSTOM) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DateField("开始日期", customStart) { customStart = it; preferencesChanged() }
-                        DateField("结束日期（含当天）", customEnd, error = customError) { customEnd = it; preferencesChanged() }
-                    }
-                } else {
-                    val noun = if (period == ReportPeriod.MONTH) "月" else "年"
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        PeriodArrows(
-                            label = range.label,
-                            previousLabel = "上一${noun}",
-                            nextLabel = "下一${noun}",
-                            onPrevious = { selectedAnchor = shiftPeriod(range.start, period, -1) },
-                            onNext = { selectedAnchor = shiftPeriod(range.start, period, 1) },
-                        )
-                        if (range.start != currentRange.start) {
-                            TextButton(onClick = { selectedAnchor = null }) {
-                                Text(if (period == ReportPeriod.MONTH) "回到本月" else "回到今年")
-                            }
-                        }
-                        if (today in calendarRange.start until calendarRange.endExclusive - 1) {
-                            ConnectedChoices(listOf(false, true), wholePeriod, { whole ->
-                                if (whole) "完整期间" else "截至今天"
-                            }) { wholePeriod = it; preferencesChanged() }
-                        }
+                PrimaryTabRow(selectedTabIndex = view.ordinal, modifier = Modifier.padding(vertical = 8.dp)) {
+                    ReportView.entries.forEach { item ->
+                        Tab(selected = view == item, onClick = { view = item }, text = { Text(item.label) })
                     }
                 }
             }
@@ -307,158 +319,213 @@ internal fun ReportScreen(
             }
             if (page != null && customError == null) {
                 val report = page.report
-                fun currency(amount: BigDecimal, unknown: Int = 0) = reportAmountText(amount, report.baseCurrency, unknown > 0)
-                val hasTrend = report.trend.any(ReportBucket::hasAmounts)
-                if (wide && hasTrend) {
+                item { ReportTotals(page, Modifier.fillMaxWidth(), today, view, wide) }
+                if (view == ReportView.TREND) {
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            ReportTotals(page, Modifier.weight(0.9f), today)
-                            ReportChart(report, Modifier.weight(1.1f), today, trendDay) { trendDay = it }
-                        }
-                    }
-                } else {
-                    item { ReportTotals(page, Modifier.fillMaxWidth(), today) }
-                    if (hasTrend) item { ReportChart(report, Modifier.fillMaxWidth(), today, trendDay) { trendDay = it } }
-                }
-                if (report.services.isNotEmpty()) {
-                    item { Section("服务日期") }
-                    itemsIndexed(report.services) { index, service ->
-                        val interval = service.start?.let { servicePeriodText(it, service.end) }
-                            ?: "${dateText(requireNotNull(service.end))} 到期"
-                        SegmentedListItem(onClick = { openSubscription(service.subscriptionId) },
-                            shapes = ListItemDefaults.segmentedShapes(index, report.services.size),
-                            supportingContent = { Text(if (service.lifetime) "终身权益 · $interval" else interval) }) { Text(service.name) }
-                    }
-                }
-                if (report.categories.isNotEmpty()) {
-                    item { Box(Modifier.padding(top = 12.dp)) {
-                        Section(when {
-                            report.categories.first().share == null -> "分类净摊销（占比不适用）"
-                            report.unknownCostCount > 0 -> "分类占比（已知部分）"
-                            else -> "分类占比"
-                        })
-                    } }
-                    items(report.categories, key = { "category:${it.id ?: "@uncategorized"}" }) { category ->
-                        Column(Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec())
-                            .padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val share = category.share
-                            if (share == null) DetailLine(category.name, currency(category.cost, category.unknownCount)) else {
-                                DetailLine(category.name, "${currency(category.cost, category.unknownCount)} · ${percent(share)}")
-                                val progress = animateFloatAsState(share.toFloat(), motion.defaultSpatialSpec(), label = "分类占比")
-                                LinearProgressIndicator(progress = { progress.value.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                            }
+                        if (report.trend.any(ReportBucket::hasAmounts)) {
+                            ReportChart(report, Modifier.fillMaxWidth(), today, trendDay) { trendDay = it }
+                        } else {
+                            ReportEmpty("本区间没有支出趋势")
                         }
                     }
                 }
-
-                item {
-                    ReportTableHeader(ReportExport.ITEMS, !actions.busy && exportKind == null, export)
-                    if (report.items.isEmpty()) ReportEmpty("本区间没有摊销记录")
+                if (view == ReportView.AMORTIZED) {
+                    amortizedDetails(report, state, !actions.busy && exportKind == null, export, openSubscription)
                 }
-                itemsIndexed(report.items, key = { _, item -> "item:${item.id.length}:${item.id}:${item.kind}:${item.planId ?: item.planName.orEmpty()}" }) { index, item ->
-                    SegmentedListItem(
-                        onClick = { if (item.id.isNotEmpty()) openSubscription(item.id) }, shapes = ListItemDefaults.segmentedShapes(index, report.items.size),
-                        modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
-                        leadingContent = state.subscriptions[item.id]?.let { { SubscriptionAvatar(it) } },
-                        supportingContent = {
-                            val share = item.share?.let { " · ${percent(it)}" }.orEmpty()
-                            val calendarDaily = if (item.unknownCount > 0 || report.coveredDays == 0L) "—" else currency(item.daily)
-                            val service = if (item.kind == ReportExpenseKind.SERVICE && item.serviceDays != null)
-                                " · 服务 ${item.serviceDays} 天 · 服务日均 ${item.serviceDaily?.let { currency(it) } ?: "—"}" else ""
-                            val reasons = item.unknownReasons.joinToString("、").takeIf(String::isNotBlank)?.let { " · $it" }.orEmpty()
-                            Text("${item.category} · 日均 $calendarDaily$service$share$reasons",
-                                style = MaterialTheme.typography.bodyMedium.tabularNumbers())
-                        },
-                    ) { DetailLine(item.name, currency(item.cost, item.unknownCount), mergeDescendants = false) }
-                }
-
-                val combined = report.serviceDaily.filter { total -> report.items.count { it.id == total.subscriptionId && it.kind == ReportExpenseKind.SERVICE } > 1 }
-                if (combined.isNotEmpty()) {
-                    item { Section("订阅服务日均") }
-                    items(combined, key = { "service-daily:${it.subscriptionId}" }) { row ->
-                        DetailLine("${row.name} · ${row.days?.let { "$it 天" } ?: "服务日数未知"}", row.daily?.let { currency(it) } ?: "—")
-                    }
-                }
-                if (report.lifetimeItems.isNotEmpty()) {
-                    item { Section("终身费用") }
-                    itemsIndexed(report.lifetimeItems, key = { _, row -> "lifetime:${row.id}:${row.planId ?: row.planName.orEmpty()}" }) { index, row ->
-                        SegmentedListItem(onClick = { if (row.id.isNotEmpty()) openSubscription(row.id) },
-                            shapes = ListItemDefaults.segmentedShapes(index, report.lifetimeItems.size)) {
-                            DetailLine(row.name, currency(row.cost, row.unknownCount))
-                        }
-                    }
-                }
-                item {
-                    ReportTableHeader(ReportExport.PAYMENTS, !actions.busy && exportKind == null, export)
-                    if (report.payments.isEmpty()) ReportEmpty("本区间没有实付记录")
-                }
-                itemsIndexed(report.payments, key = { index, _ -> page.paymentKeys[index] }) { index, payment ->
-                    SegmentedListItem(
-                        onClick = {
-                            payment.paymentId?.let(openPayment) ?: payment.bundleId?.let(openBundle) ?: payment.factId?.let(openCashFact)
-                        },
-                        shapes = ListItemDefaults.segmentedShapes(index, report.payments.size),
-                        modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
-                        trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
-                        supportingContent = {
-                            val date = dateText(payment.day)
-                            val event = if (payment.movementLabel == "付款") date else "${payment.movementLabel} · $date"
-                            val original = when {
-                                !payment.originalKnown -> "原币金额未知"
-                                payment.partialPurchase -> "整单 ${displayAmount(payment.amount, payment.currency)}"
-                                payment.currency != report.baseCurrency -> displayAmount(payment.amount, payment.currency)
-                                else -> null
-                            }
-                            val excluded = if (payment.partialPurchase) "未计入 ${reportAmountText(payment.excludedBase, report.baseCurrency, payment.excludedUnknown)}" else null
-                            val pending = if (payment.pendingUnknown || payment.pendingBase.signum() != 0)
-                                "待分摊 ${reportAmountText(payment.pendingBase, report.baseCurrency, payment.pendingUnknown && payment.pendingBase.signum() == 0)}${if (payment.pendingUnknown && payment.pendingBase.signum() != 0) "（归属未知）" else ""}" else null
-                            val reasons = payment.unknownReasons.joinToString("、").takeIf(String::isNotBlank)
-                            Text(
-                                text = listOfNotNull(event, original, excluded, pending, reasons).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall.tabularNumbers(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                    ) {
-                        DetailLine(payment.name, currency(payment.amountBase, payment.unknownCount),
-                            mergeDescendants = false)
-                    }
+                if (view == ReportView.PAID) {
+                    paidDetails(page, !actions.busy && exportKind == null, export, openPayment, openBundle, openCashFact, openSubscription)
                 }
             }
         }
     }
 }
 
-@Composable
-private fun ReportTotals(page: ReportPage, modifier: Modifier, today: Long) {
+private fun LazyListScope.amortizedDetails(
+    report: Report,
+    state: LedgerState,
+    exportEnabled: Boolean,
+    export: (ReportExport) -> Unit,
+    openSubscription: (String) -> Unit,
+) {
+    fun currency(amount: BigDecimal, unknown: Int = 0) = reportAmountText(amount, report.baseCurrency, unknown > 0)
+    if (report.services.isNotEmpty()) {
+        item { ReportSectionTitle("服务日期") }
+        itemsIndexed(report.services) { index, service ->
+            SegmentedListItem(onClick = { openSubscription(service.subscriptionId) },
+                shapes = ListItemDefaults.segmentedShapes(index, report.services.size),
+                supportingContent = { Text(service.intervalText()) }) { Text(service.name) }
+        }
+    }
+    if (report.categories.isNotEmpty()) {
+        item {
+            ReportSectionTitle(when {
+                report.categories.first().share == null -> "分类净摊销（占比不适用）"
+                report.unknownCostCount > 0 -> "分类占比（已知部分）"
+                else -> "分类占比"
+            })
+        }
+        items(report.categories, key = { "category:${it.id ?: "@uncategorized"}" }) { category ->
+            val motion = MaterialTheme.motionScheme
+            Surface(
+                modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val share = category.share
+                    if (share == null) {
+                        DetailLine(category.name, currency(category.cost, category.unknownCount))
+                    } else {
+                        DetailLine(category.name, "${currency(category.cost, category.unknownCount)} · ${percent(share)}")
+                        val progress = animateFloatAsState(share.toFloat(), motion.defaultSpatialSpec(), label = "分类占比")
+                        LinearProgressIndicator(progress = { progress.value.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+    }
+    item {
+        ReportTableHeader(ReportExport.ITEMS, exportEnabled, export)
+        if (report.items.isEmpty()) ReportEmpty("本区间没有摊销记录")
+    }
+    itemsIndexed(report.items, key = { _, item -> "item:${item.id.length}:${item.id}:${item.kind}:${item.planId ?: item.planName.orEmpty()}" }) { index, item ->
+        val motion = MaterialTheme.motionScheme
+        SegmentedListItem(
+            onClick = { if (item.id.isNotEmpty()) openSubscription(item.id) },
+            shapes = ListItemDefaults.segmentedShapes(index, report.items.size),
+            modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
+            leadingContent = state.subscriptions[item.id]?.let { { SubscriptionAvatar(it) } },
+            supportingContent = {
+                Text(item.supportingText(report), style = MaterialTheme.typography.bodyMedium.tabularNumbers())
+            },
+        ) { DetailLine(item.name, currency(item.cost, item.unknownCount), mergeDescendants = false) }
+    }
+    val combined = report.serviceDaily.filter { total -> report.items.count { it.id == total.subscriptionId && it.kind == ReportExpenseKind.SERVICE } > 1 }
+    if (combined.isNotEmpty()) {
+        item { ReportSectionTitle("订阅服务日均") }
+        items(combined, key = { "service-daily:${it.subscriptionId}" }) { row ->
+            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Box(Modifier.fillMaxWidth().padding(12.dp)) {
+                    DetailLine("${row.name} · ${row.days?.let { "$it 天" } ?: "服务日数未知"}", row.daily?.let { currency(it) } ?: "—")
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.paidDetails(
+    page: ReportPage,
+    exportEnabled: Boolean,
+    export: (ReportExport) -> Unit,
+    openPayment: (String) -> Unit,
+    openBundle: (String) -> Unit,
+    openCashFact: (String) -> Unit,
+    openSubscription: (String) -> Unit,
+) {
     val report = page.report
     fun currency(amount: BigDecimal, unknown: Int = 0) = reportAmountText(amount, report.baseCurrency, unknown > 0)
-    Surface(modifier, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+    item {
+        ReportTableHeader(ReportExport.PAYMENTS, exportEnabled, export)
+        if (report.payments.isEmpty()) ReportEmpty("本区间没有实付记录")
+    }
+    itemsIndexed(report.payments, key = { index, _ -> page.paymentKeys[index] }) { index, payment ->
+        val motion = MaterialTheme.motionScheme
+        SegmentedListItem(
+            onClick = {
+                payment.paymentId?.let(openPayment) ?: payment.bundleId?.let(openBundle) ?: payment.factId?.let(openCashFact)
+            },
+            shapes = ListItemDefaults.segmentedShapes(index, report.payments.size),
+            modifier = Modifier.animateItem(motion.fastEffectsSpec(), motion.defaultSpatialSpec(), motion.fastEffectsSpec()),
+            trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+            supportingContent = {
+                Text(
+                    text = payment.supportingText(report),
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+        ) {
+            DetailLine(payment.name, currency(payment.amountBase, payment.unknownCount), mergeDescendants = false)
+        }
+    }
+    if (report.lifetimeItems.isNotEmpty()) {
+        item { ReportSectionTitle("终身费用") }
+        itemsIndexed(report.lifetimeItems, key = { _, row -> "lifetime:${row.id}:${row.planId ?: row.planName.orEmpty()}" }) { index, row ->
+            SegmentedListItem(onClick = { if (row.id.isNotEmpty()) openSubscription(row.id) },
+                shapes = ListItemDefaults.segmentedShapes(index, report.lifetimeItems.size)) {
+                DetailLine(row.name, currency(row.cost, row.unknownCount))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportTotals(page: ReportPage, modifier: Modifier, today: Long, view: ReportView, wide: Boolean) {
+    val report = page.report
+    fun currency(amount: BigDecimal, unknown: Int = 0) = reportAmountText(amount, report.baseCurrency, unknown > 0)
+    val color = MaterialTheme.colorScheme
+    val costLabel = if (report.endExclusive > today + 1) "完整期间已记录摊销" else "已记录摊销"
+    val hasCost = report.items.isNotEmpty() || report.unknownCostCount > 0
+    val hasPaid = report.payments.isNotEmpty()
+    val costAmount = currency(report.totalAmortized, report.unknownCostCount)
+    val paidAmount = currency(report.totalPaid, report.unknownCashCount)
+    Surface(modifier, shape = MaterialTheme.shapes.extraLarge,
+        color = if (view == ReportView.PAID) color.tertiaryContainer else color.primaryContainer,
+        contentColor = if (view == ReportView.PAID) color.onTertiaryContainer else color.onPrimaryContainer) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${dateText(report.startDay)} 至 ${dateText(report.endExclusive - 1)}",
                 style = MaterialTheme.typography.labelLarge)
+            if (wide && hasCost && hasPaid) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    Box(Modifier.weight(1f)) { AmountFigure(costLabel, costAmount) }
+                    Box(Modifier.weight(1f)) { AmountFigure("已记录实付", paidAmount) }
+                }
+            } else if (hasPaid && (view == ReportView.PAID || !hasCost)) {
+                AmountFigure("已记录实付", paidAmount)
+                if (hasCost) SummaryValue(costLabel, costAmount)
+            } else if (hasCost) {
+                AmountFigure(costLabel, costAmount)
+                if (hasPaid) SummaryValue("已记录实付", paidAmount)
+            }
             if (report.coveredDays < report.endExclusive - report.startDay) {
                 DetailLine("账本覆盖", if (report.coveredDays == 0L) "期间无账本记录" else
                     "${dateText(requireNotNull(report.coverageStart))} 至 ${dateText(requireNotNull(report.coverageEndExclusive) - 1)} · ${report.coveredDays} 天")
             }
-            if (report.items.isNotEmpty() || report.unknownCostCount > 0) {
-                AmountFigure(if (report.endExclusive > today + 1) "完整期间已记录摊销" else "已记录摊销", currency(report.totalAmortized, report.unknownCostCount))
+            if (hasCost) {
                 page.difference?.let { difference ->
-                    DetailLine("较上期同期", (if (difference.signum() > 0) "+" else "") + percent(difference))
+                    SummaryValue("较上期同期", (if (difference.signum() > 0) "+" else "") + percent(difference))
                 }
-                DetailLine("日均摊销", if (report.unknownCostCount == 0 && report.coveredDays > 0) currency(report.dailyAverage) else "—")
+                SummaryValue("日均摊销", if (report.unknownCostCount == 0 && report.coveredDays > 0) currency(report.dailyAverage) else "—")
             }
-            if (report.payments.isNotEmpty()) DetailLine("已记录实付", currency(report.totalPaid, report.unknownCashCount))
-            if (report.hasLifetimeCosts) DetailLine("终身费用", currency(report.lifetime, report.lifetimeUnknownCount))
-            if (report.unallocated.signum() > 0 || report.unallocatedUnknownCount > 0) DetailLine("其中待分摊", currency(report.unallocated, report.unallocatedUnknownCount))
-            if (report.unknownCashCount > 0) DetailLine("未知现金流水", "${report.unknownCashCount} 笔")
-            if (report.unknownCostCount > 0) DetailLine("未知权益或费用", "${report.unknownCostCount} 项")
-            if (report.unknownExchangeCount > 0) DetailLine("缺少汇率依据", "${report.unknownExchangeCount} 项")
-            if (report.unknownAllocationCount > 0) DetailLine("分摊归属未确定", "${report.unknownAllocationCount} 项")
-            if (report.items.isEmpty() && report.payments.isEmpty() && !report.hasLifetimeCosts && report.unknownCostCount == 0) ReportEmpty("本期间没有已记录的支出")
+            if (report.hasLifetimeCosts) SummaryValue("终身费用", currency(report.lifetime, report.lifetimeUnknownCount))
+            if (report.unallocated.signum() > 0 || report.unallocatedUnknownCount > 0) SummaryValue("其中待分摊", currency(report.unallocated, report.unallocatedUnknownCount))
+            if (report.unknownCashCount > 0) SummaryValue("未知现金流水", "${report.unknownCashCount} 笔")
+            if (report.unknownCostCount > 0) SummaryValue("未知权益或费用", "${report.unknownCostCount} 项")
+            if (report.unknownExchangeCount > 0) SummaryValue("缺少汇率依据", "${report.unknownExchangeCount} 项")
+            if (report.unknownAllocationCount > 0) SummaryValue("分摊归属未确定", "${report.unknownAllocationCount} 项")
+            if (!hasCost && !hasPaid && !report.hasLifetimeCosts) ReportEmpty("本期间没有已记录的支出")
         }
     }
+}
+
+@Composable
+private fun ReportDateFields(wide: Boolean, start: Long, end: Long, error: String?, onStart: (Long) -> Unit, onEnd: (Long) -> Unit) {
+    if (wide) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            DateField("开始日期", start, modifier = Modifier.weight(1f), change = onStart)
+            DateField("结束日期（含当天）", end, error = error, modifier = Modifier.weight(1f), change = onEnd)
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DateField("开始日期", start, change = onStart)
+            DateField("结束日期（含当天）", end, error = error, change = onEnd)
+        }
+    }
+}
+
+@Composable
+private fun ReportSectionTitle(title: String) {
+    Box(Modifier.padding(start = 4.dp, top = 12.dp, bottom = 4.dp)) { Section(title) }
 }
 
 @Composable
@@ -473,7 +540,8 @@ private fun ReportChart(report: Report, modifier: Modifier, today: Long, selecte
 
 @Composable
 private fun ReportTableHeader(kind: ReportExport, enabled: Boolean, export: (ReportExport) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Section(kind.title)
         TextButton(onClick = { export(kind) }, enabled = enabled, modifier = Modifier.semantics {
             contentDescription = "导出${kind.title} CSV"

@@ -2,7 +2,9 @@ package icu.gxb.subtrace.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ListItemDefaults
@@ -18,6 +20,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -95,9 +99,15 @@ internal fun SubscriptionPayments(
     }
     var showBreaks by rememberSaveable(subscription.id) { mutableStateOf(false) }
     var repairPreview by rememberSaveable(subscription.id) { mutableStateOf<String?>(null) }
+    if (payments.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(showFilters, { showFilters = !showFilters }, label = { Text("筛选服务记录") },
+            trailingIcon = { DisclosureArrow(showFilters) })
+        if (breaks.isNotEmpty()) {
+            FilterChip(showBreaks, { showBreaks = !showBreaks }, label = { Text("核对服务区间（${breaks.size}）") },
+                trailingIcon = { DisclosureArrow(showBreaks) })
+        }
+    }
     if (breaks.isNotEmpty()) {
-        FilterChip(showBreaks, { showBreaks = !showBreaks }, label = { Text("核对服务区间（${breaks.size}）") },
-            trailingIcon = { DisclosureArrow(showBreaks) })
         RevealSection(showBreaks) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 breaks.forEach { DetailLine(if (it.overlap) "服务重叠" else "服务空档", "${dateText(it.start)} 至 ${dateText(it.end)}（${it.end - it.start} 天）") }
@@ -142,8 +152,6 @@ internal fun SubscriptionPayments(
         }
     }
     if (payments.isNotEmpty()) {
-        FilterChip(showFilters, { showFilters = !showFilters }, label = { Text("筛选服务记录") },
-            trailingIcon = { DisclosureArrow(showFilters) })
         RevealSection(showFilters) {
             FormGroup {
                 TextField("搜索备注", note, { note = it }, checkCredentials = false)
@@ -158,7 +166,7 @@ internal fun SubscriptionPayments(
     }
     if (matches.isEmpty()) Text(if (payments.isEmpty()) "暂无逐笔记录" else "没有符合条件的服务记录")
     val visible = matches.take(visibleCount)
-    if (visible.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    if (visible.isNotEmpty()) Column {
         visible.forEachIndexed { index, payment ->
             val plan = periods.name(payment)
             val heading = payment.upgrade?.let { "${it.previousPlan} → $plan" } ?: plan
@@ -169,14 +177,50 @@ internal fun SubscriptionPayments(
                 payment.lifetime -> "终身权益 · ${servicePeriodText(payment.startDay, end)}"
                 else -> servicePeriodText(payment.startDay, end)
             }
-            SegmentedListItem(onClick = { open(payment.id) }, modifier = Modifier.fillMaxWidth(),
-                shapes = ListItemDefaults.segmentedShapes(index, visible.size),
-                overlineContent = if (payment.amount != null || payment.paidDay != null && !payment.onlyExpiry) {{ Text(heading) }} else null,
-                supportingContent = { Text(dates) },
-            ) { Text(payment.amount?.let(::moneyText) ?: paymentCashStatus(payment) ?: heading, style = MaterialTheme.typography.titleMedium) }
+            val timelineLabel = when {
+                payment.onlyExpiry -> "到期记录"
+                payment.paidDay != null -> "${dateText(payment.paidDay)} · ${paymentSourceText(payment.source)}"
+                else -> "服务开始 · ${dateText(payment.startDay)}"
+            }
+            ServiceTimelineEntry(timelineLabel, first = index == 0, last = index == visible.lastIndex) {
+                SegmentedListItem(
+                    onClick = { open(payment.id) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shapes = ListItemDefaults.segmentedShapes(0, 1),
+                    overlineContent = if (payment.amount != null || payment.paidDay != null && !payment.onlyExpiry) {{ Text(heading) }} else null,
+                    supportingContent = { Text(dates) },
+                ) {
+                    Text(payment.amount?.let(::moneyText) ?: paymentCashStatus(payment) ?: heading,
+                        style = MaterialTheme.typography.titleMediumEmphasized.tabularNumbers())
+                }
+            }
         }
     }
     if (matches.size > visibleCount) TextButton(onClick = { visibleCount += 20 }) { Text("更多服务记录") }
+}
+
+@Composable
+private fun ServiceTimelineEntry(
+    label: String,
+    first: Boolean,
+    last: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val line = MaterialTheme.colorScheme.outlineVariant
+    val marker = MaterialTheme.colorScheme.primary
+    Column(
+        Modifier.fillMaxWidth().drawBehind {
+            val x = 7.dp.toPx()
+            val y = 10.dp.toPx()
+            drawLine(line, Offset(x, if (first) y else 0f), Offset(x, if (last) y else size.height),
+                strokeWidth = 2.dp.toPx())
+            drawCircle(marker, 4.dp.toPx(), Offset(x, y))
+        }.padding(start = 24.dp, bottom = if (last) 0.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        content()
+    }
 }
 
 internal fun paymentAmountText(payment: Payment): String =

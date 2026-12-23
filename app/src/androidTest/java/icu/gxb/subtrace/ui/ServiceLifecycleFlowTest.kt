@@ -58,6 +58,8 @@ class ServiceLifecycleFlowTest {
             try {
                 val intent = Intent(context, MainActivity::class.java).putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, source.id)
                 ActivityScenario.launch<MainActivity>(intent).use {
+                    await("资料")
+                    compose.onNodeWithText("资料").performScrollTo().performClick()
                     await("合并或拆分订阅")
                     compose.onNodeWithText("合并或拆分订阅").performScrollTo().performClick()
                     compose.onNode(hasText("操作") and hasClickAction()).performClick()
@@ -70,6 +72,8 @@ class ServiceLifecycleFlowTest {
                     compose.waitUntil(15_000) { compiled().subscriptions.values.any { it.profile.name == splitName } }
                     val split = compiled().subscriptions.values.single { it.profile.name == splitName }.id
                     assertEquals(split, compiled().cash.getValue(cash).subscription)
+                    await("资料")
+                    compose.onNodeWithText("资料").performScrollTo().performClick()
                     await("合并或拆分订阅")
                     compose.onNodeWithText("合并或拆分订阅").performScrollTo().performClick()
                     compose.onNode(hasText("目标订阅") and hasClickAction()).performClick()

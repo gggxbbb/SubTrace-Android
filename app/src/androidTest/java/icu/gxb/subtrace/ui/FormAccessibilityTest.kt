@@ -235,6 +235,7 @@ class FormAccessibilityTest {
                     }
                 }
             }
+            compose.onNodeWithText("资料").performScrollTo().performClick()
             for (label in listOf("取消订阅", "归档", "删除")) {
                 val action = compose.onNode(hasClickAction() and hasText(label)).performScrollTo()
                 assertTouchTarget(action)

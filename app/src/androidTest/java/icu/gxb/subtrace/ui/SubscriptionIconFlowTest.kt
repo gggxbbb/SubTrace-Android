@@ -5,7 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -49,15 +49,14 @@ class SubscriptionIconFlowTest {
                 compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
                 compose.onNode(row).performClick()
                 fun choose(page: String) {
-                    compose.onNodeWithText("编辑").performScrollTo().performClick()
-                    compose.onNodeWithText("更多信息").performScrollTo().performClick()
+                    compose.onNodeWithContentDescription("编辑").performScrollTo().performClick()
                     compose.onNodeWithText("订阅图标").performScrollTo().performClick()
                     compose.onNodeWithText(page).performClick()
                 }
                 fun save(expected: SubscriptionIcon?) {
                     compose.onNodeWithText("使用图标").performClick()
                     compose.onNodeWithText("保存").performClick()
-                    compose.waitUntil(15_000) { compose.onAllNodesWithText("编辑").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(15_000) { compose.onAllNodesWithContentDescription("编辑").fetchSemanticsNodes().isNotEmpty() }
                     assertEquals(subscription.copy(icon = expected), runBlocking { store.state.first().subscriptions[subscription.id] })
                 }
                 choose("图形")

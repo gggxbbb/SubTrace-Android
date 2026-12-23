@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -56,10 +57,10 @@ class PaymentPlanNameTest {
             } }
             try {
                 openSubscription(sub.name)
-                awaitText("编辑")
-                compose.onNodeWithText("编辑").performScrollTo().performClick()
+                compose.waitUntil(15_000) { compose.onAllNodesWithContentDescription("编辑").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithContentDescription("编辑").performScrollTo().performClick()
                 val field = compose.onNode(hasText("套餐名称") and hasSetTextAction())
-                field.assert(hasText("Standard")).performTextReplacement("高级年费")
+                field.performScrollTo().assert(hasText("Standard")).performTextReplacement("高级年费")
                 compose.onNodeWithText("保存").performClick()
                 awaitText("核对服务变更")
                 compose.onNodeWithText("确认保存").performClick()
@@ -164,6 +165,7 @@ class PaymentPlanNameTest {
     }
 
     private fun editRecord(caption: String) {
+        compose.onNodeWithText("记录").performScrollTo().performClick()
         val row = hasText(caption) and hasClickAction() and !hasAnyAncestor(hasTestTag("subscription-directory"))
         compose.waitUntil(15_000) { compose.onAllNodes(row).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(row).performScrollTo().performClick()

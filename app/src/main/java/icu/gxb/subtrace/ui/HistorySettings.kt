@@ -407,6 +407,7 @@ internal class PendingImport {
 internal fun SettingsScreen(
     state: LedgerState, actions: LedgerActions, pendingImport: PendingImport,
     showHistory: () -> Unit, showCategories: () -> Unit, showFieldTemplates: () -> Unit,
+    importInitially: Boolean = false,
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
@@ -507,6 +508,14 @@ internal fun SettingsScreen(
     val importDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) readImport(uri)
     }
+    fun launchImport() = importDocument.launch(arrayOf(JSONL_MEDIA_TYPE, "application/json", "text/plain", "application/octet-stream"))
+    var openImportOnEnter by rememberSaveable(importInitially) { mutableStateOf(importInitially) }
+    LaunchedEffect(openImportOnEnter, actions.busy) {
+        if (openImportOnEnter && !actions.busy) {
+            openImportOnEnter = false
+            launchImport()
+        }
+    }
     fun completeSafety(uri: Uri?, encrypted: Boolean) {
         val preview = incoming
         val passphrase = pendingImport.safetyPassphrase
@@ -543,7 +552,7 @@ internal fun SettingsScreen(
                 manualPassphraseDialog = true
             }
             SettingsAction("导入备份", 5, 6, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
-                importDocument.launch(arrayOf(JSONL_MEDIA_TYPE, "application/json", "text/plain", "application/octet-stream"))
+                launchImport()
             }
         }
         BackupSettings(state.backupPolicy, actions)

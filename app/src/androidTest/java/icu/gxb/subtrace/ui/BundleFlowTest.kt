@@ -407,11 +407,11 @@ class BundleFlowTest {
                 val row = hasText(video.name) and hasClickAction() and !hasSetTextAction()
                 compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
                 compose.onNode(row).performClick()
-                click("编辑")
+                find(hasContentDescription("编辑") and hasClickAction()).performClick()
                 click("更多信息")
                 enter("标准价（可留空）", "15")
                 click("保存")
-                find(hasText("修改历史") and hasClickAction()).assertIsDisplayed()
+                find(hasContentDescription("修改历史") and hasClickAction()).assertIsDisplayed()
                 val state = runBlocking { store.state.first() }
                 assertEquals("15", state.subscriptions.getValue(video.id).standardPrice?.amount)
                 assertEquals(listOf(null, null), state.payments.values.filter { it.bundleId == bundleId }.map { it.amount?.amount })

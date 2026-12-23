@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.test.core.app.ActivityScenario
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -189,10 +190,10 @@ class PlatformIntegrationTest {
                 assertEquals(due, row.startDay)
                 assertEquals(due + 10, row.endDay)
                 assertNull(row.amount)
-                awaitText("编辑")
+                awaitDetailEditor()
                 device.pressBack()
                 sendFromForeground(activity, action)
-                awaitText("编辑")
+                awaitDetailEditor()
                 assertTrue(compose.onAllNodesWithText("保存").fetchSemanticsNodes().isEmpty())
             } finally {
                 instrumentation.runOnMainSync { activity.finish() }
@@ -218,6 +219,10 @@ class PlatformIntegrationTest {
 
     private fun awaitText(text: String) {
         compose.waitUntil(15_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun awaitDetailEditor() {
+        compose.waitUntil(15_000) { compose.onAllNodesWithContentDescription("编辑").fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test
@@ -258,7 +263,7 @@ class PlatformIntegrationTest {
                     assertEquals(2, store.state.first().payments.values.count { it.subscriptionId == sub.id })
                     sendFromForeground(activity, staleAction)
                     compose.waitUntil(10_000) {
-                        compose.onAllNodesWithText("编辑").fetchSemanticsNodes().isNotEmpty() &&
+                        compose.onAllNodesWithContentDescription("编辑").fetchSemanticsNodes().isNotEmpty() &&
                             compose.onAllNodesWithText("保存").fetchSemanticsNodes().isEmpty()
                     }
                     val compiled = store.awaitCompiled()

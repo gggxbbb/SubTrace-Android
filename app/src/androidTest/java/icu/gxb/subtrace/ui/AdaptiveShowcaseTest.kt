@@ -9,6 +9,8 @@ import android.provider.MediaStore
 import android.view.View
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -76,11 +78,16 @@ class AdaptiveShowcaseTest {
             try {
                 ActivityScenario.launch(MainActivity::class.java).use { activity ->
                     val directory = compose.onNodeWithTag("subscription-directory")
+                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNode(hasClickAction() and hasText("近期")).performClick()
                     compose.waitUntil(20_000) { compose.onAllNodesWithText("本月已记录实付", substring = true).fetchSemanticsNodes().isNotEmpty() }
                     val dayReport = Reports.calculate(runBlocking { store.state.first() }, today, today + 1)
                     compose.onAllNodes(hasText("今日已记录摊销", substring = true) and
                         hasText(displayAmount(dayReport.totalAmortized, dayReport.baseCurrency), substring = true)).onFirst()
                         .assertIsDisplayed()
+                    capture(profile, "recent")
+                    compose.onNode(hasClickAction() and hasText("订阅")).performClick()
+                    compose.waitUntil(15_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
                     directory.assertIsDisplayed()
                     val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
                     var widthDp = 0f
@@ -119,7 +126,7 @@ class AdaptiveShowcaseTest {
                     else assertTrue(nav.center.y > root.height * 0.75f)
                     if (wide && compact) {
                         val viewport = compose.onRoot().getUnclippedBoundsInRoot()
-                        for (title in listOf("订阅", "联合会员", "报表")) {
+                        for (title in listOf("近期", "订阅", "报表")) {
                             val item = compose.onNode(hasClickAction() and hasText(title)).getUnclippedBoundsInRoot()
                             assertTrue("$title 导航项应完整可见", item.top >= viewport.top && item.bottom <= viewport.bottom)
                             assertTrue("$title 应保留完整触控区域", item.bottom - item.top >= 48.dp)
@@ -140,6 +147,13 @@ class AdaptiveShowcaseTest {
                         assertTrue(if (rtl) detail.center.x < list.left else detail.center.x > list.right)
                     } else compose.onNodeWithTag("subscription-directory").assertDoesNotExist()
                     capture(profile, "detail")
+                    compose.onNodeWithText("记一笔").performClick()
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("付款日期").fetchSemanticsNodes().isNotEmpty() }
+                    capture(profile, "payment")
+                    compose.onNodeWithContentDescription("返回").performClick()
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("记录").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("记录").performClick()
+                    capture(profile, "records")
                     if (!wide) compose.onNodeWithContentDescription("返回").performClick()
                     reportNav.performClick()
                     compose.waitUntil(15_000) { compose.onAllNodesWithText("已记录摊销").fetchSemanticsNodes().isNotEmpty() }
@@ -173,7 +187,7 @@ class AdaptiveShowcaseTest {
     private fun capture(profile: String, screen: String) {
         compose.waitForIdle()
         instrumentation.waitForIdleSync()
-        val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         val name = "$profile-$screen.png"
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

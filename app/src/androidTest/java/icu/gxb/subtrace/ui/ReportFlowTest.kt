@@ -116,6 +116,7 @@ class ReportFlowTest {
                 ActivityScenario.launch(MainActivity::class.java).use {
                     compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
                     compose.onNodeWithText("报表").performClick()
+                    selectReportView("实付")
                     compose.waitUntil(20_000) { compose.onAllNodesWithText("已记录实付").fetchSemanticsNodes().isNotEmpty() }
                     fun cashRow(name: String, amount: Int) = hasText(name) and
                         hasText(displayAmount(fx.display(amount.toBigDecimal()), fx.baseCurrency)) and hasClickAction()
@@ -162,6 +163,7 @@ class ReportFlowTest {
             compose.onNodeWithText("完整期间").performClick()
         }
         val annualCostLabel = if (date.dayOfYear < date.lengthOfYear()) "完整期间已记录摊销" else "已记录摊销"
+        selectReportView("趋势")
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasContentDescription(trendLabel)).fetchSemanticsNodes().isNotEmpty() ||
                 compose.onAllNodesWithText(annualCostLabel).fetchSemanticsNodes().isNotEmpty()
@@ -186,6 +188,7 @@ class ReportFlowTest {
         compose.onNode(hasScrollAction()).performScrollToNode(hasText("自定义"))
         compose.onNodeWithText("自定义").performClick()
         compose.onNodeWithText("结束日期（含当天）").assertIsDisplayed()
+        selectReportView("摊销")
         compose.waitUntil(timeoutMillis = 10_000) {
             compose.onAllNodesWithText(annualCostLabel).fetchSemanticsNodes().isNotEmpty()
         }
@@ -231,6 +234,7 @@ class ReportFlowTest {
                 ActivityScenario.launch(MainActivity::class.java).use {
                     compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
                     compose.onNodeWithText("报表").performClick()
+                    selectReportView("实付")
                     compose.waitUntil(20_000) { compose.onAllNodesWithText("已记录摊销").fetchSemanticsNodes().isNotEmpty() }
                     fun openCashRow(name: String) {
                         val list = compose.onNode(hasScrollAction())
@@ -275,6 +279,7 @@ class ReportFlowTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val device = UiDevice.getInstance(instrumentation)
         for ((kind, file) in listOf("实付流水" to "cash", "摊销明细" to "cost")) {
+            selectReportView(if (file == "cash") "实付" else "摊销")
             val export = "导出${kind} CSV"
             compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(export))
             compose.onNodeWithContentDescription(export).assertIsEnabled().assertIsDisplayed().performClick()
@@ -351,6 +356,12 @@ class ReportFlowTest {
         }
     }
 
+    private fun selectReportView(label: String) {
+        val choice = hasText(label) and hasClickAction()
+        compose.onNode(hasScrollAction()).performScrollToNode(choice)
+        compose.onNode(choice).performClick()
+    }
+
     private fun verifyOverviewTrend(today: Long, trendLabel: String) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val overview = runBlocking { LedgerStore.open(context).use { store ->
@@ -364,7 +375,8 @@ class ReportFlowTest {
             val cash = if (bucket.hasCashRecords) reportAmountText(bucket.paid, overview.currency, bucket.unknownCash) else "无记录"
             return "${bucket.label}，摊销 $cost，实付 $cash"
         }
-        val directory = compose.onNodeWithTag("subscription-directory")
+        compose.onNode(hasText("近期") and hasClickAction()).performClick()
+        val directory = compose.onNodeWithTag("recent-agenda")
         directory.performScrollToNode(hasText("查看概览"))
         compose.onNodeWithText("查看概览").performClick()
         val trend = compose.onNodeWithContentDescription(trendLabel)

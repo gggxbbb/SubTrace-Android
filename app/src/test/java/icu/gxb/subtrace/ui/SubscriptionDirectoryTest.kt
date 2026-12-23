@@ -59,6 +59,18 @@ class SubscriptionDirectoryTest {
     }
 
     @Test
+    fun sameDayExpiryShowsTheRecordedDateWithoutAddingCoverageOrCash() = runBlocking {
+        val subscription = sub.copy(id = newId(), startDay = 6)
+        val date = Payment(newId(), subscription.id, null, 6, 6, onlyExpiry = true)
+        val ledger = LedgerState(subscriptions = mapOf(subscription.id to subscription), payments = mapOf(date.id to date))
+        val directory = directoryContent(compileScreenFixture(folder.root, ledger, 6), 6)
+        val row = directory.rows.single()
+        assertEquals(6L, row.recordedExpiry)
+        assertFalse(row.matches(SubscriptionFilter.ACTIVE, 6))
+        assertTrue(directory.overview.recent.payments.isEmpty())
+    }
+
+    @Test
     fun monthToDateIncludesRecordedCostsBeforeAGapAndActiveFilterUsesTodaysCoverage() = runBlocking {
         val subscription = sub.copy(id = newId())
         val first = Payment(newId(), subscription.id, 2, 2, 5, Money("30", "CNY"))

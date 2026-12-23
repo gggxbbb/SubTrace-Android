@@ -60,7 +60,6 @@ import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.platform.BeijingCalendar
 import icu.gxb.subtrace.platform.RenewalNotificationPermission
-import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.newId
 import java.io.File
 import kotlinx.coroutines.flow.first
@@ -228,7 +227,7 @@ class FormAccessibilityTest {
                 CompactLargeText {
                     val ledger by store.state.collectAsStateWithLifecycle(initial)
                     val scope = rememberCoroutineScope()
-                    val actions = remember { LedgerActions(store, scope, snackbar) { RenewalReminders.scanSoon(context) } }
+                    val actions = remember { LedgerActions(store, scope, snackbar) }
                     Box {
                         SubscriptionDetail(ledger, subscription.id, day, actions, {}, {}, { _, _ -> })
                         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))

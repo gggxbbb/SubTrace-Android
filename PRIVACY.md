@@ -7,7 +7,7 @@
 ## 隐私政策
 
 **生效日期**：2026 年 12 月 1 日  
-**最后更新日期**：2026 年 12 月 22 日  
+**最后更新日期**：2026 年 12 月 23 日\
 **应用名称**：SubTrace  
 **Android 应用包名**：`icu.gxb.subtrace`  
 **开发者**：gggxbbb
@@ -30,7 +30,7 @@ SubTrace 是一款仅在本地设备运行的个人订阅账本应用。我们�
 
 - 订阅条目（含自行填写的商户、账号标识、服务网址及备注）、字段模板及其填写内容、付款与退款记录、商户余额、服务周期及账本版本历史（存储在应用私有 JSONL 账本文件中）；
 - 自定义订阅图标、汇率配置、基准币种、业务时区、提醒时间及界面偏好；
-- 通知投递状态、已关联应用的本地名称/图标缓存及汇率刷新状态（存储在应用私有本地存储中）。
+- 本机提醒设置、提醒计划（含显示所需的订阅名称、日期及账本事项标识）、通知投递和用户操作记录、已关联应用的本地名称/图标缓存及汇率刷新状态（存储在应用私有本地存储中）。提醒诊断同样保存在本机，记录运行状态、测试渠道、计划时刻、触发时间、发布请求时间和用户确认时间。
 
 本应用不会将这些数据上传至开发者服务器。
 
@@ -39,12 +39,16 @@ SubTrace 是一款仅在本地设备运行的个人订阅账本应用。我们�
 SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用以下系统能力：
 
 1. **已安装应用可见性（`<queries>`，应用关联功能）**  
-   SubTrace **未申请** `QUERY_ALL_PACKAGES` 权限，仅声明了面向桌面可启动应用（`ACTION_MAIN` / `CATEGORY_LAUNCHER`）的受限查询范围。当您主动选择将某笔订阅关联到已安装应用时，系统仅在本地读取应用名称和系统图标供您选择，并仅在本地缓存所选关联应用的图标与名称。已安装应用列表不会被收集、共享或传输至设备外部。
+   SubTrace **未申请** `QUERY_ALL_PACKAGES` 权限，用于应用关联的查询范围仅包含桌面可启动应用（`ACTION_MAIN` / `CATEGORY_LAUNCHER`）。当您主动选择将某笔订阅关联到已安装应用时，系统仅在本地读取应用名称和系统图标供您选择，并仅在本地缓存所选关联应用的图标与名称。已安装应用列表不会被收集、共享或传输至设备外部。
 2. **通知权限（`POST_NOTIFICATIONS`，可选）**  
-   仅用于通过 Android 本地后台任务（WorkManager）在您的设备上按计划发送订阅到期、权益变更及标准价变化等提醒。本应用不使用任何远程推送服务（如 FCM）。
-3. **系统图片选择器与文件选择器（Photo Picker / SAF）**  
+   仅用于通过 Android 闹钟（AlarmManager）及本地后台任务（WorkManager）在您的设备上发送订阅到期、权益变更、标准价变化等提醒和测试通知。通知可包含订阅名称、事项类型和日期，锁屏显示、声音和横幅由系统通知设置控制。本应用不使用任何远程推送服务（如 FCM）。
+3. **闹钟授权与重启恢复（`SCHEDULE_EXACT_ALARM`，可选，以及 `RECEIVE_BOOT_COMPLETED`）**\
+   在 Android 12 及以上版本，您可主动开启准时提醒并通过系统设置授权。您可以随时在应用中关闭准时提醒或在系统设置中撤销授权，应用下次获得执行机会时会使用普通闹钟调度。设备重启、应用更新及时间变化后，应用收到系统事件即可重新安排本机提醒。「检查提醒」在本机读取可用的系统通知、闹钟授权和电源管理状态，并支持打开系统设置进行调整。
+4. **系统日历（`ACTION_INSERT`，可选）**\
+   您主动选择「添加到系统日历」时，应用将通用标题「核对订阅」和日程起止时间提供给系统日历应用，由您选择日历账户、核对提醒方式和保存日程。应用无需申请日历读写权限。保存后的日程由您选择的日历应用或账户管理，云端日历账户可能按其设置同步日程。
+5. **系统图片选择器与文件选择器（Photo Picker / SAF）**\
    当您为订阅挑选自定义图片，或手动导出及导入 JSONL 账本备份与 CSV 报表时，本应用通过 Android 系统选择器访问您明确指定的图片或文件。定时备份需要您主动授权一个目录，应用在该目录内创建及验证备份，并按您设置的保留数量清理此前由本应用创建且已经验证的备份。您可以关闭定时备份或撤销目录授权。应用无需申请广泛的文件存储读写权限。
-4. **网络访问权限（`INTERNET`，仅用于可选的外币汇率获取）**  
+6. **网络访问权限（`INTERNET`，仅用于可选的外币汇率获取）**\
    - **默认离线**：您需要在本机授权当前账本的汇率接口联网，随后主动获取报价或开启外币每日自动更新，应用才会发起汇率网络请求。导入的不同账本或不同汇率来源需要重新授权，您可以随时撤销授权。
    - **触发条件与请求内容**：应用向默认公共汇率接口（[ExchangeRate-API](https://www.exchangerate-api.com)，`https://open.er-api.com/v6/latest/{base}`）或您授权的自定义 HTTPS 接口发起 `GET` 请求。请求地址包含三位基准币种代码（例如 `CNY`、`USD`）。如您为自定义接口填写令牌，应用通过 HTTPS 请求头或您配置的 `{token}` 地址变量向该接口发送令牌。令牌通过 Android Keystore 密钥加密后保存在本机私有存储中，不写入账本或备份。汇率请求不会发送订阅内容或设备标识符。
    - **第三方服务端说明**：与任何标准网络请求一样，上述第三方汇率服务提供方（或您自行配置的接口服务端）可能会按其自身隐私政策接收常规网络层元数据（例如 IP 地址、请求时间等）。如您希望应用完全不产生任何网络流量，可全程使用手动汇率并保持自动更新关闭。
@@ -65,6 +69,7 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
   - 您可随时在应用内编辑或删除单条订阅记录及关联信息；
   - 如需彻底删除应用在本地保存的全部数据，请前往 Android **系统设置 > 应用 > SubTrace > 存储和缓存 > 清除存储空间**，或直接卸载 SubTrace；
   - 存放在设备共享存储或云盘的手动导出文件和定时备份独立于应用私有目录。定时备份在下一份备份写入并校验成功后，按照您设置的数量清理本应用此前创建且已经验证的旧备份。您也可以自行管理或删除这些文件。
+  - 已保存至系统日历的日程独立于应用私有目录，您可以在相应日历中修改或删除。
 
 ### 7. 儿童隐私
 
@@ -91,7 +96,7 @@ SubTrace 并非面向儿童设计的应用，且不会有意或无意地收集�
 ## Privacy Policy
 
 **Effective Date:** December 1, 2026  
-**Last Updated:** December 22, 2026  
+**Last Updated:** December 23, 2026\
 **Application:** SubTrace  
 **Android Package Name:** `icu.gxb.subtrace`  
 **Developer:** gggxbbb
@@ -114,7 +119,7 @@ All information you create and manage in SubTrace is **processed and stored excl
 
 - Subscription entries (including merchant names, account labels, service URLs and notes entered by you), field templates and their values, payment and refund records, merchant balances, billing periods, and ledger version history (stored in the app's private local JSONL ledger file);
 - Custom subscription icons, exchange rate settings, base currency configuration, business timezone, reminder timing, and presentation preferences;
-- Local reminder delivery states, locally cached names/icons of linked apps, and exchange rate refresh status (stored in app-private local storage).
+- Device-specific reminder preferences, reminder schedules (including subscription names, dates, and ledger item identifiers needed for display), notification delivery and user action records, locally cached names/icons of linked apps, and exchange rate refresh status (stored in app-private local storage). Reminder diagnostics are also stored on-device and record operational status, test channels, scheduled times, trigger times, publication request times, and user confirmation times.
 
 None of this data is transmitted to the developer.
 
@@ -123,12 +128,16 @@ None of this data is transmitted to the developer.
 SubTrace follows the principle of least privilege and uses the following Android capabilities only when needed for local functionality:
 
 1. **Installed Apps Visibility (`<queries>`, App Linking Feature)**  
-   SubTrace does **not** request the `QUERY_ALL_PACKAGES` permission. It declares only a scoped `<queries>` intent (`ACTION_MAIN` / `CATEGORY_LAUNCHER`) to list launchable apps locally when you choose to link a subscription to an installed app. This is used solely on-device to display app names and system icons for your selection and to cache the selected app's label/icon locally. Your installed apps list is never collected, shared, or transmitted off your device.
+   SubTrace does **not** request the `QUERY_ALL_PACKAGES` permission. The scope of app-linking queries (`ACTION_MAIN` / `CATEGORY_LAUNCHER`) includes only launchable apps when you choose to link a subscription to an installed app. This is used solely on-device to display app names and system icons for your selection and to cache the selected app's label/icon locally. Your installed apps list is never collected, shared, or transmitted off your device.
 2. **Notifications (`POST_NOTIFICATIONS`, Optional)**  
-   Used solely to deliver locally scheduled reminders about subscription expiry, entitlement changes, and standard price changes via Android WorkManager. No remote push notification service (such as FCM) is used.
-3. **System Photo Picker & Document Picker (Photo Picker / SAF)**  
+   Used solely to deliver reminders about subscription expiry, entitlement changes, and standard price changes, as well as test notifications, via Android AlarmManager and WorkManager on your device. Notifications may include subscription names, item types, and dates. Lock-screen display, sound, and banners depend on system notification settings. No remote push notification service (such as FCM) is used.
+3. **Alarm Authorization & Restart Recovery (`SCHEDULE_EXACT_ALARM`, Optional, and `RECEIVE_BOOT_COMPLETED`)**\
+   On Android 12 or later, you can enable precise reminders and grant authorization in system settings. You can disable precise reminders in the app or revoke authorization in system settings at any time. The app will use standard alarm scheduling the next time it runs. The app reschedules local reminders when it receives system events following device restart, app updates, and time changes. The reminder check page reads available system notification, alarm authorization, and power management status on your device and provides access to system settings.
+4. **System Calendar (`ACTION_INSERT`, Optional)**\
+   When you choose to add a reminder to the system calendar, the app supplies the generic title "核对订阅" (Check subscription) and the event start and end times to your calendar app. You choose the calendar account, review the reminder settings, and save the event. The app requires no calendar read or write permissions. Saved events are managed by your chosen calendar app or account. Cloud calendar accounts may synchronize events according to their settings.
+5. **System Photo Picker & Document Picker (Photo Picker / SAF)**\
    When selecting a custom subscription icon or manually exporting or importing JSONL backups and CSV reports, SubTrace uses Android's system pickers to access the image or file you choose. Scheduled backups require you to authorize a specific directory. In that directory, the app creates and verifies backups and removes older verified backups it created according to your retention setting. You can disable scheduled backups or revoke directory access. The app requires no broad storage permissions.
-4. **Internet Access (`INTERNET`, Optional Exchange Rate Fetching Only)**  
+6. **Internet Access (`INTERNET`, Optional Exchange Rate Fetching Only)**\
    - **Offline by Default:** Exchange requests require authorization on your device for the current ledger and exchange-rate source, followed by a manual quote request or enabled daily updates. Importing a different ledger or source requires renewed authorization. You can revoke authorization at any time.
    - **What Is Sent:** The app sends an HTTPS `GET` request to the default public exchange rate provider ([ExchangeRate-API](https://www.exchangerate-api.com), `https://open.er-api.com/v6/latest/{base}`) or a custom endpoint you authorize. The URL includes the three-letter base currency code (e.g., `CNY`, `USD`). If you provide a token, it is sent to that endpoint in the HTTPS request header or using your configured `{token}` URL placeholder. The token is encrypted with an Android Keystore key and kept in app-private local storage, outside the ledger and backup files. Exchange requests do not include subscription records or device identifiers.
    - **Third-Party Endpoint Notice:** As with any standard HTTPS request, the third-party exchange rate provider (or your custom endpoint) may receive standard network metadata (such as your IP address and request timestamp) governed by its own privacy policy. If you prefer strictly zero network traffic, use manual exchange rates and keep automatic updates disabled.
@@ -149,6 +158,7 @@ SubTrace follows the principle of least privilege and uses the following Android
   - You can edit or delete individual subscription entries inside the app at any time.
   - To permanently delete all app-managed local data, go to Android **Settings > Apps > SubTrace > Storage & cache > Clear storage**, or uninstall SubTrace.
   - Manually exported files and scheduled backups in shared device storage or cloud drives remain independent of the app's private storage. After a new scheduled backup is written and verified, older verified files created by the app are removed according to your retention setting. You can also manage or delete these files yourself.
+  - Events saved to the system calendar remain independent of the app's private storage. You can edit or delete them in the corresponding calendar.
 
 ### 7. Children's Privacy
 

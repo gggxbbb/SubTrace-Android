@@ -291,7 +291,6 @@ private fun QuoteDialog(state: LedgerState, existing: Rate?, actions: LedgerActi
                     current.copy(rates = current.rates + (code to quote))
                 }
             }
-            actions.changed()
             dismiss()
         }
     }) { Text("保存") } }, dismissButton = { TextButton(enabled = !actions.busy, onClick = dismiss) { Text("取消") } })

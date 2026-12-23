@@ -1,25 +1,23 @@
 package icu.gxb.subtrace.platform
 
-import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import icu.gxb.subtrace.MainActivity
 import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.eventlog.CompiledLedger
 import icu.gxb.subtrace.data.eventlog.LedgerEventPayload
 import icu.gxb.subtrace.data.eventlog.LedgerNotice
 import icu.gxb.subtrace.data.eventlog.LedgerNoticeKind
-import icu.gxb.subtrace.data.eventlog.LedgerQueries
 import java.time.LocalDate
+import java.util.UUID
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 private val renewalKinds = setOf(LedgerNoticeKind.RENEWAL, LedgerNoticeKind.ESTIMATED_RENEWAL, LedgerNoticeKind.EXPIRY)
@@ -37,75 +35,19 @@ private fun deliveryTag(ledgerId: String, subscriptionId: String, slot: String, 
     Uri.Builder().scheme("subtrace").authority("notice").appendPath(ledgerId).appendPath(subscriptionId)
         .appendPath(slot).appendPath(day.toString()).appendPath(offset.toString()).build().toString()
 
-private data class Delivery(val notice: LedgerNotice, val offsets: List<Int>)
+internal const val EXTRA_REMINDER_TOKEN = "icu.gxb.subtrace.extra.REMINDER_TOKEN"
 
-internal fun publishLedgerNotifications(context: Context, ledger: CompiledLedger, today: Long, timing: ReminderTiming, eligibleDay: Long?) {
-    if (Build.VERSION.SDK_INT >= 33 &&
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-    ) return
+@Serializable
+internal data class ReminderNotificationBinding(val tag: String, val members: Map<String, ReminderCard>)
 
-    val manager = NotificationManagerCompat.from(context)
-    val deliveries = context.getSharedPreferences("renewal_deliveries", Context.MODE_PRIVATE)
-    val visible = manager.activeNotifications.associateBy { it.tag }
-    val ledgerId = ledger.facts.ledgerId.value
-    val knownOwners = ledger.subscriptions.values.filterNot { it.removed }.mapTo(mutableSetOf()) { it.id.value }
-    val notices = LedgerQueries(ledger).notices(today).mapNotNull { notice ->
-        val offsets = if (notice.kind == LedgerNoticeKind.CASH_PENDING) listOf(0) else ledger.subscriptions.getValue(notice.subscription).profile.remindDays
-        if (offsets.isEmpty()) null else Delivery(notice, offsets)
-    }
-    val current = buildMap {
-        for (delivery in notices) {
-            val offsets = delivery.offsets + ReminderTiming.OVERDUE
-            for (offset in offsets) put(reminderTag(ledgerId, delivery.notice, offset), delivery to offset)
-        }
-    }
-    for ((key, value) in deliveries.all) {
-        val uri = Uri.parse(key)
-        val recordedDay = value as? Long
-        val owner = uri.pathSegments.getOrNull(1)
-        val present = current[key]
-        val pending = present?.first?.notice?.kind == LedgerNoticeKind.CASH_PENDING
-        if (uri.authority != "notice" || uri.pathSegments.firstOrNull() != ledgerId || recordedDay == null ||
-            (recordedDay < today - 90 && !pending) || owner !in knownOwners) {
-            deliveries.edit().remove(key).apply()
-            manager.cancel(key, 0)
-            continue
-        }
-        val delivery = present?.first
-        val offset = present?.second
-        val overdue = offset == ReminderTiming.OVERDUE && timing.afterExpiry && recordedDay in (today - 7)..today
-        if (delivery == null || offset == null || (!overdue && offset !in delivery.offsets) || (recordedDay < today && !overdue && !pending)) {
-            manager.cancel(key, 0)
-            continue
-        }
-        val previous = visible[key]?.notification ?: continue
-        val content = noticeContent(context, ledger, delivery.notice, today)
-        val proof = Json.encodeToString(delivery.notice.proof(ledger))
-        if (previous.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() != content.first ||
-            previous.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() != content.second ||
-            previous.extras.getString(RenewalReminders.EXTRA_RENEWAL_PROOF) != proof) {
-            manager.notify(key, 0, noticeNotification(context, ledger, delivery.notice, key, content, previous))
-        }
-    }
+private fun notificationIndex(context: Context) = context.getSharedPreferences("reminder_notifications", Context.MODE_PRIVATE)
 
-    if (eligibleDay == null) return
-    for (delivery in notices) {
-        val notice = delivery.notice
-        val pending = notice.kind == LedgerNoticeKind.CASH_PENDING
-        val offset = (if (pending) 0.takeIf { notice.day <= eligibleDay } else timing.dueOffset(notice.day - eligibleDay, delivery.offsets)) ?: continue
-        if (!pending && notice.day < today && (offset != ReminderTiming.OVERDUE || today - notice.day > 7)) continue
-        val key = reminderTag(ledgerId, notice, offset)
-        val prior = (delivery.offsets + ReminderTiming.OVERDUE).filter { deliveries.contains(reminderTag(ledgerId, notice, it)) }
-        if (prior.any { it <= offset }) continue
-        for (old in prior) manager.cancel(reminderTag(ledgerId, notice, old), 0)
-        val previous = visible[key]?.notification
-        val content = noticeContent(context, ledger, notice, today)
-        manager.notify(key, 0, noticeNotification(context, ledger, notice, key, content, previous))
-        check(deliveries.edit().putLong(key, notice.day).commit()) { "无法保存提醒投递记录" }
-    }
-}
+private fun notificationBindings(context: Context): Map<String, ReminderNotificationBinding> =
+    notificationIndex(context).getString("bindings", null)?.let { Json.decodeFromString<Map<String, ReminderNotificationBinding>>(it) }.orEmpty()
 
-private fun noticeContent(context: Context, ledger: CompiledLedger, notice: LedgerNotice, today: Long): Pair<String, String> {
+internal fun reminderNotificationBinding(context: Context, token: String): ReminderNotificationBinding? = notificationBindings(context)[token]
+
+internal fun reminderName(ledger: CompiledLedger, notice: LedgerNotice): String {
     val subscription = ledger.subscriptions.getValue(notice.subscription)
     val fact = ledger.facts.facts.getValue(notice.fact).payload
     val plan = ledger.entitlements[notice.fact]?.definition?.plan ?: when (fact) {
@@ -114,13 +56,83 @@ private fun noticeContent(context: Context, ledger: CompiledLedger, notice: Ledg
         is LedgerEventPayload.EntitlementPause -> ledger.entitlements[fact.entitlement]?.definition?.plan
         else -> null
     }
-    val name = listOfNotNull(subscription.profile.name, plan?.let { ledger.plans[it]?.name }?.takeUnless { it == subscription.profile.name }).joinToString(" · ")
+    return listOfNotNull(subscription.profile.name, plan?.let { ledger.plans[it]?.name }?.takeUnless { it == subscription.profile.name }).joinToString(" · ")
+}
+
+/** 始终以系统当前可见的通知为准，更新后的摘要只保留仍然有效的事项。 */
+@SuppressLint("MissingPermission")
+internal fun publishReminderBatch(context: Context, today: Long, active: Map<String, ReminderCard>, fresh: Set<String>) {
+    val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+    val visible = manager.activeNotifications.filter { it.tag?.startsWith("subtrace://notice/") == true }
+    val newMembers = active.filterKeys { it in fresh }.toSortedMap()
+    val newTag = newMembers.takeIf { it.isNotEmpty() }?.let(::batchTag)
+    val previousBindings = notificationBindings(context)
+    val bindings = previousBindings.filterValues { binding ->
+        binding.members.any { (tag, card) -> active[tag]?.proof == card.proof }
+    }.toMutableMap()
+    val previousByTag = previousBindings.entries.associateBy { it.value.tag }
+    val cancelled = mutableListOf<Pair<String, Int>>()
+    val updates = mutableListOf<Pair<String, Notification>>()
+
+    fun prepare(tag: String, members: Map<String, ReminderCard>, previousTag: String?, previous: Notification?) {
+        val binding = ReminderNotificationBinding(tag, members)
+        val old = previousByTag[tag]
+        val token = old?.takeIf { it.value == binding }?.key ?: UUID.randomUUID().toString()
+        if (old != null && old.key != token) bindings.remove(old.key)
+        bindings[token] = binding
+        val updated = reminderNotification(context, token, binding, today, previous)
+        if (tag != previousTag || previous == null || notificationChanged(previous, updated)) updates.add(tag to updated)
+    }
+
+    for (entry in visible) {
+        val tag = requireNotNull(entry.tag)
+        if (tag == newTag) continue
+        val token = entry.notification.extras.getString(EXTRA_REMINDER_TOKEN)
+        val members = token?.let(previousBindings::get)?.members?.keys ?: setOf(tag)
+        val surviving = members.filterNot { it in fresh }.mapNotNull { member -> active[member]?.let { member to it } }.toMap().toSortedMap()
+        if (surviving.isEmpty()) {
+            token?.let(bindings::remove)
+            cancelled.add(tag to entry.id)
+            continue
+        }
+        val targetTag = if (surviving.size == 1) surviving.keys.single() else tag
+        if (targetTag != tag) {
+            token?.let(bindings::remove)
+            cancelled.add(tag to entry.id)
+        }
+        prepare(targetTag, surviving, tag, entry.notification)
+    }
+
+    if (newTag != null) {
+        val previous = visible.singleOrNull { it.tag == newTag }?.notification
+        prepare(newTag, newMembers, newTag, previous)
+    }
+    if (bindings != previousBindings) {
+        check(notificationIndex(context).edit().putString("bindings", Json.encodeToString(bindings)).commit()) { "无法保存提醒通知索引" }
+    }
+    cancelled.forEach { (tag, id) -> manager.cancel(tag, id) }
+    updates.forEach { (tag, notification) -> manager.notify(tag, 0, notification) }
+}
+
+private fun batchTag(members: Map<String, ReminderCard>): String = if (members.size == 1) members.keys.single() else
+    "subtrace://notice/summary/${UUID.nameUUIDFromBytes(members.keys.joinToString("\n").toByteArray(Charsets.UTF_8))}"
+
+private fun notificationChanged(previous: Notification, updated: Notification): Boolean =
+    previous.channelId != updated.channelId ||
+        previous.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() != updated.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ||
+        previous.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() != updated.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ||
+        previous.extras.getString(EXTRA_REMINDER_TOKEN) != updated.extras.getString(EXTRA_REMINDER_TOKEN)
+
+private fun noticeContent(context: Context, card: ReminderCard, today: Long): Pair<String, String> {
+    val name = card.name.take(160)
+    val notice = card.proof
     val remaining = notice.day - today
     if (notice.kind in renewalKinds) {
         val estimated = notice.kind == LedgerNoticeKind.ESTIMATED_RENEWAL
         val title = when {
             remaining < 0 -> if (estimated) R.string.renewal_estimate_past else R.string.renewal_notification_past
             remaining == 0L -> if (estimated) R.string.renewal_estimate_today else R.string.renewal_notification_today
+            remaining == 1L -> if (estimated) R.string.reminder_estimate_tomorrow else R.string.reminder_expiry_tomorrow
             else -> if (estimated) R.string.renewal_estimate_in_days else R.string.renewal_notification_in_days
         }
         val date = if (notice.kind == LedgerNoticeKind.EXPIRY) R.string.notice_cancelled_expiry else if (estimated) R.string.renewal_estimate_date else R.string.renewal_notification_date
@@ -138,40 +150,72 @@ private fun noticeContent(context: Context, ledger: CompiledLedger, notice: Ledg
         LedgerNoticeKind.CASH_PENDING -> R.string.notice_cash_pending
         else -> error("续费提醒已经处理")
     })
-    val title = context.getString(when {
-        remaining < 0 -> R.string.notice_in_past
-        remaining == 0L -> R.string.notice_today
-        else -> R.string.notice_in_days
-    }, name, label, kotlin.math.abs(remaining))
+    val title = if (notice.kind == LedgerNoticeKind.CASH_PENDING) context.getString(R.string.reminder_cash_pending, name) else
+        context.getString(when {
+            remaining < 0 -> R.string.notice_in_past
+            remaining == 0L -> R.string.notice_today
+            remaining == 1L -> R.string.reminder_notice_tomorrow
+            else -> R.string.notice_in_days
+        }, name, label, kotlin.math.abs(remaining))
     return title to context.getString(R.string.notice_date, label, LocalDate.ofEpochDay(notice.day))
 }
 
-private fun noticeNotification(context: Context, ledger: CompiledLedger, notice: LedgerNotice, tag: String,
-    content: Pair<String, String>, previous: Notification? = null): Notification {
-    val encoded = Json.encodeToString(notice.proof(ledger))
-    val target = Uri.parse(tag).buildUpon().appendQueryParameter("fact", notice.fact.value)
-        .appendQueryParameter("version", notice.version.value).appendQueryParameter("kind", notice.kind.name).build()
-    val destination = Intent(context, MainActivity::class.java).setData(target)
-        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        .putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, notice.subscription.value)
-        .putExtra(RenewalReminders.EXTRA_RENEWAL_DAY, notice.day)
-        .putExtra(RenewalReminders.EXTRA_RENEWAL_PROOF, encoded)
+private fun reminderNotification(context: Context, token: String, binding: ReminderNotificationBinding, today: Long,
+    previous: Notification? = null): Notification {
+    val cards = binding.members.values
+    val card = cards.singleOrNull()
+    val identity = Uri.parse(binding.tag).buildUpon().appendQueryParameter("token", token).build()
+    val destination = Intent(context, MainActivity::class.java).setData(identity)
+        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_REMINDER_TOKEN, token)
     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    if (card == null) {
+        destination.action = RenewalReminders.OPEN_RECENT
+    } else {
+        destination.putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, card.subscriptionId)
+            .putExtra(RenewalReminders.EXTRA_RENEWAL_DAY, card.proof.day)
+            .putExtra(RenewalReminders.EXTRA_RENEWAL_PROOF, Json.encodeToString(card.proof))
+    }
     val pending = PendingIntent.getActivity(context, 0, destination, flags)
-    return NotificationCompat.Builder(context, RenewalReminders.CHANNEL_ID)
-        .addExtras(Bundle().apply { putString(RenewalReminders.EXTRA_RENEWAL_PROOF, encoded) })
+    val dismiss = PendingIntent.getBroadcast(context, 0, Intent(context, ReminderNotificationReceiver::class.java)
+        .setData(identity).putExtra(EXTRA_REMINDER_TOKEN, token), flags)
+    val contents = cards.take(7).map { noticeContent(context, it, today) }
+    val channel = if (cards.any { it.important }) RenewalReminders.IMPORTANT_CHANNEL_ID else RenewalReminders.CHANNEL_ID
+    return NotificationCompat.Builder(context, channel)
+        .addExtras(Bundle().apply {
+            putString(EXTRA_REMINDER_TOKEN, token)
+            if (card != null) putString(RenewalReminders.EXTRA_RENEWAL_PROOF, Json.encodeToString(card.proof))
+        })
         .setSmallIcon(R.drawable.ic_subtrace)
-        .setContentTitle(content.first)
-        .setContentText(content.second)
         .setCategory(NotificationCompat.CATEGORY_REMINDER)
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         .setOnlyAlertOnce(true)
         .setAutoCancel(true)
         .setContentIntent(pending)
+        .setDeleteIntent(dismiss)
         .apply {
-            if (notice.kind.canRegister) {
-                val register = PendingIntent.getActivity(context, 0, Intent(destination).setAction(RenewalReminders.REGISTER_RENEWAL), flags)
-                addAction(0, context.getString(R.string.renewal_register), register)
+            if (card != null) {
+                val content = contents.single()
+                setContentTitle(content.first)
+                setContentText(content.second)
+                if (card.proof.kind.canRegister || card.proof.kind == LedgerNoticeKind.CASH_PENDING) {
+                    val cash = card.proof.kind == LedgerNoticeKind.CASH_PENDING
+                    val register = PendingIntent.getActivity(context, 0, Intent(destination).setAction(
+                        if (cash) RenewalReminders.OPEN_CASH else RenewalReminders.REGISTER_RENEWAL), flags)
+                    addAction(0, context.getString(if (cash) R.string.reminder_fill_amount else R.string.reminder_register_renewal), register)
+                }
+                val change = Intent(context, ReminderNotificationActivity::class.java).setData(identity)
+                    .putExtra(EXTRA_REMINDER_TOKEN, token)
+                addAction(0, context.getString(R.string.reminder_snooze), PendingIntent.getActivity(context, 0,
+                    Intent(change).setAction(SHOW_REMINDER_SNOOZE), flags))
+                addAction(0, context.getString(R.string.reminder_close_period), PendingIntent.getActivity(context, 0,
+                    Intent(change).setAction(SHOW_REMINDER_CLOSE), flags))
+            } else {
+                setContentTitle(context.getString(R.string.reminder_summary_title, cards.size))
+                setContentText(contents.joinToString("；") { it.first })
+                val summaryStyle = NotificationCompat.InboxStyle()
+                contents.forEach { summaryStyle.addLine("${it.first} · ${it.second}") }
+                if (cards.size > contents.size) summaryStyle.setSummaryText(context.getString(R.string.reminder_summary_more, cards.size - contents.size))
+                setStyle(summaryStyle)
             }
             if (previous != null) setWhen(previous.`when`).setSilent(true)
         }

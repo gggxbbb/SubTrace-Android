@@ -24,6 +24,9 @@ import icu.gxb.subtrace.platform.ObserveInstalledApps
 import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.ReminderDestination
 import icu.gxb.subtrace.platform.ReminderProof
+import icu.gxb.subtrace.platform.EXTRA_REMINDER_TOKEN
+import icu.gxb.subtrace.platform.ReminderAction
+import icu.gxb.subtrace.platform.ReminderDevice
 import icu.gxb.subtrace.ui.SubTraceApp
 import icu.gxb.subtrace.ui.SubTraceTheme
 import kotlinx.coroutines.Dispatchers
@@ -83,7 +86,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        lifecycleScope.launch(Dispatchers.Default) { RenewalReminders.schedule(applicationContext) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch(Dispatchers.IO) { RenewalReminders.onForeground(applicationContext) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -98,6 +105,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun subscriptionFrom(intent: Intent): ReminderDestination? {
+        val opensNotification = intent.action == null || intent.action == RenewalReminders.OPEN_RECENT
+        if (opensNotification) intent.getStringExtra(EXTRA_REMINDER_TOKEN)?.let { token ->
+            lifecycleScope.launch(Dispatchers.IO) {
+                ReminderDevice.actNotification(applicationContext, token, ReminderAction.OPEN)
+            }
+        }
+        if (intent.action == RenewalReminders.OPEN_RECENT) return ReminderDestination("", null, recent = true)
         val id = intent.getStringExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID) ?: return null
         val proof = intent.getStringExtra(RenewalReminders.EXTRA_RENEWAL_PROOF)?.let { encoded ->
             try { Json.decodeFromString<ReminderProof>(encoded) } catch (_: SerializationException) { return null }

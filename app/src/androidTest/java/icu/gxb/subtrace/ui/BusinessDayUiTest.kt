@@ -25,7 +25,6 @@ import icu.gxb.subtrace.domain.BusinessSettings
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
 import icu.gxb.subtrace.domain.Subscription
-import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.newId
 import icu.gxb.subtrace.platform.rememberBusinessDay
 import java.time.LocalDate
@@ -49,7 +48,7 @@ class BusinessDayUiTest {
                 compose.setContent {
                     val state by store.state.collectAsStateWithLifecycle(initialValue = LedgerState())
                     val scope = rememberCoroutineScope()
-                    val actions = remember { LedgerActions(store, scope, SnackbarHostState()) {} }
+                    val actions = remember { LedgerActions(store, scope, SnackbarHostState()) }
                     androidx.compose.foundation.layout.Column {
                         BusinessTimezoneSetting(state, actions)
                         androidx.compose.material3.Text("今日 ${dateText(rememberBusinessDay(state.businessSettings.zone))}")
@@ -102,7 +101,7 @@ class BusinessDayUiTest {
         LedgerStore.open(context).use { store ->
             compose.setContent {
                 val scope = rememberCoroutineScope()
-                val actions = remember { LedgerActions(store, scope, SnackbarHostState()) { RenewalReminders.scanSoon(context) } }
+                val actions = remember { LedgerActions(store, scope, SnackbarHostState()) }
                 ReportScreen(ledger, compiled, actions, december31) {}
             }
             awaitText("未知权益或费用")
@@ -122,7 +121,7 @@ class BusinessDayUiTest {
             val compiled = runBlocking { store.awaitCompiled() }
             compose.setContent {
                 val scope = rememberCoroutineScope()
-                val actions = remember { LedgerActions(store, scope, SnackbarHostState()) { RenewalReminders.scanSoon(context) } }
+                val actions = remember { LedgerActions(store, scope, SnackbarHostState()) }
                 ReportScreen(ledger, compiled, actions, day.longValue) {}
             }
             awaitText("2026 年 12 月")

@@ -138,6 +138,7 @@ internal fun SubscriptionDetail(
             remaining.forEach { DetailLine(it.label, it.value) }
             presentation.reminderDetails.forEach { DetailLine(it.label, it.value) }
         }
+        SubscriptionReminders(compiled, subscription, today, state.reminderPolicy, actions)
         PlanPriceSettings(compiled, state, subscription, today, actions)
     }, records = {
         SubscriptionPayments(state, subscription, payments, actions) { navigate(Screen(Page.PAYMENT, it)) }

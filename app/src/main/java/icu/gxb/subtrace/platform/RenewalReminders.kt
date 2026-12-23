@@ -42,11 +42,10 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import icu.gxb.subtrace.R
 import icu.gxb.subtrace.data.LedgerStore
-import icu.gxb.subtrace.data.eventlog.reminderPolicy
 import java.io.IOException
 import java.time.Duration
-import java.time.Instant
-import java.time.ZonedDateTime
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -59,12 +58,35 @@ object RenewalReminders {
     internal const val EXTRA_RENEWAL_DAY = "icu.gxb.subtrace.extra.RENEWAL_DAY"
     internal const val EXTRA_RENEWAL_PROOF = "icu.gxb.subtrace.extra.RENEWAL_PROOF"
     internal const val CHANNEL_ID = "subscription_renewals"
+    internal const val IMPORTANT_CHANNEL_ID = "subscription_important"
+    internal const val OPEN_RECENT = "icu.gxb.subtrace.action.OPEN_RECENT"
+    internal const val OPEN_CASH = "icu.gxb.subtrace.action.OPEN_CASH"
     internal const val DAILY = "daily"
     internal const val SCHEDULED_AT = "scheduled_at"
     private const val IMMEDIATE_WORK = "subscription-renewals-scan"
 
+    private fun maintainPeriodicCheck(context: Context) {
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            "subscription-reminder-repair", ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<RenewalReminderWorker>(12, TimeUnit.HOURS)
+                .setInitialDelay(12, TimeUnit.HOURS).build(),
+        )
+    }
+
     fun schedule(context: Context) {
+        maintainPeriodicCheck(context)
         scanSoon(context)
+    }
+
+    internal suspend fun onForeground(context: Context) {
+        maintainPeriodicCheck(context)
+        createChannel(context)
+        try {
+            LedgerStore.open(context).use { ReminderDevice.rebuild(context, it, 0L) }
+        } catch (_: IOException) {
+            ReminderDevice.reportProblem(context, "提醒任务无法读取账本")
+            scanSoon(context)
+        }
     }
 
     fun scanSoon(context: Context) {
@@ -82,16 +104,14 @@ object RenewalReminders {
         schedule(context)
     }
 
-    internal fun scheduleNextDay(context: Context, timing: ReminderTiming) {
-        val now = ZonedDateTime.now()
-        val next = timing.nextScan(now)
-        val delay = Duration.between(now, next).toMillis()
+    internal fun verifyImportant(context: Context, target: Long) {
+        val delay = target + Duration.ofMinutes(30).toMillis() - System.currentTimeMillis()
         val request = OneTimeWorkRequestBuilder<RenewalReminderWorker>()
-            .setInitialDelay(delay, TimeUnit.MILLISECONDS)
-            .setInputData(workDataOf(DAILY to true, SCHEDULED_AT to next.toInstant().toEpochMilli()))
+            .setInitialDelay(delay.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+            .setInputData(workDataOf(SCHEDULED_AT to target))
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
-            "subscription-renewals-${next.toInstant().toEpochMilli()}",
+            "subscription-reminder-check-$target",
             ExistingWorkPolicy.KEEP,
             request,
         )
@@ -99,6 +119,10 @@ object RenewalReminders {
 
     internal fun createChannel(context: Context) {
         val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        manager.createNotificationChannel(NotificationChannel(
+            IMPORTANT_CHANNEL_ID, context.getString(R.string.important_reminder_notification_channel),
+            NotificationManager.IMPORTANCE_HIGH,
+        ))
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
@@ -117,9 +141,13 @@ object RenewalReminders {
 
 class ReminderClockReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_TIMEZONE_CHANGED || intent.action == Intent.ACTION_TIME_CHANGED) {
-            RenewalReminders.schedule(context)
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED, "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" -> Unit
+            else -> return
         }
+        ReminderDevice.resetSchedule(context)
+        RenewalReminders.schedule(context)
     }
 }
 
@@ -129,23 +157,15 @@ class RenewalReminderWorker(context: Context, params: WorkerParameters) : Corout
         RenewalReminders.createChannel(context)
 
         val result = deliveryLock.withLock {
-            val store = LedgerStore.open(context)
             try {
-                val ledger = store.awaitCompiled()
-                val timing = ReminderTiming.from(reminderPolicy(ledger.settings))
-                RenewalReminders.scheduleNextDay(context, timing)
-                if (!RenewalReminders.notificationsEnabled(context)) return@withLock Result.success()
-                val now = ZonedDateTime.now()
-                val today = now.withZoneSameInstant(ledger.timezone).toLocalDate().toEpochDay()
-                val scheduledAt = inputData.getLong(RenewalReminders.SCHEDULED_AT, 0L).takeIf { it > 0 }?.let(Instant::ofEpochMilli)
-                val eligibleDay = timing.deliverySlot(now, scheduledAt)?.withZoneSameInstant(ledger.timezone)?.toLocalDate()?.toEpochDay()
-                publishLedgerNotifications(context, ledger, today, timing, eligibleDay)
+                LedgerStore.open(context).use { store ->
+                    ReminderDevice.rebuild(context, store, inputData.getLong(RenewalReminders.SCHEDULED_AT, 0L))
+                }
                 Result.success()
             } catch (_: IOException) {
+                ReminderDevice.reportProblem(context, "提醒任务无法读取账本")
                 android.util.Log.w("SubTrace", "提醒任务无法读取账本")
                 if (runAttemptCount < 3) Result.retry() else Result.failure()
-            } finally {
-                store.close()
             }
         }
         result
@@ -179,6 +199,7 @@ internal fun rememberReminderPermission(): ReminderPermission {
         context, Manifest.permission.POST_NOTIFICATIONS,
     ) != PackageManager.PERMISSION_GRANTED
     fun request() {
+        if (Build.VERSION.SDK_INT < 33) return
         preferences.edit().putBoolean("asked", true).apply()
         launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }

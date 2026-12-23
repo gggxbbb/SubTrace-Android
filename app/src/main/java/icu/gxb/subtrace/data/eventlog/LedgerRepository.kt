@@ -49,6 +49,7 @@ internal class LedgerRepository(
     private val clock: Clock = Clock.systemUTC(),
     private val newJournal: (File, JournalHeader) -> JsonlJournal = { path, header -> JsonlJournal(path).also { it.initialize(header) } },
     private val syncDirectory: (File) -> Unit = {},
+    private val writing: (Boolean) -> Unit = {},
 ) {
     private val mutex = Mutex()
     private val mutableState = MutableStateFlow<RepositoryState>(RepositoryState.Loading)
@@ -151,6 +152,7 @@ internal class LedgerRepository(
             val existing = base.inspection.revisions.firstOrNull { it.header.id == preview.transaction.newHead }
             if (existing == null) require(base.inspection.head == preview.transaction.expectedHead) { "账本版本已更新，请重新预览" }
             else require(existing.digest == preview.transaction.revisions.last().digest()) { "修改版本身份冲突" }
+            writing(true)
             try {
                 val inspection = journal.append(preview.transaction)
                 val compiled = if (inspection.head == preview.transaction.newHead) preview.result else compile(inspection, requireNotNull(inspection.head))
@@ -159,13 +161,20 @@ internal class LedgerRepository(
             } catch (error: IOException) {
                 load()
                 throw error
+            } finally {
+                writing(false)
             }
         } }
 
     suspend fun recoverTail(copy: File) = withContext(Dispatchers.IO) { mutex.withLock {
         val recovery = state.value as? RepositoryState.RecoveryRequired ?: error("账本无需恢复尾部")
-        journal.recoverTail(requireNotNull(recovery.inspection), copy)
-        load()
+        writing(true)
+        try {
+            journal.recoverTail(requireNotNull(recovery.inspection), copy)
+            load()
+        } finally {
+            writing(false)
+        }
     } }
 
     suspend fun exportRaw(write: (File) -> Unit) = withContext(Dispatchers.IO) {
@@ -256,6 +265,7 @@ internal class LedgerRepository(
                 require(safety.inspection.header == base.inspection.header && safety.inspection.head == base.inspection.head &&
                     safety.inspection.lastCommittedHash == base.inspection.lastCommittedHash) { "安全备份不对应当前账本版本" }
             }
+            writing(true)
             try {
                 val inspection = journal.replaceWith(base.inspection, incoming)
                 syncDirectory(requireNotNull(file.absoluteFile.parentFile))
@@ -263,6 +273,8 @@ internal class LedgerRepository(
             } catch (error: IOException) {
                 load()
                 throw error
+            } finally {
+                writing(false)
             }
         } }
     }

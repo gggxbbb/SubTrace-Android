@@ -1,0 +1,18 @@
+<resources>
+    <string name="important_reminder_notification_channel">重要订阅提醒</string>
+    <string name="reminder_expiry_tomorrow">%1$s 明天到期</string>
+    <string name="reminder_estimate_tomorrow">%1$s 预计明天续费</string>
+    <string name="reminder_notice_tomorrow">%1$s 明天%2$s</string>
+    <string name="reminder_cash_pending">%1$s 待补录付款金额</string>
+    <string name="reminder_summary_title">%1$d 项订阅提醒</string>
+    <string name="reminder_summary_more">另有 %1$d 项提醒</string>
+    <string name="reminder_register_renewal">登记续费</string>
+    <string name="reminder_fill_amount">补录金额</string>
+    <string name="reminder_snooze">稍后提醒</string>
+    <string name="reminder_close_period">本期不再提醒</string>
+    <string name="reminder_confirm_close">关闭本期提醒</string>
+    <string name="reminder_snooze_half_hour">30 分钟后</string>
+    <string name="reminder_snooze_two_hours">2 小时后</string>
+    <string name="reminder_snooze_tonight">今晚</string>
+    <string name="reminder_changed">提醒已更新，请查看近期日程</string>
+</resources>

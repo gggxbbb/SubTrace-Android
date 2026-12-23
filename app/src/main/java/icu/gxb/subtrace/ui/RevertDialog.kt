@@ -81,7 +81,6 @@ internal fun RevertDialog(id: String, actions: LedgerActions, names: Map<RecordR
                 if (!actions.confirmCredentials(result.credentialLocations, LedgerActions.CredentialAction.HISTORY)) return@run
                 actions.store.revert(result, credentialsConfirmed = true)
                 dismiss()
-                actions.changed()
                 actions.tell("已保存撤销记录")
             }
         }) { Text("确认撤销") }

@@ -145,7 +145,12 @@ import icu.gxb.subtrace.platform.ReminderProof
 import icu.gxb.subtrace.platform.rememberReminderPermission
 import icu.gxb.subtrace.platform.matchesReminder
 import icu.gxb.subtrace.platform.matchesNotice
-import icu.gxb.subtrace.platform.RenewalReminders
+import icu.gxb.subtrace.platform.ReminderDevice
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import icu.gxb.subtrace.platform.ExchangeUpdates
 import icu.gxb.subtrace.platform.ExchangeAuthorization
 import icu.gxb.subtrace.platform.exchangeSourceIdentity
@@ -172,6 +177,7 @@ internal enum class Page(val title: String) {
     BUNDLE("联合会员详情"), EDIT_BUNDLE("编辑联合会员"), REPORTS("报表"),
     SETTINGS("设置"), HISTORY("修改历史"), HISTORICAL_LEDGER("历史账本"), CATEGORIES("分类管理"),
     FIELD_TEMPLATES("字段模板"), EDIT_FIELD_TEMPLATE("编辑字段模板"),
+    REMINDER_CHECK("检查提醒"),
 }
 
 @Serializable
@@ -184,7 +190,6 @@ internal class LedgerActions(
     val store: LedgerStore,
     private val scope: CoroutineScope,
     val snackbar: SnackbarHostState,
-    private val onLedgerChanged: () -> Unit,
 ) {
     var busy by mutableStateOf(false)
         private set
@@ -256,7 +261,6 @@ internal class LedgerActions(
 
     fun update(description: String, done: () -> Unit = {}, transform: (LedgerState) -> LedgerState) = run {
         commit(description, transform)
-        changed()
         done()
     }
 
@@ -276,8 +280,6 @@ internal class LedgerActions(
         }
     }
 
-    fun changed() = onLedgerChanged()
-
     fun updateWithUndo(
         description: String,
         message: String,
@@ -295,12 +297,10 @@ internal class LedgerActions(
 
     suspend fun savePrepared(prepared: PreparedScreenChange, warningsConfirmed: Boolean = false, done: () -> Unit) {
         store.commitPrepared(prepared, warningsConfirmed) { confirmCredentials(it) }
-        changed()
         done()
     }
 
     private fun finishWithUndo(receipt: RevisionReceipt, message: String, done: () -> Unit) {
-        changed()
         done()
         showFeedback {
             if (snackbar.showSnackbar(
@@ -311,7 +311,6 @@ internal class LedgerActions(
                     snapshotFlow { busy }.first { !it }
                     run {
                         if (store.undoRevision(receipt) { confirmCredentials(it, CredentialAction.HISTORY) }) {
-                            changed()
                             tell("已撤销")
                         } else tell("账本已有新变更，请在修改历史中撤销此次操作")
                     }
@@ -391,6 +390,7 @@ internal fun SubTraceApp(
     val reports = rememberNavBackStack(Screen(Page.REPORTS))
     var home by rememberSaveable { mutableStateOf(Page.SUBSCRIPTIONS) }
     var homeInitialized by rememberSaveable { mutableStateOf(false) }
+    var recentRequest by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(state?.presentation?.defaultPage, homeInitialized) {
         if (!homeInitialized && state != null) {
             home = Page.valueOf(requireNotNull(state).presentation.defaultPage)
@@ -406,7 +406,6 @@ internal fun SubTraceApp(
     val stack = stackFor(home)
     val tabStates = rememberSaveableStateHolder()
     val screen = stack.last() as Screen
-    LaunchedEffect(state?.reminderPolicy) { if (state != null) RenewalReminders.schedule(context) }
     val backupDirectory by AutomaticBackups.state(context).collectAsStateWithLifecycle()
     val snackbar = actions.snackbar
     val scope = rememberCoroutineScope()
@@ -422,6 +421,10 @@ internal fun SubTraceApp(
         return
     }
     val backupLedgerId = repositoryState.ledger.facts.ledgerId.value
+    val pendingCount by remember(context, backupLedgerId) {
+        ReminderDevice.changes(context).map { ReminderDevice.pending(context, backupLedgerId).size }
+            .distinctUntilChanged().flowOn(kotlinx.coroutines.Dispatchers.Default)
+    }.collectAsStateWithLifecycle(initialValue = 0)
     val exchangeGrant by ExchangeAuthorization.state(context).collectAsStateWithLifecycle()
     val exchangeSource = state?.fx?.apiTemplate?.let(repositoryState.ledger::exchangeSourceIdentity)
     LaunchedEffect(exchangeSource, state?.fx, state?.rates, exchangeGrant) {
@@ -479,6 +482,14 @@ internal fun SubTraceApp(
     }
     LaunchedEffect(requestedSubscription) {
         if (requestedSubscription != null) {
+            if (requestedSubscription.recent) {
+                while (recent.size > 1) recent.removeAt(recent.lastIndex)
+                recentRequest++
+                home = Page.RECENT
+                homeInitialized = true
+                requestHandled()
+                return@LaunchedEffect
+            }
             val compiled = store.awaitCompiled()
             val proof = requestedSubscription.renewalProof
             if (proof != null && proof.ledgerId != compiled.facts.ledgerId.value) {
@@ -639,7 +650,7 @@ internal fun SubTraceApp(
                         railExpanded = railExpanded,
                         selected = home.navigationPage == destination,
                         onClick = { tab(destination) },
-                        icon = { DestinationIcon(destination, home.navigationPage) },
+                        icon = { DestinationIcon(destination, home.navigationPage, pendingCount) },
                         label = { Text(destination.title) },
                     )
                 }
@@ -660,7 +671,7 @@ internal fun SubTraceApp(
                 )
             },
             bottomBar = {
-                if (!wide) CompactBottomBar(stack.size == 1, home.navigationPage, tab)
+                if (!wide) CompactBottomBar(stack.size == 1, home.navigationPage, pendingCount, tab)
             },
             floatingActionButton = {
                 CreationFab(!wide && showCreate && !createInTopBar, fabExpanded.value, createLabel, create)
@@ -736,8 +747,10 @@ internal fun SubTraceApp(
                                             if (tabHome == home && target != home) home = target
                                         }
                                         when (route.page) {
-                                            Page.RECENT -> RecentScreen(currentCompiled, businessDay, create,
-                                                openReport = { tab(Page.REPORTS) }, navigate = navigate)
+                                            Page.RECENT -> androidx.compose.runtime.key(recentRequest) {
+                                                RecentScreen(currentCompiled, businessDay, create,
+                                                    openReport = { tab(Page.REPORTS) }, feedback = actions::tell, navigate = navigate)
+                                            }
                                             Page.SUBSCRIPTIONS -> LibraryPane(tabHome, changeLibrary) {
                                                 SubscriptionList(currentCompiled, businessDay, selectedId, pages = pages, compactOverview = compactOverview,
                                                     welcome = {
@@ -788,7 +801,9 @@ internal fun SubTraceApp(
                                                 importInitially = route.related == "import",
                                                 showHistory = { navigate(Screen(Page.HISTORY)) },
                                                 showCategories = { navigate(Screen(Page.CATEGORIES)) },
+                                                showReminderCheck = { navigate(Screen(Page.REMINDER_CHECK)) },
                                                 showFieldTemplates = { navigate(Screen(Page.FIELD_TEMPLATES)) })
+                                            Page.REMINDER_CHECK -> ReminderCheckScreen()
                                             Page.CATEGORIES -> SubscriptionCategoriesScreen(ledger, actions, route.id,
                                                 open = { navigate(Screen(Page.CATEGORIES, it)) }, back = back)
                                             Page.FIELD_TEMPLATES -> FieldTemplateList(ledger) { navigate(Screen(Page.EDIT_FIELD_TEMPLATE, it)) }
@@ -814,7 +829,7 @@ internal fun SubTraceApp(
 }
 
 @Composable
-private fun CompactBottomBar(visible: Boolean, home: Page, tab: (Page) -> Unit) {
+private fun CompactBottomBar(visible: Boolean, home: Page, pendingCount: Int, tab: (Page) -> Unit) {
     val motion = MaterialTheme.motionScheme
     val background by animateColorAsState(
         if (visible) ShortNavigationBarDefaults.containerColor else Color.Transparent,
@@ -832,9 +847,9 @@ private fun CompactBottomBar(visible: Boolean, home: Page, tab: (Page) -> Unit) 
             ShortNavigationBar {
                 destinations.forEach { destination ->
                     ShortNavigationBarItem(
-                        selected = home == destination,
+                        selected = home.navigationPage == destination,
                         onClick = { tab(destination) },
-                        icon = { DestinationIcon(destination, home) },
+                        icon = { DestinationIcon(destination, home.navigationPage, pendingCount) },
                         label = { Text(destination.title) },
                     )
                 }
@@ -890,10 +905,12 @@ private fun screenTitle(screen: Screen): String = when (screen.page) {
 }
 
 @Composable
-private fun DestinationIcon(destination: Page, home: Page) {
+private fun DestinationIcon(destination: Page, home: Page, pendingCount: Int) {
     val active = destination == home
     when (destination) {
-        Page.RECENT -> Icon(Icons.Rounded.DateRange, null)
+        Page.RECENT -> BadgedBox(badge = {
+            if (pendingCount > 0) Badge { Text(if (pendingCount > 99) "99+" else pendingCount.toString()) }
+        }) { Icon(Icons.Rounded.DateRange, if (pendingCount > 0) "${pendingCount} 项待处理" else null) }
         Page.SUBSCRIPTIONS -> Icon(painterResource(if (active) R.drawable.ic_subscriptions_selected else R.drawable.ic_subscriptions), null)
         Page.REPORTS -> Icon(painterResource(if (active) R.drawable.ic_assessment_selected else R.drawable.ic_assessment), null)
         else -> error("无效的主导航页面")

@@ -424,11 +424,11 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
     companion object {
         private val instances = mutableMapOf<String, EventLedgerStore>()
 
-        fun create(file: File, writer: LedgerId, scratch: File): EventLedgerStore =
+        fun create(file: File, writer: LedgerId, scratch: File, writing: (Boolean) -> Unit = {}): EventLedgerStore =
             EventLedgerStore(LedgerRepository(file, writer, newJournal = ::initializeAndroidJournal, syncDirectory = { directory ->
                 val descriptor = Os.open(directory.path, OsConstants.O_RDONLY, 0)
                 try { Os.fsync(descriptor) } finally { Os.close(descriptor) }
-            }), scratch).also { it.open() }
+            }, writing = writing), scratch).also { it.open() }
 
         fun open(context: Context): EventLedgerStore = synchronized(instances) {
             val app = context.applicationContext
@@ -440,7 +440,9 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
                     try { output.write(id.value.encodeToByteArray()); identity.finishWrite(output) }
                     catch (error: Exception) { identity.failWrite(output); throw error }
                 }
-                create(file, writer, File(app.cacheDir, "ledger-backups").apply { mkdirs() })
+                create(file, writer, File(app.cacheDir, "ledger-backups").apply { mkdirs() }) { started ->
+                    icu.gxb.subtrace.platform.ReminderDevice.ledgerWriting(app, started)
+                }
             }
         }
     }

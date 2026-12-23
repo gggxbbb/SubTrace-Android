@@ -138,7 +138,7 @@ class PlatformIntegrationTest {
                 val sent = manager.activeNotifications.single { it.tag == tag }.notification
                 assertEquals("通知验证 将在 2 天后到期", sent.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
                 assertNotNull(sent.contentIntent)
-                assertEquals("记一笔", sent.actions.single().title)
+                assertEquals(listOf("登记续费", "稍后提醒", "本期不再提醒"), sent.actions.map { it.title.toString() })
                 runWorker()
                 assertEquals(sent.`when`, manager.activeNotifications.single { it.tag == tag }.notification.`when`)
                 store.update("更新通知验证记录") {
@@ -179,7 +179,7 @@ class PlatformIntegrationTest {
             val launch = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val activity = instrumentation.startActivitySync(launch)
             try {
-                val action = sent.actions.single().actionIntent
+                val action = sent.actions.first().actionIntent
                 val device = UiDevice.getInstance(instrumentation)
                 sendFromForeground(activity, action)
                 awaitText("本次实付（可留空）")
@@ -247,7 +247,7 @@ class PlatformIntegrationTest {
                 RenewalReminders.setTiming(context, ReminderTiming(LocalTime.MIDNIGHT, false))
                 runWorker()
                 val first = manager.activeNotifications.single { it.tag == tag }.notification
-                val staleAction = first.actions.single().actionIntent
+                val staleAction = first.actions.first().actionIntent
                 val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 try {
                     sendFromForeground(activity, staleAction)
@@ -257,7 +257,7 @@ class PlatformIntegrationTest {
                     val refreshed = manager.activeNotifications.single { it.tag == tag }.notification
                     assertEquals("升级通知验证 · Standard 将在 2 天后到期", refreshed.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
                     assertEquals(first.`when`, refreshed.`when`)
-                    assertNotEquals(staleAction, refreshed.actions.single().actionIntent)
+                    assertNotEquals(staleAction, refreshed.actions.first().actionIntent)
                     compose.onNodeWithText("保存").performClick()
                     awaitText("这期提醒已更新，请从订阅详情重新登记")
                     assertEquals(2, store.state.first().payments.values.count { it.subscriptionId == sub.id })
@@ -272,7 +272,7 @@ class PlatformIntegrationTest {
                     assertFalse(compiled.matchesReminder(sub.id, due, oldProof))
                     assertEquals(standard.id, newProof.fact)
                     assertTrue(compiled.matchesReminder(sub.id, due, newProof))
-                    sendFromForeground(activity, refreshed.actions.single().actionIntent)
+                    sendFromForeground(activity, refreshed.actions.first().actionIntent)
                     compose.waitUntil(10_000) {
                         compose.onAllNodesWithText("本次实付（可留空）").fetchSemanticsNodes().isNotEmpty()
                     }
@@ -328,12 +328,15 @@ class PlatformIntegrationTest {
                 assertEquals(estimate.`when`, confirmed.`when`)
                 assertTrue(confirmed.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
                 assertTrue(device.openNotification())
-                val text = requireNotNull(device.wait(Until.findObject(By.text(title)), 10_000))
-                val row = generateSequence(text) { it.parent }.first { it.visibleBounds.width() >= device.displayWidth / 3 }
-                val bounds = row.visibleBounds
-                device.swipe(bounds.centerX(), bounds.centerY(), minOf(device.displayWidth - 1, bounds.right + bounds.width() / 2), bounds.centerY(), 12)
-                withTimeout(6_000) { while (displayed() != null) delay(100) }
-                device.pressBack()
+                try {
+                    assertTrue(device.wait(Until.hasObject(By.text(title)), 10_000))
+                    device.waitForIdle()
+                    val y = requireNotNull(device.findObject(By.text(title))).visibleBounds.centerY()
+                    assertTrue(device.swipe(device.displayWidth / 4, y, device.displayWidth - 8, y, 24))
+                    withTimeout(6_000) { while (displayed() != null) delay(100) }
+                } finally {
+                    device.pressBack()
+                }
                 store.update("更改提醒验证订阅名称") {
                     it.copy(subscriptions = it.subscriptions + (id to sub.copy(name = "修改后的提醒验证")))
                 }
@@ -380,10 +383,10 @@ class PlatformIntegrationTest {
                 val priceTag = reminderTag(compiled.facts.ledgerId.value, increase, 3)
                 tags.addAll(listOf(startTag, priceTag))
                 runWorker()
-                for (tag in tags) {
-                    val notification = manager.activeNotifications.single { it.tag == tag }.notification
-                    assertEquals(0, notification.actions?.size ?: 0)
-                    val proof = Json.decodeFromString<ReminderProof>(requireNotNull(notification.extras.getString(RenewalReminders.EXTRA_RENEWAL_PROOF)))
+                val delivered = manager.activeNotifications.flatMap { notificationCards(it.notification) }.filter { it.subscriptionId == subscription.id }
+                assertEquals(setOf(upcoming.proof(compiled), increase.proof(compiled)), delivered.map { it.proof }.toSet())
+                for (card in delivered) {
+                    val proof = card.proof
                     assertTrue(compiled.matchesNotice(subscription.id, proof, today))
                     assertFalse(compiled.matchesNotice(subscription.id, proof.copy(ledgerId = newId()), today))
                 }
@@ -394,6 +397,9 @@ class PlatformIntegrationTest {
                 assertFalse(manager.activeNotifications.any { it.tag == priceTag })
                 assertTrue(manager.activeNotifications.any { it.tag == startTag })
             } finally {
+                manager.activeNotifications.filter { entry ->
+                    notificationCards(entry.notification).any { it.subscriptionId == subscription.id }
+                }.forEach { manager.cancel(it.tag, it.id) }
                 tags.forEach { manager.cancel(it, 0) }
                 store.update("清理权益提醒验收记录") { it.copy(subscriptions = it.subscriptions - subscription.id,
                     payments = it.payments - expired.id - future.id) }
@@ -410,6 +416,79 @@ class PlatformIntegrationTest {
             workManager.getWorkInfoByIdFlow(request.id).first { it?.state?.isFinished == true }
         }
         assertEquals(WorkInfo.State.SUCCEEDED, completed?.state)
+    }
+
+    private fun notificationCards(notification: Notification): List<ReminderCard> = notification.extras.getString(EXTRA_REMINDER_TOKEN)
+        ?.let { reminderNotificationBinding(context, it)?.members?.values?.toList() }.orEmpty()
+
+    @Test fun simultaneousNoticesUseOneSummaryAndKeepRemainingNoticeVisible() = runBlocking {
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val originalTiming = RenewalReminders.timing(context)
+        LedgerStore.open(context).use { store ->
+            val today = store.awaitState().businessToday()
+            val first = Subscription(newId(), "摘要验收甲", startDay = today - 20, mode = TrackingMode.MANUAL, remindDays = listOf(3))
+            val second = Subscription(newId(), "摘要验收乙", startDay = today - 20, mode = TrackingMode.MANUAL, remindDays = listOf(3))
+            val firstPayment = Payment(newId(), first.id, today - 20, today - 20, today + 2)
+            val secondPayment = Payment(newId(), second.id, today - 20, today - 20, today + 2)
+            val ids = setOf(first.id, second.id)
+            fun notifications() = manager.activeNotifications.filter { entry ->
+                notificationCards(entry.notification).any { it.subscriptionId in ids }
+            }
+            try {
+                RenewalReminders.setTiming(context, ReminderTiming(LocalTime.MIDNIGHT, false))
+                store.update("登记同时到期的摘要验收订阅") { state ->
+                    state.copy(subscriptions = state.subscriptions + (first.id to first) + (second.id to second),
+                        payments = state.payments + (firstPayment.id to firstPayment) + (secondPayment.id to secondPayment))
+                }
+                runWorker()
+                val summary = notifications().single()
+                val token = requireNotNull(summary.notification.extras.getString(EXTRA_REMINDER_TOKEN))
+                assertEquals(36, token.length)
+                assertNull(summary.notification.extras.getString(RenewalReminders.EXTRA_RENEWAL_PROOF))
+                val cards = notificationCards(summary.notification)
+                assertEquals(ids, cards.map { it.subscriptionId }.toSet())
+                assertEquals("2 项订阅提醒", summary.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+                assertNotNull(summary.notification.contentIntent)
+                assertNotNull(summary.notification.deleteIntent)
+                runWorker()
+                assertEquals(summary.tag, notifications().single().tag)
+                assertEquals(summary.postTime, notifications().single().postTime)
+                store.update("更新摘要验收订阅的到期日") { state ->
+                    state.copy(payments = state.payments + (firstPayment.id to firstPayment.copy(endDay = today + 30)))
+                }
+                runWorker()
+                val remaining = notifications().single()
+                assertFalse(ReminderDevice.actNotification(context, token, ReminderAction.DISMISS))
+                assertEquals(renewalTag(store.awaitCompiled().facts.ledgerId.value, second.id, today + 2, 3), remaining.tag)
+                assertEquals(summary.notification.`when`, remaining.notification.`when`)
+                assertEquals("摘要验收乙 将在 2 天后到期", remaining.notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+                assertEquals(listOf("登记续费", "稍后提醒", "本期不再提醒"), remaining.notification.actions.map { it.title.toString() })
+                val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                try {
+                    sendFromForeground(activity, remaining.notification.actions[1].actionIntent)
+                    awaitText("稍后提醒")
+                    awaitText("30 分钟后")
+                    awaitText("2 小时后")
+                    if (ReminderDevice.options(context).snoozeAt(ReminderAction.TONIGHT) != null) awaitText("今晚")
+                    else assertTrue(compose.onAllNodesWithText("今晚").fetchSemanticsNodes().isEmpty())
+                    compose.onNodeWithText("30 分钟后").performClick()
+                    withTimeout(10_000) { while (notifications().isNotEmpty()) delay(100) }
+                    runWorker()
+                    assertTrue(notifications().isEmpty())
+                } finally {
+                    instrumentation.runOnMainSync { activity.finish() }
+                    instrumentation.waitForIdleSync()
+                }
+            } finally {
+                notifications().forEach { manager.cancel(it.tag, it.id) }
+                store.update("清理摘要验收订阅") { state ->
+                    state.copy(subscriptions = state.subscriptions - first.id - second.id,
+                        payments = state.payments - firstPayment.id - secondPayment.id)
+                }
+                RenewalReminders.setTiming(context, originalTiming)
+            }
+        }
     }
 
     @Test fun overduePendingAmountNotifiesOnceUntilTheOriginalPaymentIsCorrected() = runBlocking {
@@ -429,6 +508,7 @@ class PlatformIntegrationTest {
                 tag = reminderTag(ledger.facts.ledgerId.value, notice, 0)
                 runWorker()
                 val first = manager.activeNotifications.single { it.tag == tag }
+                assertEquals(listOf("补录金额", "稍后提醒", "本期不再提醒"), first.notification.actions.map { it.title.toString() })
                 val proof = Json.decodeFromString<ReminderProof>(requireNotNull(first.notification.extras.getString(RenewalReminders.EXTRA_RENEWAL_PROOF)))
                 assertTrue(ledger.matchesNotice(subscription.id, proof, today))
                 runWorker()
@@ -442,6 +522,63 @@ class PlatformIntegrationTest {
             } finally {
                 tag?.let { manager.cancel(it, 0) }
                 store.update("清理补录提醒验收记录") { it.copy(subscriptions = it.subscriptions - subscription.id, payments = it.payments - payment.id) }
+                RenewalReminders.setTiming(context, originalTiming)
+            }
+        }
+    }
+
+    @Test fun summaryTokenRecordsOpenAndDismissForEveryCurrentMember() = runBlocking {
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val originalTiming = RenewalReminders.timing(context)
+        LedgerStore.open(context).use { store ->
+            val today = store.awaitState().businessToday()
+            val subscriptions = (1..3).map { Subscription(newId(), "批量操作验收 $it", startDay = today - 20,
+                mode = TrackingMode.MANUAL, remindDays = listOf(3)) }
+            val ids = subscriptions.map { it.id }.toSet()
+            val payments = subscriptions.map { Payment(newId(), it.id, today - 20, today - 20, today + 2) }
+            fun notifications() = manager.activeNotifications.filter { entry ->
+                notificationCards(entry.notification).any { it.subscriptionId in ids }
+            }
+            try {
+                RenewalReminders.setTiming(context, ReminderTiming(LocalTime.MIDNIGHT, false))
+                store.update("登记批量操作验收账本") { state ->
+                    state.copy(subscriptions = state.subscriptions + subscriptions.associateBy { it.id },
+                        payments = state.payments + payments.associateBy { it.id })
+                }
+                runWorker()
+                val first = notifications().single().notification
+                val firstToken = requireNotNull(first.extras.getString(EXTRA_REMINDER_TOKEN))
+                assertEquals(ids, notificationCards(first).map { it.subscriptionId }.toSet())
+                val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                try {
+                    sendFromForeground(activity, requireNotNull(first.contentIntent))
+                    awaitText("待处理")
+                } finally {
+                    instrumentation.runOnMainSync { activity.finish() }
+                    instrumentation.waitForIdleSync()
+                }
+                assertFalse(ReminderDevice.actNotification(context, firstToken, ReminderAction.OPEN))
+                runWorker()
+                assertTrue(notifications().isEmpty())
+
+                store.update("登记不同续费日期的批量操作验收账本") { state ->
+                    state.copy(payments = state.payments + payments.map { it.copy(endDay = today + 3) }.associateBy { it.id })
+                }
+                runWorker()
+                val second = notifications().single().notification
+                val secondToken = requireNotNull(second.extras.getString(EXTRA_REMINDER_TOKEN))
+                assertNotEquals(firstToken, secondToken)
+                assertFalse(ReminderDevice.actNotification(context, firstToken, ReminderAction.DISMISS))
+                assertTrue(ReminderDevice.actNotification(context, secondToken, ReminderAction.DISMISS))
+                assertFalse(ReminderDevice.actNotification(context, secondToken, ReminderAction.DISMISS))
+                runWorker()
+                assertTrue(notifications().isEmpty())
+            } finally {
+                notifications().forEach { manager.cancel(it.tag, it.id) }
+                store.update("清理批量操作验收账本") { state ->
+                    state.copy(subscriptions = state.subscriptions - ids, payments = state.payments - payments.map { it.id }.toSet())
+                }
                 RenewalReminders.setTiming(context, originalTiming)
             }
         }

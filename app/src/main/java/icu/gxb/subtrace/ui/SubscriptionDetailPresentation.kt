@@ -129,7 +129,7 @@ internal class SubscriptionDetailQueries(private val compiled: CompiledLedger) {
         val reminderDetails = buildList {
             if (lifetime == null) {
                 upcomingLifetime?.let { add(SubscriptionDetailLine("终身权益生效日", dateText(it.startDay))) }
-                add(SubscriptionDetailLine("到期提醒",
+                add(SubscriptionDetailLine("常规提醒",
                     subscription.remindDays.takeIf { it.isNotEmpty() }?.joinToString("、") { "${it} 天" } ?: "关闭"))
             }
         }

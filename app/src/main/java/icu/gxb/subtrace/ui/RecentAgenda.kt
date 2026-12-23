@@ -12,11 +12,14 @@ import icu.gxb.subtrace.domain.Overview
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.platform.canRegister
 import icu.gxb.subtrace.platform.proof
+import icu.gxb.subtrace.platform.ReminderCard
+import icu.gxb.subtrace.platform.ReminderProof
 
 internal data class AgendaItem(
     val subscription: Subscription,
     val kind: LedgerNoticeKind,
     val action: Screen?,
+    val proof: ReminderProof,
 )
 
 internal data class RecentAgenda(
@@ -25,10 +28,19 @@ internal data class RecentAgenda(
     val emptyLedger: Boolean,
     val recentPayments: List<Pair<ReportPayment, Screen?>>,
 ) {
-    fun onDate(today: Long, selected: Long?): Map<Long, List<AgendaItem>> {
+    fun onDate(today: Long, selected: Long?, pending: Set<ReminderProof> = emptySet()): Map<Long, List<AgendaItem>> {
         if (selected != null) return days.filterKeys { it == selected }
-        return days.filterKeys { it <= today + 30 }.ifEmpty {
-            days.keys.firstOrNull()?.let { mapOf(it to days.getValue(it)) }.orEmpty()
+        val remaining = days.mapValues { (_, items) -> items.filterNot { it.proof in pending } }
+            .filterValues { it.isNotEmpty() }
+        return remaining.filterKeys { it <= today + 30 }.ifEmpty {
+            remaining.keys.firstOrNull()?.let { mapOf(it to remaining.getValue(it)) }.orEmpty()
+        }
+    }
+
+    fun pending(cards: List<ReminderCard>): List<Pair<ReminderCard, AgendaItem>> {
+        val items = days.values.flatten().associateBy { it.subscription.id to it.proof }
+        return cards.mapNotNull { card ->
+            items[card.subscriptionId to card.proof]?.let { card to it }
         }
     }
 }
@@ -45,7 +57,7 @@ internal fun recentAgenda(compiled: CompiledLedger, today: Long): RecentAgenda {
             notice.kind == LedgerNoticeKind.CASH_PENDING -> Screen(Page.FUNDS, id, notice.fact.value)
             else -> null
         }
-        AgendaItem(ledger.subscriptions.getValue(id), notice.kind, destination)
+        AgendaItem(ledger.subscriptions.getValue(id), notice.kind, destination, notice.proof(compiled))
     }
     val overview = compiledOverview(compiled, ledger, today, queries)
     val payments = overview.recent.payments.sortedByDescending { it.day }.take(3).map { row ->

@@ -16,12 +16,12 @@
 
 SubTrace 是一款仅在本地设备运行的个人订阅账本应用。我们高度重视并保护您的隐私。本隐私政策旨在清晰说明本应用对数据的处理方式、所使用的系统权限、数据安全措施以及您的控制权。
 
-**核心承诺：SubTrace 不会收集、上传、追踪、出售或向任何开发者服务器或第三方共享您的任何个人数据或使用数据。**
+**SubTrace 不会收集、追踪或出售您的个人数据或使用数据。账本保存在本机。您可以主动选择将日程写入系统日历，或将备份和报表导出到指定位置。**
 
 ### 2. 数据收集与共享声明（对应 Google Play 数据安全说明）
 
 - **不收集任何用户数据**：本应用无需注册或登录账号，不会将任何个人信息、财务或订阅账目内容、应用活动记录、位置信息、设备或其他标识符、崩溃日志或诊断信息传输离开您的设备。
-- **不与第三方共享数据**：我们不出售、出租或以任何形式向第三方共享用户数据。
+- **用户控制的数据访问**  您授权写入系统日历的内容可供具有相应权限的应用读取。您选择的日历或文件存储服务可能按其设置同步信息。
 - **无第三方追踪或广告 SDK**：本应用未集成任何广告、数据分析、用户画像、归因或崩溃上报 SDK。
 
 ### 3. 本地数据处理与存储
@@ -44,8 +44,10 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
    仅用于通过 Android 闹钟（AlarmManager）及本地后台任务（WorkManager）在您的设备上发送订阅到期、权益变更、标准价变化等提醒和测试通知。通知可包含订阅名称、事项类型和日期，锁屏显示、声音和横幅由系统通知设置控制。本应用不使用任何远程推送服务（如 FCM）。
 3. **闹钟授权与重启恢复（`SCHEDULE_EXACT_ALARM`，可选，以及 `RECEIVE_BOOT_COMPLETED`）**\
    在 Android 12 及以上版本，您可主动开启准时提醒并通过系统设置授权。您可以随时在应用中关闭准时提醒或在系统设置中撤销授权，应用下次获得执行机会时会使用普通闹钟调度。设备重启、应用更新及时间变化后，应用收到系统事件即可重新安排本机提醒。「检查提醒」在本机读取可用的系统通知、闹钟授权和电源管理状态，并支持打开系统设置进行调整。
-4. **系统日历（`ACTION_INSERT`，可选）**\
-   您主动选择「添加到系统日历」时，应用将通用标题「核对订阅」和日程起止时间提供给系统日历应用，由您选择日历账户、核对提醒方式和保存日程。应用无需申请日历读写权限。保存后的日程由您选择的日历应用或账户管理，云端日历账户可能按其设置同步日程。
+4. **系统日历（可选）**
+   - 默认关闭同步。您确认开启并授予日历读写权限（`READ_CALENDAR`、`WRITE_CALENDAR`）后，应用在 Android 上创建本机 SubTrace 账户及只读的「订阅提醒」日历。该账户用于标识日历归属，无需登录。应用只查询和维护专属日历中的日程和提醒。
+   - 应用将当前账本中今天和未来的订阅名称、事项类型、时间、日程标识及提醒设置写入系统日历，并随账本变更更新。其他拥有日历读取权限的应用也可能读取这些信息。日历提醒由日历应用发送。
+   - 同步关闭时，您也可以在订阅详情通过 `ACTION_INSERT` 将通用标题「核对订阅」及起止时间交给日历应用。由您选择账户并保存，云端日历账户可能按其设置同步日程。
 5. **系统图片选择器与文件选择器（Photo Picker / SAF）**\
    当您为订阅挑选自定义图片，或手动导出及导入 JSONL 账本备份与 CSV 报表时，本应用通过 Android 系统选择器访问您明确指定的图片或文件。定时备份需要您主动授权一个目录，应用在该目录内创建及验证备份，并按您设置的保留数量清理此前由本应用创建且已经验证的备份。您可以关闭定时备份或撤销目录授权。应用无需申请广泛的文件存储读写权限。
 6. **网络访问权限（`INTERNET`，仅用于可选的外币汇率获取）**\
@@ -63,13 +65,13 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
 
 ### 6. 数据保留与删除政策
 
-- **无账号与无云端留存**：SubTrace 不提供账号体系，也不在任何远程服务器上存储用户数据，因此不存在需要申请删除的云端账号或服务器留存数据。
+- **本机账户与数据留存**  日历同步使用的 Android 账户只存在于本机。开发者不在服务器上保存您的账本或日程。
 - **本地留存期限**：您的账本与设置数据仅保留在您的设备本地，直至您主动修改或删除。
 - **如何删除全部数据**：
   - 您可随时在应用内编辑或删除单条订阅记录及关联信息；
   - 如需彻底删除应用在本地保存的全部数据，请前往 Android **系统设置 > 应用 > SubTrace > 存储和缓存 > 清除存储空间**，或直接卸载 SubTrace；
   - 存放在设备共享存储或云盘的手动导出文件和定时备份独立于应用私有目录。定时备份在下一份备份写入并校验成功后，按照您设置的数量清理本应用此前创建且已经验证的旧备份。您也可以自行管理或删除这些文件。
-  - 已保存至系统日历的日程独立于应用私有目录，您可以在相应日历中修改或删除。
+  - 在「设置 → 通知 → 系统日历」关闭同步可移除本机 SubTrace 账户及专属日历。撤回权限会中断更新。手动保存的一次性日程由您在相应日历中修改或删除。
 
 ### 7. 儿童隐私
 
@@ -105,12 +107,12 @@ SubTrace 并非面向儿童设计的应用，且不会有意或无意地收集�
 
 SubTrace is a local-first personal subscription ledger app that operates directly on your device. We respect and protect your privacy. This Privacy Policy explains how SubTrace handles data, what system permissions it uses, how local data is protected, and how you control your data.
 
-**Core Commitment: SubTrace does not collect, upload, track, sell, or share any personal or usage data with any developer server or third party.**
+**SubTrace does not collect, track, or sell personal or usage data. Your ledger stays on your device. You can choose to write events to the system calendar or export backups and reports to a location you select.**
 
 ### 2. Data Collection & Sharing (Google Play Data Safety Alignment)
 
-- **No Data Collected:** SubTrace requires no account or sign-in and does not transmit any personal information, financial or subscription records, app activity, location data, device or other identifiers, crash logs, or diagnostics off your device.
-- **No Data Shared:** We do not sell, rent, or share user data with any third party.
+- **No Data Collected**  SubTrace requires no registration or sign-in and does not transmit any personal information, financial or subscription records, app activity, location data, device or other identifiers, crash logs, or diagnostics off your device.
+- **Access you control**  Apps with calendar access may read events you authorize SubTrace to write. Calendar or file storage services you choose may synchronize data according to their settings.
 - **No Third-Party Tracking or Ad SDKs:** SubTrace contains no advertising, analytics, profiling, attribution, or crash-reporting SDKs.
 
 ### 3. On-Device Data Processing & Storage
@@ -133,8 +135,10 @@ SubTrace follows the principle of least privilege and uses the following Android
    Used solely to deliver reminders about subscription expiry, entitlement changes, and standard price changes, as well as test notifications, via Android AlarmManager and WorkManager on your device. Notifications may include subscription names, item types, and dates. Lock-screen display, sound, and banners depend on system notification settings. No remote push notification service (such as FCM) is used.
 3. **Alarm Authorization & Restart Recovery (`SCHEDULE_EXACT_ALARM`, Optional, and `RECEIVE_BOOT_COMPLETED`)**\
    On Android 12 or later, you can enable precise reminders and grant authorization in system settings. You can disable precise reminders in the app or revoke authorization in system settings at any time. The app will use standard alarm scheduling the next time it runs. The app reschedules local reminders when it receives system events following device restart, app updates, and time changes. The reminder check page reads available system notification, alarm authorization, and power management status on your device and provides access to system settings.
-4. **System Calendar (`ACTION_INSERT`, Optional)**\
-   When you choose to add a reminder to the system calendar, the app supplies the generic title "核对订阅" (Check subscription) and the event start and end times to your calendar app. You choose the calendar account, review the reminder settings, and save the event. The app requires no calendar read or write permissions. Saved events are managed by your chosen calendar app or account. Cloud calendar accounts may synchronize events according to their settings.
+4. **System Calendar (Optional)**
+   - Sync is off by default. When you confirm and grant calendar access (`READ_CALENDAR` and `WRITE_CALENDAR`), SubTrace creates a local Android account and a read-only calendar called “订阅提醒” (Subscription reminders). The account identifies the calendar owner and requires no sign-in. SubTrace reads and maintains events and reminders only in its own calendar.
+   - SubTrace writes subscription names, event types, times, event identifiers, and reminder settings for today and future dates to the system calendar. Changes to the current ledger update these entries. Other apps with calendar access may read them. Your calendar app delivers calendar alerts.
+   - With sync off, you can use `ACTION_INSERT` from subscription details to send the generic title “核对订阅” (Check subscription) and the start and end times to a calendar app. You choose the account and save the event. A cloud calendar account may sync it according to its settings.
 5. **System Photo Picker & Document Picker (Photo Picker / SAF)**\
    When selecting a custom subscription icon or manually exporting or importing JSONL backups and CSV reports, SubTrace uses Android's system pickers to access the image or file you choose. Scheduled backups require you to authorize a specific directory. In that directory, the app creates and verifies backups and removes older verified backups it created according to your retention setting. You can disable scheduled backups or revoke directory access. The app requires no broad storage permissions.
 6. **Internet Access (`INTERNET`, Optional Exchange Rate Fetching Only)**\
@@ -152,13 +156,13 @@ SubTrace follows the principle of least privilege and uses the following Android
 
 ### 6. Data Retention & Deletion Policy
 
-- **No Accounts & No Server Retention:** SubTrace does not offer user accounts and stores no data on remote servers, so there is no remote account or server-side personal data retained by the developer.
+- **Local account and data retention**  The optional Android calendar account exists only on your device. The developer does not store your ledger or calendar events on a server.
 - **On-Device Retention:** Your ledger data remains on your device only for as long as you choose to keep it.
 - **How to Delete Your Data:**
   - You can edit or delete individual subscription entries inside the app at any time.
   - To permanently delete all app-managed local data, go to Android **Settings > Apps > SubTrace > Storage & cache > Clear storage**, or uninstall SubTrace.
   - Manually exported files and scheduled backups in shared device storage or cloud drives remain independent of the app's private storage. After a new scheduled backup is written and verified, older verified files created by the app are removed according to your retention setting. You can also manage or delete these files yourself.
-  - Events saved to the system calendar remain independent of the app's private storage. You can edit or delete them in the corresponding calendar.
+  - Turn off sync in Settings → Notifications → System calendar to remove the local SubTrace account and its calendar. Revoking calendar access interrupts updates. You can edit or delete manually saved one-time events in the calendar where you saved them.
 
 ### 7. Children's Privacy
 

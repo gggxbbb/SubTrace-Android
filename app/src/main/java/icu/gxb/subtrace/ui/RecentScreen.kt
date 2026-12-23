@@ -40,12 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import icu.gxb.subtrace.R
+import icu.gxb.subtrace.platform.label
 import icu.gxb.subtrace.data.eventlog.CompiledLedger
 import icu.gxb.subtrace.data.eventlog.LedgerNoticeKind
 import icu.gxb.subtrace.platform.SubscriptionAvatar
@@ -228,20 +227,7 @@ private fun AgendaRow(item: AgendaItem, index: Int, size: Int, open: () -> Unit,
 }
 
 @Composable
-private fun agendaNoticeLabel(kind: LedgerNoticeKind): String = when (kind) {
-        LedgerNoticeKind.RENEWAL -> "到期"
-        LedgerNoticeKind.ESTIMATED_RENEWAL -> "预计续费"
-        LedgerNoticeKind.EXPIRY -> "到期不续"
-        LedgerNoticeKind.TRIAL_END -> stringResource(R.string.notice_trial_end)
-        LedgerNoticeKind.FIRST_CHARGE -> stringResource(R.string.notice_first_charge)
-        LedgerNoticeKind.GRACE_END -> stringResource(R.string.notice_grace_end)
-        LedgerNoticeKind.ADDON_END -> stringResource(R.string.notice_addon_end)
-        LedgerNoticeKind.PRICE_INCREASE -> stringResource(R.string.notice_price_increase)
-        LedgerNoticeKind.SERVICE_START -> stringResource(R.string.notice_service_start)
-        LedgerNoticeKind.PAUSE_END -> stringResource(R.string.notice_pause_end)
-        LedgerNoticeKind.PLAN_CHANGE -> stringResource(R.string.notice_plan_change)
-        LedgerNoticeKind.CASH_PENDING -> "实付金额待确认"
-}
+private fun agendaNoticeLabel(kind: LedgerNoticeKind): String = kind.label(LocalContext.current)
 
 private fun agendaActionLabel(kind: LedgerNoticeKind): String = when (kind) {
         LedgerNoticeKind.CASH_PENDING -> "补录金额"

@@ -48,6 +48,7 @@ internal fun SubscriptionReminders(
     actions: LedgerActions,
 ) {
     val context = LocalContext.current
+    val calendarSync by rememberCalendarSyncStatus()
     val ledgerId = compiled.facts.ledgerId.value
     val id = subscription.id
     val archived = subscription.status == SubscriptionStatus.ARCHIVED
@@ -79,7 +80,7 @@ internal fun SubscriptionReminders(
     val moments = nextDay?.let { importantReminderMoments(it, morning, options, compiled.timezone) }.orEmpty()
     val calendarMoment = nextDay?.let { reminderMoment(it - 1, morning, compiled.timezone) }
     val calendarAvailable = calendarMoment?.toInstant()?.isAfter(Instant.now()) == true
-    val oldCalendarDates = openedCalendarDates - loaded.toSet()
+    val oldCalendarDates = if (calendarSync.enabled) openedCalendarDates else openedCalendarDates - loaded.toSet()
     val preview = importantPreview(nextDay, morning, options, moments)
     var confirmImportant by rememberSaveable(ledgerId, id, preview) { mutableStateOf(false) }
     var confirmCalendar by rememberSaveable(ledgerId, id, calendarMoment?.toString()) { mutableStateOf(false) }
@@ -96,7 +97,12 @@ internal fun SubscriptionReminders(
             trailingContent = { Switch(checked = important, onCheckedChange = null) },
             supportingContent = { Text(if (important) preview else "到期前一天增加提醒") },
         ) { Text("重要提醒") }
-        SettingsAction(
+        if (calendarSync.enabled) SegmentedListItem(
+            shapes = ListItemDefaults.segmentedShapes(1, 2),
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            supportingContent = { Text(calendarSync.displayText()) },
+        ) { Text("系统日历同步") }
+        else SettingsAction(
             title = "添加到系统日历", index = 1, count = 2,
             summary = when {
                 calendarMoment == null -> "当前没有可添加的到期事项"
@@ -124,7 +130,7 @@ internal fun SubscriptionReminders(
         ReminderDevice.setImportant(context, ledgerId, id, true)
         actions.requestReminderPermission()
     }
-    if (confirmCalendar && calendarMoment != null) ConfirmDialog(
+    if (confirmCalendar && calendarMoment != null && !calendarSync.enabled) ConfirmDialog(
         title = "添加到系统日历",
         message = "核对订阅 · 一次性日程\n${reminderMomentText(calendarMoment)}（设备当地时间）\n\n请在日历中选择账户、核对提醒并保存。云端账户可能同步日程。续费或改期后请检查旧日程。",
         confirm = "打开日历", dismiss = { confirmCalendar = false },

@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">SubTrace</string>
+    <string name="calendar_account_type" translatable="false">icu.gxb.subtrace.calendar</string>
 </resources>

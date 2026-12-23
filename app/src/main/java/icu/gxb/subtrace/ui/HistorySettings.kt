@@ -687,18 +687,19 @@ private fun ReminderSettings(state: LedgerState, actions: LedgerActions, showRem
     val timing = ReminderTiming.from(state.reminderPolicy)
     var picking by rememberSaveable { mutableStateOf(false) }
     PreferenceSection("通知") {
-        RenewalNotificationPermission(rememberReminderPermission(), count = 4)
-        SettingsAction("提醒时间", 1, 4, value = timing.time.toString(), summary = "按设备当地时间发送") { picking = true }
+        RenewalNotificationPermission(rememberReminderPermission(), count = 5)
+        SettingsAction("提醒时间", 1, 5, value = timing.time.toString(), summary = "按设备当地时间发送") { picking = true }
         SegmentedListItem(
             checked = timing.afterExpiry, onCheckedChange = { checked ->
                 actions.update("修改到期后提醒") { it.copy(reminderPolicy = it.reminderPolicy.copy(afterExpiry = checked)) }
             },
-            shapes = ListItemDefaults.segmentedShapes(2, 4),
+            shapes = ListItemDefaults.segmentedShapes(2, 5),
             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             trailingContent = { Switch(checked = timing.afterExpiry, onCheckedChange = null) },
             supportingContent = { Text("到期后七天内最多发送一次") },
         ) { Text("到期后提醒") }
-        SettingsAction("检查提醒", 3, 4, summary = "检查通知及系统调度") { showReminderCheck() }
+        CalendarSyncSettings(actions, index = 3, count = 5)
+        SettingsAction("检查提醒", 4, 5, summary = "检查通知及系统调度") { showReminderCheck() }
     }
     if (picking) {
         val picker = rememberTimePickerState(timing.time.hour, timing.time.minute, is24Hour = true)

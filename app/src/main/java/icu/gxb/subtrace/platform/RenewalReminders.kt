@@ -83,6 +83,7 @@ object RenewalReminders {
         createChannel(context)
         try {
             LedgerStore.open(context).use { ReminderDevice.rebuild(context, it, 0L) }
+            SubscriptionCalendar.refreshIfEnabled(context)
         } catch (_: IOException) {
             ReminderDevice.reportProblem(context, "提醒任务无法读取账本")
             scanSoon(context)
@@ -161,6 +162,7 @@ class RenewalReminderWorker(context: Context, params: WorkerParameters) : Corout
                 LedgerStore.open(context).use { store ->
                     ReminderDevice.rebuild(context, store, inputData.getLong(RenewalReminders.SCHEDULED_AT, 0L))
                 }
+                SubscriptionCalendar.refreshIfEnabled(context)
                 Result.success()
             } catch (_: IOException) {
                 ReminderDevice.reportProblem(context, "提醒任务无法读取账本")

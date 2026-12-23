@@ -85,6 +85,11 @@ internal object ReminderDevice {
         RenewalReminders.scanSoon(context)
     }
 
+    fun closedKeys(context: Context, ledgerId: String): Set<String> {
+        val book = prefs(context).book()?.takeIf { it.plan.ledgerId == ledgerId } ?: return emptySet()
+        return book.responses.filterValues { it.closed }.keys
+    }
+
     fun pending(context: Context, ledgerId: String): List<ReminderCard> {
         val saved = prefs(context)
         if (saved.getBoolean(DIRTY, false)) return emptyList()
@@ -197,6 +202,7 @@ internal object ReminderDevice {
         }
         val updated = book.copy(responses = book.responses + (card.key to changed))
         deliver(context, updated, now)
+        if (action == ReminderAction.CLOSE) RenewalReminders.scanSoon(context)
         true
     }
 

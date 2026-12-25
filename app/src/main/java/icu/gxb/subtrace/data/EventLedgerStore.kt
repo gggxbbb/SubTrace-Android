@@ -389,7 +389,14 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
                     val applied = if (parent == null) LedgerCompiledRevision(LedgerCompiler.compile(FactCompiler.apply(CompiledFacts(current.ledger.facts.ledgerId), entry)))
                         else LedgerCompiler.applyWithDelta(parent.first, entry, secondary?.first, historical?.first)
                     val previous = parent?.second ?: persistentMapOf()
-                    val additions = applied.added?.let { records(it) }
+                    val additions = applied.added?.let { added ->
+                        // 独立订阅的增量只含本次新增的事实，账本设置沿用上一个版本。
+                        buildMap {
+                            putSubscriptionRecords(screen(added))
+                            putAll(added.priceHistoryRecords())
+                            putAll(added.serviceFactRecords())
+                        }
+                    }
                     val projected = if (additions == null) records(applied.ledger).toPersistentMap() else previous.putAll(additions)
                     val changes = if (additions == null) recordDiffs(previous, projected) else recordDiffs(emptyMap(), additions)
                     result.add(revision(entry.header, changes))

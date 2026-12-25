@@ -15,6 +15,7 @@ import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundlePart
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Payment
+import icu.gxb.subtrace.domain.StartupPage
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
 import icu.gxb.subtrace.platform.newId
@@ -64,6 +65,33 @@ class LedgerStoreTest {
             ledger.restore(preview)
             assertEquals("20", LedgerQueries(ledger.awaitCompiled()).suggestPrice(plan, term, effective)?.amount?.value?.value)
             assertEquals(setOf(subscription.id), ledger.awaitState().subscriptions.keys)
+        }
+    }
+
+    @Test
+    fun replayingIndependentSubscriptionsKeepsSettingsInTheirOwnRevision() = runBlocking {
+        val path = directory()
+        val writer = newId()
+        val music = subscription("音乐")
+        val paid = payment(music)
+        val saved = LedgerStore.openJournal(path, writer).use { ledger ->
+            ledger.update("选择启动页面和业务时区") {
+                it.copy(presentation = it.presentation.copy(defaultPage = StartupPage.REPORTS.name),
+                    businessSettings = it.businessSettings.copy(timezone = "Asia/Tokyo"))
+            }
+            val settings = ledger.history.first().first()
+            assertEquals(setOf(RecordKind.PRESENTATION_SETTINGS, RecordKind.BUSINESS_SETTINGS),
+                settings.changes.map { it.record.kind }.toSet())
+            ledger.update("添加音乐和付款") {
+                it.copy(subscriptions = mapOf(music.id to music), payments = mapOf(paid.id to paid))
+            }
+            val snapshot = ledger.snapshot.first()
+            assertEquals(setOf(RecordKind.SUBSCRIPTION, RecordKind.PAYMENT),
+                snapshot.history.first().changes.map { it.record.kind }.toSet())
+            snapshot
+        }
+        LedgerStore.openJournal(path, writer).use { ledger ->
+            assertEquals(saved, ledger.snapshot.first())
         }
     }
 

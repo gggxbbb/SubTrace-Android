@@ -155,12 +155,16 @@ internal fun subscriptionRecord(payload: String): Subscription = ledgerJson.deco
 internal fun bundleRecord(payload: JsonObject): Bundle = ledgerJson.decodeFromJsonElement(payload)
 internal fun bundleReceiptRecord(payload: JsonObject): BundleReceipt = ledgerJson.decodeFromJsonElement(payload)
 
+internal fun MutableMap<RecordRef, JsonObject>.putSubscriptionRecords(state: LedgerState) {
+    state.subscriptions.forEach { (id, value) -> put(RecordRef(RecordKind.SUBSCRIPTION, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
+    state.payments.forEach { (id, value) -> put(RecordRef(RecordKind.PAYMENT, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
+}
+
 /** 为历史界面生成当时的显示记录，保留编译后的实际分摊份额。 */
 internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
     categories.forEach { (id, value) -> put(RecordRef(RecordKind.CATEGORY, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
     fieldTemplates.forEach { (id, value) -> put(RecordRef(RecordKind.FIELD_TEMPLATE, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
-    subscriptions.forEach { (id, value) -> put(RecordRef(RecordKind.SUBSCRIPTION, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
-    payments.forEach { (id, value) -> put(RecordRef(RecordKind.PAYMENT, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
+    putSubscriptionRecords(this@toRecords)
     bundles.forEach { (id, value) -> put(RecordRef(RecordKind.BUNDLE, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
     rates.forEach { (id, value) -> put(RecordRef(RecordKind.RATE, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
     if (fx != FxSettings()) put(RecordRef(RecordKind.FX_SETTINGS, "ledger-currency"), ledgerJson.encodeToJsonElement(fx).jsonObject)

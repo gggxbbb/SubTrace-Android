@@ -18,13 +18,14 @@ import icu.gxb.subtrace.data.eventlog.CashSource
 import icu.gxb.subtrace.data.eventlog.SubscriptionMerge
 import icu.gxb.subtrace.data.eventlog.SubscriptionSplit
 import icu.gxb.subtrace.data.eventlog.effectivePlanPrices
+import icu.gxb.subtrace.data.eventlog.initialHomeSetting
+import icu.gxb.subtrace.data.eventlog.presentationPreferences
 import icu.gxb.subtrace.data.eventlog.recordKey
 import icu.gxb.subtrace.data.eventlog.backupCredentials
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BackupPolicy
 import icu.gxb.subtrace.domain.ReminderPolicy
 import icu.gxb.subtrace.domain.BusinessSettings
-import icu.gxb.subtrace.domain.PresentationPreferences
 import icu.gxb.subtrace.domain.BundleReceipt
 import icu.gxb.subtrace.domain.FxSettings
 import icu.gxb.subtrace.domain.LedgerState
@@ -151,6 +152,15 @@ class ImportPreview internal constructor(
 class StalePreviewException : IllegalStateException("账本已更新，请重新预览")
 
 internal val ledgerJson = Json { encodeDefaults = true }
+private val presentationRecord = RecordRef(RecordKind.PRESENTATION_SETTINGS, "ledger-presentation")
+
+/** 创建账本时确定的启动页是后续修改的比较起点。 */
+internal fun CompiledLedger.initialPresentationRecord(): Pair<RecordRef, JsonObject> {
+    val home = initialHomeSetting
+    val initial = if (settings[home.key] == home.value) mapOf(home.key to home.value) else emptyMap()
+    return presentationRecord to ledgerJson.encodeToJsonElement(presentationPreferences(initial)).jsonObject
+}
+
 internal fun subscriptionRecord(payload: String): Subscription = ledgerJson.decodeFromString(payload)
 internal fun bundleRecord(payload: JsonObject): Bundle = ledgerJson.decodeFromJsonElement(payload)
 internal fun bundleReceiptRecord(payload: JsonObject): BundleReceipt = ledgerJson.decodeFromJsonElement(payload)
@@ -171,7 +181,7 @@ internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
     if (backupPolicy != BackupPolicy()) put(RecordRef(RecordKind.BACKUP_SETTINGS, "ledger-backup"), ledgerJson.encodeToJsonElement(backupPolicy).jsonObject)
     if (reminderPolicy != ReminderPolicy()) put(RecordRef(RecordKind.REMINDER_SETTINGS, "ledger-reminder"), ledgerJson.encodeToJsonElement(reminderPolicy).jsonObject)
     if (businessSettings != BusinessSettings()) put(RecordRef(RecordKind.BUSINESS_SETTINGS, "ledger-business"), ledgerJson.encodeToJsonElement(businessSettings).jsonObject)
-    if (presentation != PresentationPreferences()) put(RecordRef(RecordKind.PRESENTATION_SETTINGS, "ledger-presentation"), ledgerJson.encodeToJsonElement(presentation).jsonObject)
+    put(presentationRecord, ledgerJson.encodeToJsonElement(presentation).jsonObject)
     bundleReceipts.forEach { (id, value) -> put(RecordRef(RecordKind.BUNDLE_RECEIPT, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
 }
 

@@ -75,6 +75,7 @@ class LedgerStoreTest {
         val music = subscription("音乐")
         val paid = payment(music)
         val saved = LedgerStore.openJournal(path, writer).use { ledger ->
+            assertTrue(ledger.history.first().single().changes.isEmpty())
             ledger.update("选择启动页面和业务时区") {
                 it.copy(presentation = it.presentation.copy(defaultPage = StartupPage.REPORTS.name),
                     businessSettings = it.businessSettings.copy(timezone = "Asia/Tokyo"))
@@ -82,6 +83,7 @@ class LedgerStoreTest {
             val settings = ledger.history.first().first()
             assertEquals(setOf(RecordKind.PRESENTATION_SETTINGS, RecordKind.BUSINESS_SETTINGS),
                 settings.changes.map { it.record.kind }.toSet())
+            assertEquals(ChangeKind.UPDATED, settings.changes.single { it.record.kind == RecordKind.PRESENTATION_SETTINGS }.kind)
             ledger.update("添加音乐和付款") {
                 it.copy(subscriptions = mapOf(music.id to music), payments = mapOf(paid.id to paid))
             }

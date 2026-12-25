@@ -379,8 +379,11 @@ internal fun HistoryDifference(difference: RecordDiff, names: Map<RecordRef, Str
         ChangeKind.UPDATED -> "修改"
         ChangeKind.DELETED -> "删除"
     }
+    val kind = difference.record.kind.title()
+    val name = recordName(difference, names)
+    val heading = if (name.isBlank() || name == kind) "$action$kind" else "$action$kind · $name"
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text("$action${difference.record.kind.title()} · ${recordName(difference, names)}", style = MaterialTheme.typography.titleSmall)
+        Text(heading, style = MaterialTheme.typography.titleSmall)
         for ((label, value) in fields) DetailLine(label, value)
     }
 }

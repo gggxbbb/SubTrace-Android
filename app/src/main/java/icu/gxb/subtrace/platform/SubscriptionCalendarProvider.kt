@@ -134,6 +134,7 @@ internal class SubscriptionCalendarProvider(context: Context, private val accoun
             }
         }
         for (entry in entries) {
+            val alerts = if (entry.muted) emptySet() else minutes
             val previous = live[entry.key]?.first()
             if (previous != null) {
                 retained += previous.id
@@ -142,7 +143,7 @@ internal class SubscriptionCalendarProvider(context: Context, private val accoun
                     changes += ContentProviderOperation.newUpdate(ContentUris.withAppendedId(events, previous.id))
                         .withValues(eventValues(calendar, entry, zone)).withExpectedCount(1).build()
                 }
-                val missing = minutes.toMutableSet()
+                val missing = alerts.toMutableSet()
                 for (reminder in existingReminders[previous.id].orEmpty()) {
                     if (reminder.method == Reminders.METHOD_ALERT && missing.remove(reminder.minutes)) continue
                     changes += ContentProviderOperation.newDelete(ContentUris.withAppendedId(reminders, reminder.id))
@@ -156,11 +157,11 @@ internal class SubscriptionCalendarProvider(context: Context, private val accoun
                     operations.addAll(chunk)
                 }
             } else {
-                if (operations.size + minutes.size + 1 > BATCH_SIZE) flush()
+                if (operations.size + alerts.size + 1 > BATCH_SIZE) flush()
                 val index = operations.size
                 operations += ContentProviderOperation.newInsert(events)
                     .withValues(eventValues(calendar, entry, zone)).build()
-                for (minute in minutes.sorted()) {
+                for (minute in alerts.sorted()) {
                     operations += reminderInsert(minute).withValueBackReference(Reminders.EVENT_ID, index).build()
                 }
             }

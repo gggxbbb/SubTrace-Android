@@ -78,9 +78,9 @@ class AdaptiveShowcaseTest {
             try {
                 ActivityScenario.launch(MainActivity::class.java).use { activity ->
                     val directory = compose.onNodeWithTag("subscription-directory")
-                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
-                    compose.onNode(hasClickAction() and hasText("近期")).performClick()
-                    compose.waitUntil(20_000) { compose.onAllNodesWithText("本月已记录实付", substring = true).fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("recent-agenda").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNode(hasClickAction() and hasText("近期")).assertIsSelected()
+                    compose.onNodeWithText("查看概览").assertIsDisplayed()
                     val dayReport = Reports.calculate(runBlocking { store.state.first() }, today, today + 1)
                     compose.onAllNodes(hasText("今日已记录摊销", substring = true) and
                         hasText(displayAmount(dayReport.totalAmortized, dayReport.baseCurrency), substring = true)).onFirst()
@@ -148,7 +148,7 @@ class AdaptiveShowcaseTest {
                     } else compose.onNodeWithTag("subscription-directory").assertDoesNotExist()
                     capture(profile, "detail")
                     compose.onNodeWithText("记一笔").performClick()
-                    compose.waitUntil(15_000) { compose.onAllNodesWithText("付款日期").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("服务开始日期").fetchSemanticsNodes().isNotEmpty() }
                     capture(profile, "payment")
                     compose.onNodeWithContentDescription("返回").performClick()
                     compose.waitUntil(15_000) { compose.onAllNodesWithText("记录").fetchSemanticsNodes().isNotEmpty() }

@@ -152,9 +152,11 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             else -> PaymentSource.MANUAL
         }
         val plan = ledger.plans.getValue(definition.plan)
+        val service = ledger.facts.facts.getValue(timeline.id).payload as ServiceRecord
         return Payment(timeline.id.value, timeline.subscription.value, payment?.on,
             definition.start, timeline.plannedEnd, amount, refundPayload?.let { money(it.amount, it.booking) }, source,
-            bundleId = purchase?.purchase?.value?.takeIf { purchase.bundle !in dissolved }, note = payload?.note.orEmpty(),
+            bundleId = purchase?.purchase?.value?.takeIf { purchase.bundle !in dissolved },
+            note = service.note.ifEmpty { payload?.note.orEmpty() },
             bundleWeight = member?.weight?.takeIf { showBundleEvidence }?.let { Money(it.value, "CNY") },
             bundleFixed = member?.fixed?.takeIf { showBundleEvidence }?.let { money(it, null) },
             confirmedRefundExcess = refundPayload?.confirmedExchangeDifference?.value,

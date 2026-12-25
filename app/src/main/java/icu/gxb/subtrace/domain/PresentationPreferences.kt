@@ -6,6 +6,8 @@ import java.time.LocalDate
 @Serializable
 enum class LedgerTheme { SYSTEM, LIGHT, DARK }
 
+enum class StartupPage { RECENT, SUBSCRIPTIONS, BUNDLES, REPORTS }
+
 @Serializable
 data class DirectoryPreferences(
     val cards: Boolean = false,
@@ -27,6 +29,8 @@ data class ReportPreferences(
     val customStartDay: Long? = null,
     val customEndDay: Long? = null,
 ) {
+    val validInterval: Boolean get() = customStartDay == null || customEndDay == null || customStartDay <= customEndDay
+
     init {
         require(period in setOf("MONTH", "YEAR", "CUSTOM")) { "报表期间设置无效" }
         customStartDay?.let(LocalDate::ofEpochDay)
@@ -39,8 +43,8 @@ data class PresentationPreferences(
     val theme: LedgerTheme = LedgerTheme.SYSTEM,
     val dynamicColors: Boolean = true,
     val directory: DirectoryPreferences = DirectoryPreferences(),
-    val defaultPage: String = "SUBSCRIPTIONS",
+    val defaultPage: String = StartupPage.RECENT.name,
     val reports: ReportPreferences = ReportPreferences(),
 ) {
-    init { require(defaultPage in setOf("SUBSCRIPTIONS", "BUNDLES", "REPORTS")) { "导航设置无效" } }
+    init { require(StartupPage.entries.any { it.name == defaultPage }) { "导航设置无效" } }
 }

@@ -38,6 +38,8 @@ import org.junit.Test
 
 class PaymentPlanNameTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @org.junit.Before fun openSubscriptions() = compose.openLibrary()
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val optionalName = "套餐名称（可留空）"
 

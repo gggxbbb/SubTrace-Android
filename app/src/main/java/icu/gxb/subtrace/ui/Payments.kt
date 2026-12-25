@@ -183,7 +183,7 @@ internal fun PaymentDetail(
         }
     }
     if (rechain) ConfirmDialog(
-            "顺延后续服务区间", "保留这笔付费的日期，将后续记录按顺序接续，每笔的服务天数保持一致。", "顺延", { rechain = false },
+            "顺延后续服务区间", "保留本条记录的日期，将后续记录按顺序接续，每笔的服务天数保持一致。", "顺延", { rechain = false },
         ) {
             actions.update("顺延付费服务区间 · ${subscription.name}") { current ->
                 val next = Billing.rechain(current, subscription.id, id)
@@ -401,7 +401,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         val recordedRefundDay = if (detailedRefunds) payment?.refundDay else refundDay.takeIf { refunded != null }
         if (payment != null && linkedBundle) return payment.copy(planName = savedPlan, refund = refunded,
             endDay = if (lifetime) selectedEnd else payment.endDay, refundDay = recordedRefundDay,
-            note = note.trim(), confirmedRefundExcess = confirmedExcess)
+            note = note, confirmedRefundExcess = confirmedExcess)
         val change = if (upgrading) {
             val method = requireNotNull(compensationMethod)
             PlanUpgrade(requireNotNull(selected).paymentId, previousPlan.trim(),
@@ -414,7 +414,7 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
         val cash = if (onlyExpiry || dayCredit && onlyCompensatedDuration && amount.isBlank()) null else actualCash()
         return Payment(entryId, subscription.id, cash?.paidDay, start, selectedEnd,
             cash?.booked,
-            refund = refunded, source = source, note = note.trim(), confirmedRefundExcess = confirmedExcess,
+            refund = refunded, source = source, note = note, confirmedRefundExcess = confirmedExcess,
             upgrade = change, planName = savedPlan,
             onlyExpiry = onlyExpiry, term = termUnit?.takeUnless { lifetime }?.let { ServiceTerm(it, termCount) }
                 ?: suggestedTerm?.let { ServiceTerm(it.unit.screenUnit(), it.count) },
@@ -442,11 +442,16 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                 "这期提醒已更新，请从订阅详情重新登记"
             }
         }, transform = preview::applyTo)
-    val liveRow = if (upgrading && currentDraft && sourceError == null && planError == null && endError == null &&
+    val earlyRenewal = payment == null && !upgrading && !lifetime && start > today && previousEnd != null && previousEnd > today
+    val liveRow = if ((upgrading || earlyRenewal) && currentDraft && sourceError == null && planError == null && endError == null &&
         moneyError == null && refundError == null && refundDateError == null && compensationError == null && referenceError == null && creditError == null && transferError == null) makeRow() else null
-    var livePrepared by remember(state, compiled, liveRow) { mutableStateOf<PreparedScreenChange?>(null) }
-    var liveError by remember(state, compiled, liveRow) { mutableStateOf<String?>(null) }
-    LaunchedEffect(state, compiled, liveRow) {
+    var livePrepared by remember(state, compiled, liveRow, today) { mutableStateOf<PreparedScreenChange?>(null) }
+    var liveError by remember(state, compiled, liveRow, today) { mutableStateOf<String?>(null) }
+    var renewalSummary by remember(state, compiled, liveRow, today) { mutableStateOf(emptyList<Pair<String, String>>()) }
+    suspend fun renewalPreview(prepared: PreparedScreenChange) = withContext(Dispatchers.Default) {
+        renewalDailySummary(prepared.preview.result, entryId, today)
+    }
+    LaunchedEffect(state, compiled, liveRow, today) {
         if (liveRow != null && liveRow != payment) {
             delay(180)
             liveError = try {
@@ -454,7 +459,9 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     val draft = withContext(Dispatchers.Default) {
                         state.previewPlanChange(subscription.id, liveRow.id) { it.savePayment(liveRow, payment, planNameEdited) }
                     }
-                    livePrepared = prepare(draft)
+                    val prepared = prepare(draft)
+                    if (earlyRenewal && prepared != null) renewalSummary = renewalPreview(prepared)
+                    livePrepared = prepared
                 }
             } catch (error: StalePreviewException) {
                 error.message
@@ -552,7 +559,8 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                     }
                 },
                 dates = {
-                    PaymentServiceDates(paidDay ?: paymentDate.takeUnless { lifetime && amount.isBlank() },
+                    val recordsCash = amount.isNotBlank() || cashMode == CashEntryMode.PENDING || cashMode == CashEntryMode.USER_UNKNOWN
+                    PaymentServiceDates(paymentDate.takeIf { recordsCash && !onlyExpiry && !(dayCredit && onlyCompensatedDuration && amount.isBlank()) },
                         start.takeUnless { onlyExpiry }, selectedEnd, lifetime, termUnit, endError.takeIf { submitted }, errors.field("end"),
                         choosePaidDay = { paidDay = it }, chooseStart = { startOverride = it },
                         chooseEnd = { endOverride = it; if (!lifetime) { termUnit = null; termCount = 1 } },
@@ -567,6 +575,10 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                         { cashMode = it; if (it != CashEntryMode.PENDING) pendingReminder = null }, { pendingReminder = it })
                 },
             )
+            if (earlyRenewal && (renewalSummary.isNotEmpty() || liveError != null)) FormGroup {
+                for ((label, value) in renewalSummary) DetailLine(label, value)
+                liveError?.let { SubscriptionFieldError(it) }
+            }
             if (upgrading) FormGroup("折算补偿") {
                 Column(errors.field("compensation"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SelectField<UpgradeCompensationMethod?>("折算补偿方式", compensationMethod,
@@ -689,7 +701,9 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
             val prepared = shown ?: prepare(draft)
             if (prepared == null) { back(); return@run }
             if (draft.requiresReview || prepared.preview.warnings.isNotEmpty() || manualTransfers || (payment?.amount != null && row.amount == null) || (upgrading && shown == null)) {
-                val details = (listOf(prepared.describeEntries(draft.affectedPaymentIds + row.id)) + prepared.preview.warnings.map { it.message })
+                val daily = if (earlyRenewal && shown == null) renewalPreview(prepared) else renewalSummary
+                val details = (listOf(prepared.describeEntries(draft.affectedPaymentIds + row.id)) +
+                    daily.map { (label, value) -> "$label $value" } + prepared.preview.warnings.map { it.message })
                     .filter(String::isNotBlank).joinToString("\n")
                 actions.formReviews[entryId] = prepared to details
                 awaitingReview = true

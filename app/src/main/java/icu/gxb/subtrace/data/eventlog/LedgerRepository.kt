@@ -69,7 +69,8 @@ internal class LedgerRepository(
             }
             if (inspection.head == null) {
                 val revision = revision(inspection, "创建账本", LocalDate.now(clock), listOf(
-                    LedgerEventCodec.encode(LedgerId(newId()), LedgerEventPayload.LedgerInit(CurrencyCode("CNY"), "Asia/Shanghai"))
+                    LedgerEventCodec.encode(LedgerId(newId()), LedgerEventPayload.LedgerInit(CurrencyCode("CNY"), "Asia/Shanghai")),
+                    LedgerEventCodec.encode(LedgerId(newId()), initialHomeSetting),
                 ))
                 inspection = journal.append(JournalTransaction(newId(), null, revision.header.id, listOf(revision)))
             }

@@ -1,21 +1,17 @@
 package icu.gxb.subtrace.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
@@ -28,17 +24,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -50,73 +45,81 @@ private const val week = "一二三四五六日"
 
 @Composable
 internal fun AgendaCalendar(
-    today: Long, days: Map<Long, List<AgendaItem>>, selection: Long?, split: Boolean, select: (Long?) -> Unit,
+    today: Long, days: Map<Long, List<AgendaItem>>, selection: Long?, monthFilter: Long?, split: Boolean,
+    browseMonth: (Long) -> Unit, select: (Long?) -> Unit,
 ) {
-    var expanded by rememberSaveable(split) { mutableStateOf(split) }
-    var anchor by rememberSaveable(today) { mutableLongStateOf(today) }
+    val anchor = selection ?: monthFilter ?: today
     val month = LocalDate.ofEpochDay(anchor).withDayOfMonth(1)
-    val startMonth = LocalDate.ofEpochDay(minOf(today - 7, days.keys.firstOrNull() ?: today)).withDayOfMonth(1)
-    val endMonth = LocalDate.ofEpochDay(maxOf(today + 30, days.keys.lastOrNull() ?: today)).withDayOfMonth(1)
-    val first = startMonth.toEpochDay()
-    val last = endMonth.plusMonths(1).toEpochDay() - 1
-    val strip = rememberLazyListState(initialFirstVisibleItemIndex = (today - first).toInt())
-    val visibleMonth by remember(strip, first) {
-        derivedStateOf { LocalDate.ofEpochDay(first + strip.firstVisibleItemIndex).withDayOfMonth(1) }
-    }
-    val shown = if (expanded) month else visibleMonth
+    val startMonth = LocalDate.ofEpochDay(minOf(today - 7, days.keys.minOrNull() ?: today)).withDayOfMonth(1)
+    val endMonth = LocalDate.ofEpochDay(maxOf(today + 30, days.keys.maxOrNull() ?: today)).withDayOfMonth(1)
+    val first = month.toEpochDay()
+    val last = month.plusMonths(1).toEpochDay() - 1
+    var anchorDay by rememberSaveable(anchor, selection, monthFilter) { mutableLongStateOf(anchor) }
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = {
-                if (!expanded) anchor = shown.toEpochDay()
-                else if (month != visibleMonth) strip.requestScrollToItem((month.toEpochDay() - first).toInt())
-                expanded = !expanded
-            }) {
-                Text("${shown.year} 年 ${shown.monthValue} 月", style = MaterialTheme.typography.titleMedium)
-                DisclosureArrow(expanded)
-            }
-            Spacer(Modifier.weight(1f))
-            if (expanded) {
-                IconButton(onClick = { anchor = month.minusMonths(1).toEpochDay() }, enabled = month > startMonth) {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "上个月")
-                }
-                IconButton(onClick = { anchor = month.plusMonths(1).toEpochDay() }, enabled = month < endMonth) {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "下个月")
-                }
-            }
-        }
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val width = maxOf(maxWidth / 7, 48.dp, 30.dp * scale)
-            val cell: @Composable (Long, Boolean) -> Unit = { day, weekday ->
-                DayCell(day, today, selection == day, days[day].orEmpty().size, weekday, Modifier.width(width)) {
-                    select(day.takeUnless { it == selection })
-                    if (expanded && !split) {
-                        strip.requestScrollToItem((day - first).toInt())
-                        expanded = false
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp).testTag("agenda-calendar")) {
+        val cellWidth = maxOf(48.dp, 30.dp * scale)
+        val fitsMonth = maxWidth >= cellWidth * 7
+        var expanded by rememberSaveable(split, fitsMonth) { mutableStateOf(fitsMonth) }
+        val capacity = ((maxWidth - 96.dp) / cellWidth).toInt().coerceIn(1, 7)
+        val startDay = minOf(anchorDay, last - capacity + 1).coerceAtLeast(first)
+        Column {
+            FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { browseMonth(month.minusMonths(1).toEpochDay()) }, enabled = month > startMonth) {
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "上个月")
+                    }
+                    TextButton(onClick = {
+                        if (fitsMonth) expanded = !expanded
+                        else browseMonth(first)
+                    }) {
+                        Text("${month.year} 年 ${month.monthValue} 月", style = MaterialTheme.typography.titleMedium)
+                        if (fitsMonth) DisclosureArrow(expanded)
+                    }
+                    IconButton(onClick = { browseMonth(month.plusMonths(1).toEpochDay()) }, enabled = month < endMonth) {
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "下个月")
                     }
                 }
+                TextButton(onClick = {
+                    anchorDay = today
+                    select(today)
+                }) {
+                    Text("今天")
+                }
             }
-            if (expanded) {
+            val cell: @Composable (Long, Boolean, Modifier) -> Unit = { day, weekday, modifier ->
+                DayCell(day, today, selection == day, days[day].orEmpty().size, weekday, modifier) {
+                    select(day.takeUnless { it == selection })
+                    if (expanded && !split) expanded = false
+                }
+            }
+            if (expanded && fitsMonth) {
                 val padding = month.dayOfWeek.value - 1
-                Column(Modifier.horizontalScroll(rememberScrollState())) {
-                    Row {
-                        for (day in week) Box(Modifier.width(width).padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                Column {
+                    Row(Modifier.fillMaxWidth()) {
+                        for (day in week) Box(Modifier.weight(1f).padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
                             Text(day.toString(), style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     for (row in 0 until (padding + month.lengthOfMonth() + 6) / 7) {
-                        Row {
+                        Row(Modifier.fillMaxWidth()) {
                             for (column in 0..6) {
                                 val offset = row * 7 + column - padding
-                                if (offset in 0 until month.lengthOfMonth()) cell(month.toEpochDay() + offset, false)
-                                else Spacer(Modifier.width(width))
+                                if (offset in 0 until month.lengthOfMonth()) cell(first + offset, false, Modifier.weight(1f))
+                                else Spacer(Modifier.weight(1f))
                             }
                         }
                     }
                 }
             } else {
-                LazyRow(state = strip) {
-                    items((last - first + 1).toInt(), key = { first + it }) { cell(first + it, true) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { anchorDay = maxOf(first, startDay - capacity) }, enabled = startDay > first) {
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "上一页日期")
+                    }
+                    repeat(capacity) { cell(startDay + it, true, Modifier.weight(1f)) }
+                    IconButton(onClick = { anchorDay = startDay + capacity }, enabled = startDay + capacity <= last) {
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "下一页日期")
+                    }
                 }
             }
         }

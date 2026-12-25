@@ -4,7 +4,10 @@ import icu.gxb.subtrace.domain.DirectoryPreferences
 import icu.gxb.subtrace.domain.LedgerTheme
 import icu.gxb.subtrace.domain.PresentationPreferences
 import icu.gxb.subtrace.domain.ReportPreferences
+import icu.gxb.subtrace.domain.StartupPage
 import java.time.LocalDate
+
+internal val initialHomeSetting = SettingSet("navigation.home", SettingValue.TextValue(PresentationPreferences().defaultPage))
 
 internal fun PresentationPreferences.settings(): Map<String, SettingValue> = mapOf(
     "appearance.theme" to SettingValue.TextValue(theme.name),
@@ -22,7 +25,8 @@ internal fun PresentationPreferences.settings(): Map<String, SettingValue> = map
 )
 
 internal fun presentationPreferences(settings: Map<String, SettingValue>): PresentationPreferences {
-    val defaults = PresentationPreferences().settings()
+    // 旧账本沿用「订阅」时没有保存启动页。新账本在创建时明确写入选择。
+    val defaults = PresentationPreferences(defaultPage = StartupPage.SUBSCRIPTIONS.name).settings()
     fun text(key: String): String {
         val value = settings[key] ?: defaults.getValue(key)
         require(value is SettingValue.TextValue) { "账本偏好类型无效：$key" }

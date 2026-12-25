@@ -36,6 +36,7 @@ private fun deliveryTag(ledgerId: String, subscriptionId: String, slot: String, 
         .appendPath(slot).appendPath(day.toString()).appendPath(offset.toString()).build().toString()
 
 internal const val EXTRA_REMINDER_TOKEN = "icu.gxb.subtrace.extra.REMINDER_TOKEN"
+internal const val EXTRA_REMINDER_LEDGER = "icu.gxb.subtrace.extra.REMINDER_LEDGER"
 
 @Serializable
 internal data class ReminderNotificationBinding(val tag: String, val members: Map<String, ReminderCard>)
@@ -170,6 +171,7 @@ private fun reminderNotification(context: Context, token: String, binding: Remin
     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     if (card == null) {
         destination.action = RenewalReminders.OPEN_RECENT
+        destination.putExtra(EXTRA_REMINDER_LEDGER, cards.first().proof.ledgerId)
     } else {
         destination.putExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID, card.subscriptionId)
             .putExtra(RenewalReminders.EXTRA_RENEWAL_DAY, card.proof.day)

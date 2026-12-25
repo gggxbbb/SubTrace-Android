@@ -11,8 +11,10 @@
     <string name="reminder_snooze">稍后提醒</string>
     <string name="reminder_close_period">本期不再提醒</string>
     <string name="reminder_confirm_close">关闭本期提醒</string>
+    <string name="reminder_cancel">取消</string>
     <string name="reminder_snooze_half_hour">30 分钟后</string>
     <string name="reminder_snooze_two_hours">2 小时后</string>
     <string name="reminder_snooze_tonight">今晚</string>
+    <string name="reminder_snooze_after_quiet">静默时段结束后</string>
     <string name="reminder_changed">提醒已更新，请查看近期日程</string>
 </resources>

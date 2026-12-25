@@ -28,12 +28,12 @@ class LedgerBenchmark(private val profile: BaselineProfileMode) {
 
     @Test fun startup() = benchmark.measureRepeated(
         packageName = APP,
-        metrics = listOf(StartupTimingMetric(), journeyMetric("OpenDirectory")),
+        metrics = listOf(StartupTimingMetric(), journeyMetric("OpenRecent")),
         compilationMode = compilation,
         startupMode = StartupMode.COLD,
         iterations = 5,
         setupBlock = { pressHome() },
-    ) { traceJourney("OpenDirectory") { openDirectory() } }
+    ) { traceJourney("OpenRecent") { openRecent() } }
 
     @Test fun entry() = measureScreen("OpenEntry", { openSubscription() }, { openEntry() })
 
@@ -47,7 +47,7 @@ class LedgerBenchmark(private val profile: BaselineProfileMode) {
         iterations = 5,
         setupBlock = {
             killProcess()
-            openDirectory()
+            openRecent()
             prepareScreen()
         },
     ) { traceJourney(name) { open() } }

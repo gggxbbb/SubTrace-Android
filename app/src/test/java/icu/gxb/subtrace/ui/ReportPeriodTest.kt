@@ -21,6 +21,22 @@ class ReportPeriodTest {
     @get:Rule val folder = TemporaryFolder(File("build/report-period-tests").apply { mkdirs() })
     private fun day(value: String) = LocalDate.parse(value).toEpochDay()
 
+    @Test fun cashAndAmortizationCompareTheirOwnPriorAmounts() = runBlocking {
+        val today = day("2026-12-25")
+        val start = day("2026-12-01")
+        val prior = day("2026-11-01")
+        val owner = Subscription(newId(), "预付", startDay = prior)
+        val rows = listOf(
+            Payment(newId(), owner.id, prior, prior, start, Money("30", "CNY")),
+            Payment(newId(), owner.id, start, start, start + 120, Money("60", "CNY")),
+        )
+        val ledger = LedgerState(subscriptions = mapOf(owner.id to owner), payments = rows.associateBy(Payment::id))
+        val month = reportRange(ReportPeriod.MONTH, today, today, today).through(today)
+        val page = ReportRequest(compileScreenFixture(folder.root, ledger, today), ReportPeriod.MONTH, month, today).calculate()
+        assertEquals(0, requireNotNull(page.difference).compareTo("-0.5".toBigDecimal()))
+        assertEquals(0, requireNotNull(page.paidDifference).compareTo("1".toBigDecimal()))
+    }
+
     @Test
     fun currentMonthEndsTodayAndComparesTheSameDatesInPreviousMonth() {
         val today = day("2026-12-02")

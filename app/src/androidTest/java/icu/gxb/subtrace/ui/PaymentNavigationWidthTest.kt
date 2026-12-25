@@ -57,6 +57,7 @@ class PaymentNavigationWidthTest(private val animationScale: Float) {
     fun paymentUpgradeAndDiscardKeepContentAlignedWithTheDirectory() {
         val context = compose.activity
         assumeTrue(context.resources.configuration.screenWidthDp < 600)
+        compose.openLibrary()
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         val imeSetting = device.executeShellCommand("settings get secure show_ime_with_hard_keyboard").trim()
         val today = BeijingCalendar.today()

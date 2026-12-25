@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
@@ -71,6 +72,7 @@ class SubscriptionFlowTest {
             previousDirectory = store.awaitState().presentation.directory
             store.update("初始化订阅列表验收偏好") { it.copy(presentation = it.presentation.copy(directory = DirectoryPreferences())) }
         }
+        compose.openLibrary()
     }
 
     @After fun restoreDirectoryPreferences() = runBlocking {
@@ -266,6 +268,45 @@ class SubscriptionFlowTest {
     }
 
     @Test
+    fun hiddenReminderDraftReturnsWithValidationAndLifetimeSavesWithoutIt() {
+        val name = "终身订阅 ${newId().take(8)}"
+        waitForDirectory()
+        clickDescription("新建订阅")
+        enterText("订阅名称", name)
+        clickText("一个月")
+        clickText("到期提醒")
+        val days = hasText("自定义提醒天数") and hasSetTextAction()
+        compose.onNode(days).performScrollTo().performTextReplacement("7,3,0,")
+        clickText("终身订阅")
+        compose.onNode(days).assertDoesNotExist()
+        clickText("终身订阅")
+        compose.onNode(days and hasText("7,3,0,")).assertExists()
+        clickText("保存")
+        waitFor("提醒天数须为大于或等于 0 的整数")
+        compose.reviewCapture("reminder-error")
+        clickText("终身订阅")
+        compose.onNode(days).assertDoesNotExist()
+        clickText("保存")
+        waitForDirectory()
+        LedgerStore.open(compose.activity).use { store ->
+            val state = runBlocking { store.awaitState() }
+            val owner = state.subscriptions.values.single { it.name == name }
+            try {
+                assertTrue(owner.remindDays.isEmpty())
+                assertTrue(state.payments.values.single { it.subscriptionId == owner.id }.lifetime)
+                compose.reviewCapture("lifetime")
+            } finally {
+                runBlocking {
+                    store.update("清理终身提醒验收记录") { ledger ->
+                        ledger.copy(subscriptions = ledger.subscriptions - owner.id,
+                            payments = ledger.payments.filterValues { it.subscriptionId != owner.id })
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun dirtySubscriptionGuardsToolbarAndSystemBackAcrossRecreation() {
         waitForDirectory()
         compose.onNodeWithContentDescription("新建订阅").performClick()
@@ -289,6 +330,152 @@ class SubscriptionFlowTest {
 
     private fun waitForDirectory() {
         compose.waitUntil(35_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun quickExpiryRespectsPlanSearchCategoryAndOriginalStatus() {
+        val day = BeijingCalendar.today()
+        val target = Subscription(newId(), "年度视频会员", startDay = day, remindDays = emptyList())
+        val distant = target.copy(id = newId(), name = "音乐会员")
+        val grouped = target.copy(id = newId(), name = "听书会员", category = "音频")
+        val other = target.copy(id = newId(), name = "云盘会员")
+        val owners = listOf(target, distant, grouped, other).associateBy { it.id }
+        val records = owners.values.map { owner ->
+            Payment(newId(), owner.id, day, day, day + if (owner == distant) 45 else 7, Money("35", "CNY"),
+                planName = if (owner == other) "Personal" else "Release Lite")
+        }.associateBy { it.id }
+        LedgerStore.open(compose.activity).use { store ->
+            runBlocking { store.update("登记订阅清单检索验收数据") {
+                it.copy(subscriptions = it.subscriptions + owners, payments = it.payments + records)
+            } }
+            try {
+                val directory = compose.onNodeWithTag("subscription-directory")
+                val search = hasText("搜索订阅") and hasSetTextAction()
+                visibleNode("搜索订阅", search).performTextReplacement("release")
+                waitFor("14 天内到期 2")
+                clickDescription("筛选与排序")
+                clickText("状态")
+                clickText("今日有效")
+                clickText("分类")
+                clickText("未分类")
+                clickText("名称")
+                clickText("完成")
+                val due = "14 天内到期 1"
+                val active = DirectoryPreferences(filter = "ACTIVE", categoryId = UNCATEGORIZED, sort = "NAME")
+                fun checkFilter(expected: DirectoryPreferences) {
+                    compose.waitUntil(15_000) { runBlocking { store.awaitState() }.presentation.directory == expected }
+                    compose.onNode(search).assert(hasText("release"))
+                }
+                checkFilter(active)
+                compose.reviewCapture("before-quick-filter")
+                clickText(due)
+                checkFilter(active.copy(filter = "DUE"))
+                val entry = hasText(target.name) and hasClickAction()
+                directory.performScrollToNode(entry)
+                compose.onNode(entry).assertIsDisplayed().assert(hasText("Release Lite", substring = true))
+                    .assert(hasText(dateText(day + 7), substring = true))
+                for (excluded in listOf(distant, grouped, other)) compose.onNodeWithText(excluded.name).assertDoesNotExist()
+                compose.reviewCapture("filtered-list")
+                directory.performScrollToNode(search)
+                clickText(due)
+                checkFilter(active)
+                directory.performScrollToNode(hasText(distant.name))
+                compose.onNodeWithText(distant.name).assertIsDisplayed()
+                directory.performScrollToNode(search)
+                compose.onNode(search).performTextReplacement("NoSuchPlan")
+                compose.onNode(search).performImeAction()
+                waitFor("14 天内到期 0")
+                waitFor("没有符合条件的订阅")
+                compose.reviewCapture("no-match")
+                clickText("清除筛选")
+                directory.performScrollToNode(hasText(other.name))
+                compose.onNodeWithText(other.name).assertIsDisplayed()
+            } finally {
+                runBlocking { store.update("移除订阅清单检索验收数据") {
+                    it.copy(subscriptions = it.subscriptions - owners.keys, payments = it.payments - records.keys)
+                } }
+            }
+        }
+    }
+
+    @Test
+    fun cancellationIsLocalAndArchivedOnlyDirectoryLinksToRecords() {
+        val owner = Subscription(newId(), "影院会员", startDay = BeijingCalendar.today(), remindDays = emptyList())
+        LedgerStore.open(compose.activity).use { store ->
+            org.junit.Assume.assumeTrue(runBlocking { store.awaitState() }.subscriptions.isEmpty())
+            runBlocking { store.update("登记归档验收会员") { it.copy(subscriptions = mapOf(owner.id to owner)) } }
+            try {
+                clickText(owner.name)
+                clickText("资料")
+                waitFor("仅更改本机记录，需另行向商户退订")
+                compose.reviewCapture("cancel-hint")
+                clickText("标记已取消")
+                waitFor("已在本机标记取消")
+                assertEquals(SubscriptionStatus.CANCELLED, runBlocking { store.awaitState() }.subscriptions.getValue(owner.id).status)
+                compose.reviewCapture("cancelled")
+                clickText("归档")
+                waitFor("已归档订阅")
+                goBack()
+                waitFor("全部订阅均已归档")
+                compose.onNodeWithText("清除筛选").assertDoesNotExist()
+                compose.reviewCapture("archived-only")
+                clickText("查看已归档")
+                waitFor(owner.name)
+                compose.onNodeWithText(owner.name).assert(hasText("已归档", substring = true))
+                compose.reviewCapture("archived-record")
+            } finally {
+                runBlocking { store.update("移除归档验收会员") { it.copy(subscriptions = it.subscriptions - owner.id) } }
+            }
+        }
+    }
+
+    @Test
+    fun unknownFreeAndPartlyPricedPeriodsHaveDistinctDailyLabels() {
+        val day = BeijingCalendar.today()
+        val owner = Subscription(newId(), "日期会员", startDay = day, remindDays = emptyList())
+        val expiry = Payment(newId(), owner.id, null, day, day + 45, onlyExpiry = true)
+        val prepaid = Payment(newId(), owner.id, day, day + 45, day + 50, Money("50", "CNY"))
+        LedgerStore.open(compose.activity).use { store ->
+            org.junit.Assume.assumeTrue(runBlocking { store.awaitState() }.subscriptions.isEmpty())
+            runBlocking { store.update("记录到期日并保留未知费用") {
+                it.copy(subscriptions = it.subscriptions + (owner.id to owner), payments = it.payments + (expiry.id to expiry))
+            } }
+            try {
+                waitFor(owner.name)
+                clickText("近期")
+                clickText("查看概览")
+                waitFor("日均未知")
+                compose.onNodeWithText("近 1 天支出趋势").assertDoesNotExist()
+                compose.onNodeWithText("实付").assert(hasText("无记录"))
+                compose.onNodeWithText("摊销").assert(hasText("金额未知"))
+                compose.reviewCapture("unknown")
+                clickText("报表")
+                clickText("实付")
+                waitFor("本区间没有实付记录")
+                compose.reviewCapture("no-payment")
+                clickText("订阅")
+                clickText(owner.name)
+                waitFor("日均未知")
+                waitFor("45 天")
+                compose.reviewCapture("daily-unknown")
+                runBlocking { store.update("登记下期预购") {
+                    it.copy(payments = it.payments + (prepaid.id to prepaid))
+                } }
+                waitFor("已知 ¥1.00 / 天 · 1 项金额未知")
+                compose.reviewCapture("daily-mixed")
+                val free = expiry.copy(onlyExpiry = false, paidDay = day, amount = Money("0", "CNY"))
+                runBlocking { store.update("确认免费服务并移除预购") {
+                    it.copy(payments = it.payments - prepaid.id + (free.id to free))
+                } }
+                waitFor("¥0.00 / 天")
+                compose.reviewCapture("daily-free")
+            } finally {
+                runBlocking { store.update("清理日均验收数据") { state ->
+                    state.copy(subscriptions = state.subscriptions - owner.id,
+                        payments = state.payments.filterValues { it.subscriptionId != owner.id })
+                } }
+            }
+        }
     }
 
     @Test
@@ -405,12 +592,16 @@ class SubscriptionFlowTest {
     @Test
     fun emptyAmountKeepsOneDateRecordWithoutCash() {
         val name = "到期日 ${UUID.randomUUID().toString().take(8)}"
+        val day = BeijingCalendar.today()
+        val initial = runBlocking { LedgerStore.open(compose.activity).use { store ->
+            val compiled = store.awaitCompiled()
+            compiled.cash.size to recentAgenda(compiled, day).overview.activeCount
+        } }
         compose.waitUntil(35_000) { compose.onAllNodesWithContentDescription("新建订阅").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("新建订阅").performClick()
         enterText("订阅名称", name)
         compose.onNodeWithText("跟踪方式").assertDoesNotExist()
         compose.onNodeWithText("付款日期").assertDoesNotExist()
-        val day = BeijingCalendar.today()
         clickText("到期日")
         clickText("确定")
         compose.onNodeWithText("保存").assertIsDisplayed().performClick()
@@ -425,17 +616,91 @@ class SubscriptionFlowTest {
                 assertTrue(entry.onlyExpiry)
                 assertEquals(null, entry.amount)
                 assertEquals(listOf(7, 3, 0), stored.remindDays)
+                val compiled = runBlocking { store.awaitCompiled() }
+                val current = recentAgenda(compiled, day)
+                assertEquals(initial, compiled.cash.size to current.overview.activeCount)
+                assertTrue(current.days.getValue(day).any { it.subscription.id == stored.id })
+                clickDescription("筛选与排序")
+                clickText("状态")
+                clickText("已到期")
+                clickText("到期日")
+                clickText("完成")
                 val row = hasText(name) and hasClickAction() and !hasSetTextAction()
                 compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                compose.onNode(row and hasText("今天已到期", substring = true)).assertIsDisplayed()
+                compose.reviewCapture("expired")
                 visibleNode(name, row).performClick()
                 waitFor("${dateText(day)} 到期")
                 waitFor("记一笔")
                 compose.onNodeWithTag("subscription-date-progress").assertDoesNotExist()
                 compose.onNodeWithText("已记录实付").assertDoesNotExist()
                 compose.onNodeWithText("待补金额").assertDoesNotExist()
+                compose.reviewCapture("expiry-detail")
+                goBack()
+                clickText("近期")
+                clickText("今天")
+                val agenda = compose.onNodeWithTag("recent-agenda")
+                agenda.performScrollToNode(hasText(name))
+                compose.onNodeWithText("当日日程").assertIsDisplayed()
+                compose.reviewCapture("expiry-agenda")
             } finally {
                 runBlocking { store.update("移除日期订阅") { it.copy(subscriptions = it.subscriptions - stored.id,
                     payments = it.payments.filterValues { entry -> entry.subscriptionId != stored.id }) } }
+            }
+        }
+    }
+
+    @Test
+    fun serviceNotesSurviveReopeningAndCorrectionWithoutCash() {
+        val day = BeijingCalendar.today()
+        val owner = Subscription(newId(), "赠送时长验收", startDay = day - 10, remindDays = emptyList())
+        val first = Payment(newId(), owner.id, day - 10, day - 10, day + 3, Money("13", "CNY"), note = "原始付款")
+        LedgerStore.open(compose.activity).use { store ->
+            runBlocking { store.update("登记赠送时长验收会员") { state ->
+                state.copy(subscriptions = state.subscriptions + (owner.id to owner), payments = state.payments + (first.id to first))
+            } }
+            try {
+                val initial = runBlocking { store.awaitCompiled() }.cash
+                val row = hasText(owner.name) and hasClickAction()
+                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                compose.onNode(row).performClick()
+                clickText("记一笔")
+                compose.onNodeWithText("付款日期").assertDoesNotExist()
+                clickText("一个月")
+                clickText("更多信息")
+                enterText("备注", "BonusMonth")
+                compose.reviewCapture("service-input")
+                clickText("保存")
+                waitFor("记一笔")
+                dismissServiceSaveFeedback()
+                val entry = runBlocking { store.awaitState() }.payments.values.single { it.subscriptionId == owner.id && it.id != first.id }
+                assertEquals("BonusMonth", entry.note)
+                assertEquals(null, entry.paidDay)
+                assertEquals(initial, runBlocking { store.awaitCompiled() }.cash)
+                compose.activityRule.scenario.recreate()
+                clickText("记录")
+                clickText(servicePeriodText(entry.startDay, entry.endDay))
+                waitFor(entry.note)
+                compose.reviewCapture("service-detail")
+                clickText("编辑记录")
+                compose.onNodeWithText("付款日期").assertDoesNotExist()
+                clickText("更多信息")
+                val note = hasText("备注") and hasSetTextAction()
+                compose.onNode(note and hasText(entry.note)).performScrollTo().performTextReplacement("BonusMonth  赠送一个月")
+                clickText("保存")
+                compose.waitUntil(20_000) {
+                    compose.onAllNodes(hasText("确认保存") or hasText("编辑记录")).fetchSemanticsNodes().isNotEmpty()
+                }
+                if (compose.onAllNodes(hasText("确认保存")).fetchSemanticsNodes().isNotEmpty()) clickText("确认保存")
+                waitFor("BonusMonth  赠送一个月")
+                compose.reviewCapture("service-edited")
+                assertEquals("BonusMonth  赠送一个月", runBlocking { store.awaitState() }.payments.getValue(entry.id).note)
+                assertEquals(initial, runBlocking { store.awaitCompiled() }.cash)
+            } finally {
+                runBlocking { store.update("清理赠送时长验收会员") { state ->
+                    state.copy(subscriptions = state.subscriptions - owner.id,
+                        payments = state.payments.filterValues { it.subscriptionId != owner.id })
+                } }
             }
         }
     }
@@ -528,6 +793,50 @@ class SubscriptionFlowTest {
             LedgerStore.open(context).use { store ->
                 val restored = store.state.first().subscriptions.values.single { it.name == name }
                 assertEquals(SubscriptionStatus.ACTIVE, restored.status)
+            }
+        }
+    }
+
+    @Test
+    fun earlyRenewalPreviewsAllDailyAmountsWithoutChangingHistory() {
+        val day = BeijingCalendar.today()
+        val owner = Subscription(newId(), "年卡续费", startDay = day - 243, remindDays = emptyList())
+        val first = Payment(newId(), owner.id, day - 243, day - 243, day + 122, Money("300", "CNY"))
+        LedgerStore.open(compose.activity).use { store ->
+            runBlocking { store.update("登记原年度会员") {
+                it.copy(subscriptions = it.subscriptions + (owner.id to owner), payments = it.payments + (first.id to first))
+            } }
+            fun priorCost() = runBlocking {
+                icu.gxb.subtrace.data.eventlog.LedgerQueries(store.awaitCompiled()).report(day - 243, day).amortized
+            }
+            try {
+                val before = runBlocking { store.snapshot.first() }
+                val history = priorCost()
+                clickText(owner.name)
+                clickText("记一笔")
+                clickText("一年")
+                waitFor("合并剩余日均")
+                compose.onNodeWithText("下期日均").assert(hasText("日均未知"))
+                compose.onNodeWithText("合并剩余日均").assert(hasText("1 项金额未知", substring = true))
+                compose.reviewCapture("renewal-unknown")
+                enterText("本次实付（可留空）", "150")
+                val combined = hasText("合并剩余日均") and hasText("¥0.51 / 天")
+                visibleNode("合并剩余日均", combined).performScrollTo()
+                compose.onNodeWithText("本期日均").assert(hasText("¥0.82 / 天"))
+                compose.onNodeWithText("下期日均").assert(hasText("¥0.41 / 天"))
+                assertEquals(before, runBlocking { store.snapshot.first() })
+                compose.reviewCapture("renewal-cost")
+                clickText("保存")
+                waitFor("记一笔")
+                assertEquals(history, priorCost())
+                waitFor("已购权益剩余日均")
+                compose.onNodeWithText("已购权益剩余日均").assert(hasText("¥0.51 / 天"))
+                compose.reviewCapture("renewal-saved")
+            } finally {
+                runBlocking { store.update("清理年度续费验收记录") { state ->
+                    state.copy(subscriptions = state.subscriptions - owner.id,
+                        payments = state.payments.filterValues { it.subscriptionId != owner.id })
+                } }
             }
         }
     }

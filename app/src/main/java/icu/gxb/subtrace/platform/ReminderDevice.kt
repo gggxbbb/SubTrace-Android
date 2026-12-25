@@ -90,12 +90,14 @@ internal object ReminderDevice {
         return book.responses.filterValues { it.closed }.keys
     }
 
-    fun pending(context: Context, ledgerId: String): List<ReminderCard> {
+    fun pending(context: Context, ledgerId: String): List<ReminderCard> = pendingEntries(context, ledgerId).map { it.card }
+
+    fun pendingEntries(context: Context, ledgerId: String): List<ReminderEntry> {
         val saved = prefs(context)
         if (saved.getBoolean(DIRTY, false)) return emptyList()
         val book = saved.book()?.takeIf { it.plan.ledgerId == ledgerId } ?: return emptyList()
         val now = System.currentTimeMillis()
-        return book.plan.entries.filter { it.until > now && it.card.key in book.pending }.map { it.card }
+        return book.plan.entries.filter { it.until > now && it.card.key in book.pending }
     }
 
     fun status(context: Context): ReminderHealth = with(prefs(context)) {
@@ -195,8 +197,8 @@ internal object ReminderDevice {
             ReminderAction.DISMISS -> previous.copy(dismissed = true)
             ReminderAction.CLOSE -> previous.copy(closed = true, snooze = null, tag = null)
             else -> {
-                val at = options(context).snoozeAt(action, now)?.toInstant()?.toEpochMilli() ?: return false
-                if (at >= entry.until) return false
+                val at = options(context).snoozeChoices(entry.until, now).singleOrNull { it.action == action }
+                    ?.at?.toInstant()?.toEpochMilli() ?: return false
                 previous.copy(snooze = at, tag = null)
             }
         }

@@ -128,7 +128,8 @@ internal fun EmptyPage(
     onAction: (() -> Unit)? = null,
 ) {
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (icon != null) {
                 Surface(shape = MaterialShapes.SoftBurst.toShape(), color = MaterialTheme.colorScheme.secondaryContainer) {
                     Icon(icon, null, Modifier.padding(18.dp).size(32.dp))
@@ -153,9 +154,10 @@ internal fun Section(text: String) {
 
 @Composable
 internal fun ManagementAction(label: String, icon: ImageVector, index: Int, count: Int,
-                             enabled: Boolean, destructive: Boolean = false, onClick: () -> Unit) {
+                             enabled: Boolean, destructive: Boolean = false, supporting: String? = null, onClick: () -> Unit) {
     val errorColor = MaterialTheme.colorScheme.error.takeIf { destructive && enabled }
     SegmentedListItem(onClick = onClick, enabled = enabled, shapes = ListItemDefaults.segmentedShapes(index, count),
+        supportingContent = supporting?.let { { Text(it) } },
         leadingContent = { Icon(icon, null, tint = errorColor ?: LocalContentColor.current) }) {
         Text(label, color = errorColor ?: LocalContentColor.current)
     }

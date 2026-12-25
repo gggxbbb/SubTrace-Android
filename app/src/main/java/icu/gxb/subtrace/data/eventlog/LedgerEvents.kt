@@ -7,6 +7,7 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.elementNames
 import kotlinx.serialization.json.JsonClassDiscriminator
@@ -188,6 +189,10 @@ internal enum class AllocationTargetKind {
 @Serializable
 internal data class AllocationDestination(val kind: AllocationTargetKind, val reference: LedgerId? = null)
 
+internal interface ServiceRecord {
+    val note: String
+}
+
 @Serializable
 internal sealed interface LedgerEventPayload {
     @Serializable @SerialName("ledger.init")
@@ -250,7 +255,8 @@ internal sealed interface LedgerEventPayload {
     @Serializable @SerialName("entitlement.hold")
     data class EntitlementHold(val subscription: LedgerId, val plan: LedgerId, val registeredOn: BusinessDate,
         val start: BusinessDate? = null, val end: BusinessDate, val amount: RecordedAmount = RecordedAmount.UserUnknown,
-        val coverage: CoverageKind = CoverageKind.PRIMARY) : LedgerEventPayload {
+        val coverage: CoverageKind = CoverageKind.PRIMARY,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) override val note: String = "") : LedgerEventPayload, ServiceRecord {
         init { require(start == null || start.day < end.day) { "已有权益服务区间无效" } }
     }
 
@@ -266,7 +272,8 @@ internal sealed interface LedgerEventPayload {
         val coverage: CoverageKind = CoverageKind.PRIMARY,
         val adjustmentReason: String? = null,
         val declaredAmount: RecordedAmount? = null,
-    ) : LedgerEventPayload {
+        @EncodeDefault(EncodeDefault.Mode.NEVER) override val note: String = "",
+    ) : LedgerEventPayload, ServiceRecord {
         init {
             if (kind == EntitlementKind.FINITE) require(end != null && end.day > start.day) { "固定权益服务区间无效" }
             else require(term == null && anchor == null && (end == null || end.day >= start.day)) { "终身权益期限无效" }
@@ -275,7 +282,8 @@ internal sealed interface LedgerEventPayload {
 
     @Serializable @SerialName("entitlement.trial")
     data class EntitlementTrial(val subscription: LedgerId, val plan: LedgerId, val start: BusinessDate, val end: BusinessDate,
-        val convertsTo: LedgerId? = null, val firstChargeDate: BusinessDate? = null, val firstCharge: RecordedAmount? = null) : LedgerEventPayload {
+        val convertsTo: LedgerId? = null, val firstChargeDate: BusinessDate? = null, val firstCharge: RecordedAmount? = null,
+        @EncodeDefault(EncodeDefault.Mode.NEVER) override val note: String = "") : LedgerEventPayload, ServiceRecord {
         init { require(start.day < end.day && (firstChargeDate == null || firstChargeDate.day >= start.day)) { "试用日期无效" } }
     }
 
@@ -301,7 +309,7 @@ internal sealed interface LedgerEventPayload {
 
     @Serializable @SerialName("entitlement.grace")
     data class EntitlementGrace(val subscription: LedgerId, val plan: LedgerId, val start: BusinessDate, val end: BusinessDate,
-        val amount: RecordedAmount) : LedgerEventPayload {
+        val amount: RecordedAmount, @EncodeDefault(EncodeDefault.Mode.NEVER) override val note: String = "") : LedgerEventPayload, ServiceRecord {
         init { require(start.day < end.day) { "宽限期日期无效" } }
     }
 

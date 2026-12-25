@@ -12,8 +12,9 @@ import icu.gxb.subtrace.domain.Overview
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.platform.canRegister
 import icu.gxb.subtrace.platform.proof
-import icu.gxb.subtrace.platform.ReminderCard
+import icu.gxb.subtrace.platform.ReminderEntry
 import icu.gxb.subtrace.platform.ReminderProof
+import java.time.LocalDate
 
 internal data class AgendaItem(
     val subscription: Subscription,
@@ -28,19 +29,24 @@ internal data class RecentAgenda(
     val emptyLedger: Boolean,
     val recentPayments: List<Pair<ReportPayment, Screen?>>,
 ) {
-    fun onDate(today: Long, selected: Long?, pending: Set<ReminderProof> = emptySet()): Map<Long, List<AgendaItem>> {
+    fun onDate(today: Long, selected: Long?, pending: Set<ReminderProof> = emptySet(), month: Long? = null): Map<Long, List<AgendaItem>> {
         if (selected != null) return days.filterKeys { it == selected }
+        if (month != null) {
+            val start = LocalDate.ofEpochDay(month).withDayOfMonth(1)
+            val range = start.toEpochDay() until start.plusMonths(1).toEpochDay()
+            return days.filterKeys { it in range }
+        }
         val remaining = days.mapValues { (_, items) -> items.filterNot { it.proof in pending } }
             .filterValues { it.isNotEmpty() }
         return remaining.filterKeys { it <= today + 30 }.ifEmpty {
-            remaining.keys.firstOrNull()?.let { mapOf(it to remaining.getValue(it)) }.orEmpty()
+            remaining.keys.minOrNull()?.let { mapOf(it to remaining.getValue(it)) }.orEmpty()
         }
     }
 
-    fun pending(cards: List<ReminderCard>): List<Pair<ReminderCard, AgendaItem>> {
+    fun pending(entries: List<ReminderEntry>): List<Pair<ReminderEntry, AgendaItem>> {
         val items = days.values.flatten().associateBy { it.subscription.id to it.proof }
-        return cards.mapNotNull { card ->
-            items[card.subscriptionId to card.proof]?.let { card to it }
+        return entries.mapNotNull { entry ->
+            items[entry.card.subscriptionId to entry.card.proof]?.let { entry to it }
         }
     }
 }
@@ -58,7 +64,7 @@ internal fun recentAgenda(compiled: CompiledLedger, today: Long): RecentAgenda {
             else -> null
         }
         AgendaItem(ledger.subscriptions.getValue(id), notice.kind, destination, notice.proof(compiled))
-    }
+    }.toSortedMap()
     val overview = compiledOverview(compiled, ledger, today, queries)
     val payments = overview.recent.payments.sortedByDescending { it.day }.take(3).map { row ->
         val target = when {

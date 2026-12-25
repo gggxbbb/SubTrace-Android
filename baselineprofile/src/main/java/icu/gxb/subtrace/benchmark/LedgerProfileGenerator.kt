@@ -15,11 +15,11 @@ class LedgerProfileGenerator {
 
     @Test fun startup() = profiles.collect(APP, includeInStartupProfile = true, filterPredicate = ::appRule) {
         pressHome()
-        openDirectory()
+        openRecent()
     }
 
     @Test fun entryAndReport() = profiles.collect(APP, filterPredicate = ::appRule) {
-        openDirectory()
+        openRecent()
         openSubscription()
         openEntry()
         device.pressBack()

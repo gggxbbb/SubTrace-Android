@@ -8,6 +8,8 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
@@ -21,6 +23,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.lifecycleScope
 import icu.gxb.subtrace.R
 import icu.gxb.subtrace.ui.SubTraceTheme
+import icu.gxb.subtrace.ui.currentSnoozeChoices
+import icu.gxb.subtrace.ui.label
+import icu.gxb.subtrace.ui.reminderMomentText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -36,7 +41,11 @@ class ReminderNotificationActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val token = requireNotNull(intent.getStringExtra(EXTRA_REMINDER_TOKEN))
         val card = reminderNotificationBinding(applicationContext, token)?.members?.values?.singleOrNull()
-        if (card == null) {
+        val entry = card?.let { reminder ->
+            ReminderDevice.pendingEntries(applicationContext, reminder.proof.ledgerId)
+                .singleOrNull { it.card.key == reminder.key && it.card.proof == reminder.proof }
+        }
+        if (entry == null) {
             Toast.makeText(applicationContext, R.string.reminder_changed, Toast.LENGTH_SHORT).show()
             finish()
             return
@@ -49,17 +58,17 @@ class ReminderNotificationActivity : ComponentActivity() {
                     onDismissRequest = { if (!busy) finish() },
                     title = { Text(stringResource(if (close) R.string.reminder_close_period else R.string.reminder_snooze)) },
                     text = {
-                        Column {
-                            Text(card.name)
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Text(entry.card.name)
                             if (!close) {
-                                val options = listOf(
-                                    ReminderAction.HALF_HOUR to R.string.reminder_snooze_half_hour,
-                                    ReminderAction.TWO_HOURS to R.string.reminder_snooze_two_hours,
-                                    ReminderAction.TONIGHT to R.string.reminder_snooze_tonight,
-                                ).filter { (action, _) -> reminderOptions.snoozeAt(action) != null }
-                                for ((action, label) in options) {
-                                    TextButton(onClick = { apply(token, action) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                                        Text(stringResource(label))
+                                val choices = currentSnoozeChoices(reminderOptions, entry.until)
+                                if (choices.isEmpty()) Text("本期已无可用提醒时间")
+                                for (choice in choices) {
+                                    TextButton(onClick = { apply(token, choice.action) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                                        Column {
+                                            Text(stringResource(choice.label))
+                                            Text(reminderMomentText(choice.at))
+                                        }
                                     }
                                 }
                             }
@@ -71,7 +80,7 @@ class ReminderNotificationActivity : ComponentActivity() {
                         }
                     },
                     dismissButton = {
-                        TextButton(onClick = { finish() }, enabled = !busy) { Text(stringResource(android.R.string.cancel)) }
+                        TextButton(onClick = { finish() }, enabled = !busy) { Text(stringResource(R.string.reminder_cancel)) }
                     },
                 )
             }

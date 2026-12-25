@@ -74,7 +74,7 @@ class DirectoryFilterRestoreTest {
         }
         directory.performScrollToNode(hasContentDescription("筛选与排序"))
         compose.onNodeWithContentDescription("筛选与排序").performClick()
-        compose.onNodeWithText("全部").performClick()
+        compose.onNodeWithText("状态").performClick()
         compose.onNodeWithText("今日有效").assertExists()
         compose.onNodeWithText("待补金额").assertDoesNotExist()
     }

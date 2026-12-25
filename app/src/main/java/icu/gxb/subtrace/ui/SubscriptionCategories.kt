@@ -66,7 +66,7 @@ private enum class CategoryEdit(val title: String, val confirmLabel: String) {
     RENAME("重命名分类", "保存"), MERGE("合并分类", "合并"), REMOVE("移除分类", "移除"),
 }
 
-private const val UNCATEGORIZED = "@uncategorized"
+internal const val UNCATEGORIZED = "@uncategorized"
 private const val NEW_CATEGORY = "@new"
 
 @Composable

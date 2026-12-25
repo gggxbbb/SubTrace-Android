@@ -26,7 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal data class CalendarItem(val key: String, val title: String, val start: Long)
+internal data class CalendarItem(val key: String, val title: String, val start: Long, val muted: Boolean)
 
 internal data class CalendarSyncStatus(
     val enabled: Boolean, val permitted: Boolean, val minutes: Set<Int>, val problem: String?, val available: Boolean,
@@ -54,13 +54,14 @@ private fun calendarItems(context: Context, ledger: CompiledLedger, zone: ZoneId
     val time = ReminderTiming.from(reminderPolicy(ledger.settings)).time
     val closed = ReminderDevice.closedKeys(context, ledgerId)
     return LedgerQueries(ledger).notices(today).mapNotNull { notice ->
-        if (notice.day < today || reminderTag(ledgerId, notice, 0) in closed) return@mapNotNull null
+        if (notice.day < today) return@mapNotNull null
         val identity = "$ledgerId/${notice.subscription.value}/${notice.fact.value}/${notice.kind.name}"
         val name = ledger.subscriptions.getValue(notice.subscription).profile.name
         CalendarItem(
             UUID.nameUUIDFromBytes(identity.toByteArray()).toString(),
             "$name · ${notice.kind.label(context)}",
             reminderMoment(notice.day, time, ledger.timezone, zone).toInstant().toEpochMilli(),
+            muted = reminderTag(ledgerId, notice, 0) in closed,
         )
     }
 }

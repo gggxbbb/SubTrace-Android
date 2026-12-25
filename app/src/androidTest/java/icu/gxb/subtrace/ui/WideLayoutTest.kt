@@ -92,6 +92,7 @@ class WideLayoutTest {
                 resize(430, 560)
                 runBlocking { store.update("登记窗口切换验收订阅") { it.copy(subscriptions = it.subscriptions + (id to sub)) } }
                 ActivityScenario.launch(MainActivity::class.java).use {
+                    compose.openLibrary()
                     compose.waitUntil(20_000) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
                     directory.performScrollToNode(row)
                     compose.onNode(row).performClick()
@@ -132,6 +133,7 @@ class WideLayoutTest {
             }
             try {
                 ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    compose.openLibrary()
                     try {
                         compose.waitUntil(10_000) {
                             compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() &&

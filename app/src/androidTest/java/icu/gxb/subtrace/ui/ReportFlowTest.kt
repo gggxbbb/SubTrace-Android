@@ -63,6 +63,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import org.apache.commons.csv.CSVFormat
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.After
 import org.junit.Rule
@@ -114,10 +115,18 @@ class ReportFlowTest {
             try {
                 val fx = runBlocking { store.state.first().fx }
                 ActivityScenario.launch(MainActivity::class.java).use {
-                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("recent-agenda").fetchSemanticsNodes().isNotEmpty() }
                     compose.onNodeWithText("报表").performClick()
+                    val report = compose.onNode(hasScrollAction())
+                    report.performScrollToNode(hasText("本区间没有摊销记录"))
+                    compose.onNodeWithText("本区间没有摊销记录").assertIsDisplayed()
+                    compose.reviewCapture("lifetime-cost")
                     selectReportView("实付")
                     compose.waitUntil(20_000) { compose.onAllNodesWithText("已记录实付").fetchSemanticsNodes().isNotEmpty() }
+                    val paid = hasText("已记录实付") and hasText(displayAmount(fx.display(63.toBigDecimal()), fx.baseCurrency))
+                    report.performScrollToNode(paid)
+                    compose.onNode(paid).assertIsDisplayed()
+                    compose.reviewCapture("lifetime-paid")
                     fun cashRow(name: String, amount: Int) = hasText(name) and
                         hasText(displayAmount(fx.display(amount.toBigDecimal()), fx.baseCurrency)) and hasClickAction()
                     val rows = listOf(cashRow(license.name, 19), cashRow(license.name, -4), cashRow(bundle.name, 60),
@@ -232,19 +241,34 @@ class ReportFlowTest {
             }
             try {
                 ActivityScenario.launch(MainActivity::class.java).use {
-                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("recent-agenda").fetchSemanticsNodes().isNotEmpty() }
                     compose.onNodeWithText("报表").performClick()
                     selectReportView("实付")
                     compose.waitUntil(20_000) { compose.onAllNodesWithText("已记录摊销").fetchSemanticsNodes().isNotEmpty() }
                     fun openCashRow(name: String) {
                         val list = compose.onNode(hasScrollAction())
-                        list.performScrollToNode(hasText("实付流水"))
+                        list.performScrollToNode(hasText("现金流水"))
                         val row = hasText(name) and hasText(dateText(today)) and hasClickAction()
                         list.performScrollToNode(row)
                         compose.onNode(row).performClick()
                     }
                     openCashRow(independent.name)
                     compose.onNodeWithText("付费详情").assertIsDisplayed()
+                    if (context.resources.configuration.screenWidthDp >= 600) {
+                        compose.onNode(hasText("近期") and hasClickAction()).performClick()
+                        compose.waitUntil(15_000) { compose.onAllNodesWithText("查看本月报表").fetchSemanticsNodes().isNotEmpty() }
+                        compose.onNodeWithText("查看本月报表").performScrollTo().performClick()
+                        val first = LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()
+                        val period = "${dateText(first)} 至 ${dateText(today)}"
+                        compose.waitUntil(15_000) { compose.onAllNodesWithText(period).fetchSemanticsNodes().isNotEmpty() }
+                        compose.onNodeWithText(period).assertIsDisplayed()
+                        compose.reviewCapture("month-from-detail")
+                        compose.onNodeWithContentDescription("返回").performClick()
+                        compose.waitUntil(15_000) { compose.onAllNodesWithText("查看本月报表").fetchSemanticsNodes().isNotEmpty() }
+                        compose.onNode(hasText("报表") and hasClickAction()).performClick()
+                        compose.onNodeWithText("付费详情").assertIsDisplayed()
+                        compose.reviewCapture("restored-detail")
+                    }
                     compose.onNodeWithContentDescription("返回").performClick()
                     openCashRow(active.name)
                     compose.onNodeWithText("联合会员详情").assertIsDisplayed()
@@ -270,7 +294,34 @@ class ReportFlowTest {
     }
 
     @Test
-    fun exportsStoredReportData() = withReportData { _, _, subscription ->
+    fun exportsStoredReportData() = withReportData { _, today, subscription ->
+        val purchase = Bundle(newId(), "联合购买 ${subscription.id.take(8)}", Money("300", "CNY"), today, today, today + 30)
+        val finite = Subscription(newId(), "月度成员", startDay = today)
+        val lifetime = Subscription(newId(), "终身成员 ${subscription.id.take(8)}", startDay = today)
+        val ids = setOf(finite.id, lifetime.id)
+        LedgerStore.open(InstrumentationRegistry.getInstrumentation().targetContext).use { store ->
+            runBlocking {
+                store.update("登记终身成员与月度成员的联合购买") {
+                    Billing.saveBundle(it, purchase, listOf(
+                        BundlePart(finite, today, today + 30, fixed = Money("120", "CNY")),
+                        BundlePart(lifetime, today, null, fixed = Money("180", "CNY"), lifetime = true),
+                    ))
+                }
+            }
+            try {
+                verifyReportExports(subscription, purchase, lifetime)
+            } finally {
+                runBlocking {
+                    store.update("清理导出验收的联合购买") {
+                        it.copy(subscriptions = it.subscriptions - ids, bundles = it.bundles - purchase.id,
+                            payments = it.payments.filterValues { row -> row.subscriptionId !in ids })
+                    }
+                }
+            }
+        }
+    }
+
+    private fun verifyReportExports(subscription: Subscription, purchase: Bundle, lifetime: Subscription) {
         compose.onNodeWithText("报表").performClick()
         compose.onNodeWithText("自定义").performClick()
         compose.waitUntil(timeoutMillis = 10_000) {
@@ -278,10 +329,11 @@ class ReportFlowTest {
         }
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val device = UiDevice.getInstance(instrumentation)
-        for ((kind, file) in listOf("实付流水" to "cash", "摊销明细" to "cost")) {
-            selectReportView(if (file == "cash") "实付" else "摊销")
+        selectReportView("实付")
+        for ((kind, file) in listOf("现金流水" to "cash", "费用明细" to "cost")) {
             val export = "导出${kind} CSV"
             compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(export))
+            compose.reviewCapture("export-$file")
             compose.onNodeWithContentDescription(export).assertIsEnabled().assertIsDisplayed().performClick()
             val fileName = requireNotNull(device.wait(Until.findObject(By.clazz("android.widget.EditText")), 20_000)) {
                 val hierarchy = ByteArrayOutputStream().also(device::dumpWindowHierarchy)
@@ -304,14 +356,20 @@ class ReportFlowTest {
                 .use { it.readText().removePrefix("\uFEFF") }
             val format = CSVFormat.RFC4180.builder().setHeader().setSkipHeaderRecord(true).build()
             format.parse(csv.reader()).use { parser ->
-                val record = parser.single { it["名称"] == subscription.name }
+                val records = parser.records
+                val record = records.single { it["名称"] == subscription.name && (file == "cash" || it["类型"] == "订阅") }
                 if (file == "cash") {
                     assertEquals("CNY", record["币种"])
                     assertEquals("77.00", record["原币金额"])
                     assertEquals("77.00", record["折算主币金额（CNY）"])
+                    assertEquals("300.00", records.single { it["名称"] == purchase.name }["原币金额"])
+                    assertTrue(records.none { it["名称"] == lifetime.name })
                 } else {
                     assertEquals(subscription.category, record["分类"])
                     assertEquals("77.00", record["摊销成本（CNY）"])
+                    val share = records.single { it["名称"] == lifetime.name && it["类型"] == "终身权益" }
+                    assertEquals("180.00", share["终身费用（CNY）"])
+                    assertEquals("", share["摊销成本（CNY）"])
                 }
             }
             device.executeShellCommand("rm -- $path")
@@ -342,7 +400,7 @@ class ReportFlowTest {
             try {
                 ActivityScenario.launch(MainActivity::class.java).use { activity ->
                     compose.waitUntil(timeoutMillis = 30_000) {
-                        compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty()
+                        compose.onAllNodesWithTag("recent-agenda").fetchSemanticsNodes().isNotEmpty()
                     }
                     test(activity, today, subscription)
                 }
@@ -375,10 +433,13 @@ class ReportFlowTest {
             val cash = if (bucket.hasCashRecords) reportAmountText(bucket.paid, overview.currency, bucket.unknownCash) else "无记录"
             return "${bucket.label}，摊销 $cost，实付 $cash"
         }
-        compose.onNode(hasText("近期") and hasClickAction()).performClick()
         val directory = compose.onNodeWithTag("recent-agenda")
-        directory.performScrollToNode(hasText("查看概览"))
-        compose.onNodeWithText("查看概览").performClick()
+        val viewport = directory.fetchSemanticsNode().boundsInRoot
+        val button = compose.onNodeWithText("查看概览").assertIsDisplayed()
+        assertTrue(viewport.contains(button.fetchSemanticsNode().boundsInRoot.center))
+        button.performClick()
+        val average = compose.onNodeWithTag("overview-average").assertIsDisplayed()
+        assertTrue(viewport.contains(average.fetchSemanticsNode().boundsInRoot.center))
         val trend = compose.onNodeWithContentDescription(trendLabel)
         directory.performScrollToNode(hasTestTag("trend-paid"))
         val paid = compose.onNodeWithTag("trend-paid").assertIsDisplayed()

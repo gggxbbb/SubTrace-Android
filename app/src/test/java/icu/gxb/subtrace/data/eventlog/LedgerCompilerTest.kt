@@ -23,7 +23,7 @@ class LedgerCompilerTest {
         account.purchase(subscription, plan, start, firstEnd, "300")
         val first = account.compile()
         val today = date("2027-09-01")
-        account.purchase(subscription, plan, firstEnd, secondEnd, "150", today)
+        val renewal = account.purchase(subscription, plan, firstEnd, secondEnd, "150", today)
         val second = account.compile()
         val before = LedgerQueries(first).report(start.epoch, today.epoch)
         val after = LedgerQueries(second).report(start.epoch, today.epoch)
@@ -32,6 +32,12 @@ class LedgerCompilerTest {
         assertEquals(secondEnd.epoch - today.epoch, projected.days)
         val expected = BigDecimal("300").multiply(BigDecimal.valueOf(firstEnd.epoch - today.epoch)).divide(BigDecimal("365"), 12, java.math.RoundingMode.HALF_UP) + BigDecimal("150")
         equal(expected, projected.cost.known)
+        val summary = requireNotNull(LedgerQueries(second).renewalDaily(renewal, today.epoch))
+        assertEquals(projected, summary.combined)
+        assertEquals(365L, summary.current.days)
+        assertEquals(366L, summary.next.days)
+        equal(BigDecimal("300"), summary.current.cost.known)
+        equal(BigDecimal("150"), summary.next.cost.known)
         equal(BigDecimal("450"), LedgerQueries(second).report(start.epoch, secondEnd.epoch).amortized.known)
     }
 
@@ -62,7 +68,11 @@ class LedgerCompilerTest {
         val first = date("2027-01-01")
         val next = date("2027-02-01")
         account.purchase(subscription, plan, first, date("2027-01-11"), "100")
-        account.purchase(subscription, plan, next, date("2027-02-11"), "50", first)
+        val renewal = account.purchase(subscription, plan, next, date("2027-02-11"), "50", first)
+        val summary = requireNotNull(LedgerQueries(account.compile()).renewalDaily(renewal, first.epoch + 5))
+        assertEquals(null, summary.combined)
+        equal(BigDecimal("10"), requireNotNull(summary.current.daily))
+        equal(BigDecimal("5"), requireNotNull(summary.next.daily))
         val segments = LedgerQueries(account.compile()).remainingDailySegments(subscription, first.epoch + 5)
         assertEquals(2, segments.size)
         assertEquals(5L, segments[0].days)
@@ -137,6 +147,10 @@ class LedgerCompilerTest {
         equal(BigDecimal("300"), LedgerQueries(compiled).report(day.epoch, date("2028-01-01").epoch).amortized.known)
         equal(upgrade.transferred.known, LedgerQueries(compiled).report(date("2028-01-01").epoch, date("2028-03-01").epoch).amortized.known)
         equal(BigDecimal("400"), LedgerQueries(compiled).report(day.epoch, date("2028-03-01").epoch).consumptionTotal.known)
+        val renewal = account.purchase(subscription, next, date("2028-03-01"), date("2028-03-31"), "30", day)
+        val summary = requireNotNull(LedgerQueries(account.compile()).renewalDaily(renewal, day.epoch))
+        equal(upgrade.transferred.known + BigDecimal("300"), summary.current.cost.known)
+        equal(summary.current.cost.known + BigDecimal("30"), requireNotNull(summary.combined).cost.known)
     }
 
     @Test fun refundUsesItsOwnDateAndDoesNotRewriteConsumedDays() {
@@ -154,6 +168,31 @@ class LedgerCompilerTest {
         equal(BigDecimal("50"), query.report(start.epoch, refundDate.epoch).amortized.known)
         equal(BigDecimal("-20"), query.report(refundDate.epoch, end.epoch).cash.known)
         equal(BigDecimal("30"), query.report(refundDate.epoch, end.epoch).amortized.known)
+        val renewal = account.purchase(subscription, plan, end, date("2027-01-21"), "50", refundDate)
+        val summary = requireNotNull(LedgerQueries(account.compile()).renewalDaily(renewal, refundDate.epoch))
+        equal(BigDecimal("8"), requireNotNull(summary.current.daily))
+        equal(BigDecimal("5"), requireNotNull(summary.next.daily))
+        equal(BigDecimal("80"), requireNotNull(summary.combined).cost.known)
+    }
+
+    @Test fun renewalCountsOverlappingServiceDaysOnceAndKeepsUnknownCostsVisible() {
+        val account = Scenario()
+        val owner = account.subscription()
+        val plan = account.plan(owner)
+        val start = date("2027-01-01")
+        val today = date("2027-01-06")
+        val end = date("2027-01-11")
+        account.purchase(owner, plan, start, end, "100")
+        account.add(LedgerEventPayload.EntitlementGrant(owner, plan, EntitlementKind.FINITE, today, end, coverage = CoverageKind.ADDON))
+        val renewal = account.purchase(owner, plan, end, date("2027-01-21"), "50", today)
+        val summary = requireNotNull(LedgerQueries(account.compile()).renewalDaily(renewal, today.epoch))
+        equal(BigDecimal("10"), requireNotNull(summary.current.daily))
+        equal(BigDecimal("5"), requireNotNull(summary.next.daily))
+        val combined = requireNotNull(summary.combined)
+        assertEquals(15L, combined.days)
+        assertEquals(null, combined.daily)
+        assertEquals(1, combined.cost.unknown.size)
+        equal(BigDecimal("100"), combined.cost.known)
     }
 
     @Test fun unknownForeignAmountRemainsVisibleAndDoesNotBecomeZero() {

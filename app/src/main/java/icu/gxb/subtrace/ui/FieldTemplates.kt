@@ -118,19 +118,20 @@ internal fun rememberSubscriptionFieldValues(
     id: String,
     templates: Map<String, FieldTemplate>,
     subscription: Subscription?,
-) = rememberSaveable(id, stateSaver = remember(templates, subscription) {
+    draft: EditorDraft = rememberEditorDraft(),
+) = rememberSaveable(id, stateSaver = remember(templates, subscription, draft) {
     Saver<Map<String, Map<String, String>>, String>(save = { groups ->
         Json.encodeToString(groups.mapValues { (templateId, values) ->
             val fields = templates[templateId]?.fields.orEmpty().associateBy(FieldDefinition::id)
             values.mapValues { (fieldId, value) ->
-                value.takeUnless { containsSuspectedCredential(it, fields[fieldId]?.name.orEmpty()) }
+                draft.forSavedState(templateId to fieldId, value, fields[fieldId]?.name.orEmpty())
             }
         })
     }, restore = { encoded ->
         Json.decodeFromString<Map<String, Map<String, String?>>>(encoded).mapValues { (templateId, values) ->
             buildMap {
                 for ((fieldId, value) in values) {
-                    val restored = value ?: subscription?.fieldValues?.get(templateId)?.get(fieldId)
+                    val restored = value ?: draft.privateValue(templateId to fieldId) ?: subscription?.fieldValues?.get(templateId)?.get(fieldId)
                     if (restored != null) put(fieldId, restored)
                 }
             }

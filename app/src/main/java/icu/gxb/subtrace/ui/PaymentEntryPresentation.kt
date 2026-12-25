@@ -9,6 +9,16 @@ import icu.gxb.subtrace.domain.requireCurrencyPrecision
 
 internal data class InvoiceCredit(val value: String?, val error: String?)
 
+internal fun renewalDailySummary(ledger: CompiledLedger, entryId: String, today: Long): List<Pair<String, String>> {
+    val daily = LedgerQueries(ledger).renewalDaily(LedgerId(entryId), today) ?: return emptyList()
+    val currency = ledger.exchange.display.code.value
+    return listOf(
+        "本期日均" to daily.current.amountText(currency),
+        "下期日均" to daily.next.amountText(currency),
+        "合并剩余日均" to (daily.combined?.amountText(currency) ?: "服务间隔，分段计算"),
+    )
+}
+
 internal fun invoiceCredit(invoice: String, amount: String, currency: String): InvoiceCredit {
     var value: String? = null
     val error = if (invoice.isBlank()) null else inputError {

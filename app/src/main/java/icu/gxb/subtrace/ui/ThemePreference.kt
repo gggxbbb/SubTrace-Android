@@ -2,6 +2,7 @@ package icu.gxb.subtrace.ui
 
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,12 +27,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.domain.LedgerTheme
 import icu.gxb.subtrace.domain.LedgerState
+import icu.gxb.subtrace.domain.StartupPage
+
+internal val StartupPage.title: String get() =
+    if (this == StartupPage.SUBSCRIPTIONS) "全部订阅" else Page.valueOf(name).title
 
 internal val LedgerTheme.title: String get() = when (this) {
     LedgerTheme.SYSTEM -> "跟随系统"
@@ -59,7 +65,7 @@ internal fun ThemeSetting(state: LedgerState, actions: LedgerActions) {
                 trailingContent = { Switch(checked = enabled, onCheckedChange = null) },
             ) { Text("跟随壁纸动态取色") }
         }
-        SettingsAction("启动页面", itemCount - 1, itemCount, value = Page.valueOf(state.presentation.defaultPage).title) { choosingPage = true }
+        SettingsAction("启动页面", itemCount - 1, itemCount, value = StartupPage.valueOf(state.presentation.defaultPage).title) { choosingPage = true }
     }
     if (choosingTheme) {
         AlertDialog(
@@ -87,16 +93,25 @@ internal fun ThemeSetting(state: LedgerState, actions: LedgerActions) {
     }
     if (choosingPage) {
         AlertDialog(onDismissRequest = { choosingPage = false }, title = { Text("启动页面") }, text = {
-            Column(Modifier.selectableGroup()) {
-                for (page in listOf(Page.SUBSCRIPTIONS, Page.BUNDLES, Page.REPORTS)) {
-                    val selectedPage = page.name == state.presentation.defaultPage
-                    Row(Modifier.fillMaxWidth().selectable(selected = selectedPage, role = Role.RadioButton) {
-                        actions.updatePresentation("修改启动页面") { it.copy(defaultPage = page.name) }
-                        choosingPage = false
-                    }.heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        RadioButton(selected = selectedPage, onClick = null)
-                        Text(page.title, style = MaterialTheme.typography.bodyLarge)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val style = MaterialTheme.typography.bodyLarge
+                val longest = StartupPage.entries.maxOf { it.title.length }
+                val optionWidth = 32.dp + with(LocalDensity.current) { style.fontSize.toDp() } * longest
+                val columns = if (maxHeight < 48.dp * StartupPage.entries.size && maxWidth >= optionWidth * 2) 2 else 1
+                Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                    for (pages in StartupPage.entries.chunked(columns)) Row(Modifier.fillMaxWidth()) {
+                        for (page in pages) {
+                            val checked = page.name == state.presentation.defaultPage
+                            Row(Modifier.weight(1f).selectable(selected = checked, role = Role.RadioButton) {
+                                actions.updatePresentation("修改启动页面") { it.copy(defaultPage = page.name) }
+                                choosingPage = false
+                            }.heightIn(min = 48.dp).padding(horizontal = if (columns == 2) 2.dp else 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(if (columns == 2) 4.dp else 12.dp)) {
+                                RadioButton(selected = checked, onClick = null)
+                                Text(page.title, style = style)
+                            }
+                        }
                     }
                 }
             }

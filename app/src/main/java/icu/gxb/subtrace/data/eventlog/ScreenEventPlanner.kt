@@ -368,6 +368,9 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         if (reminder.secondsOfDay != previousReminder.secondsOfDay) add(SettingSet(REMINDER_TIME, SettingValue.IntegerValue(reminder.secondsOfDay)))
         if (reminder.afterExpiry != previousReminder.afterExpiry) add(SettingSet(REMINDER_AFTER_EXPIRY, SettingValue.BooleanValue(reminder.afterExpiry)))
         if (target.businessSettings != screen.businessSettings) add(SettingSet("business.timezone", SettingValue.TextValue(target.businessSettings.timezone)))
+        if (target.presentation.reports != screen.presentation.reports) {
+            require(target.presentation.reports.validInterval) { "结束日期必须在开始日期当天或之后" }
+        }
         val previousPresentation = screen.presentation.settings()
         for ((key, value) in target.presentation.settings()) if (previousPresentation[key] != value) add(SettingSet(key, value))
         applyMetadata(target)
@@ -500,22 +503,29 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
             payment.upgrade != null && !durationOnly -> RecordedAmount.UserUnknown
             else -> previousGrant?.declaredAmount
         }
-        val payload = if (payment.onlyExpiry) LedgerEventPayload.EntitlementHold(LedgerId(subscription.id), plan, date(payment.startDay),
-            null, date(requireNotNull(payment.endDay))) else {
+        val serviceNote = if (payment.paidDay == null || payment.source == PaymentSource.BUNDLE) payment.note else ""
+        val payload = if (payment.onlyExpiry) {
+            val hold = previous?.payload as? LedgerEventPayload.EntitlementHold
+            val end = date(requireNotNull(payment.endDay))
+            hold?.copy(plan = plan, end = end, note = serviceNote)
+                ?: LedgerEventPayload.EntitlementHold(LedgerId(subscription.id), plan, date(payment.startDay),
+                    null, end, note = serviceNote)
+        } else {
             val term = payment.term?.let { BillingPeriod(it.unit.eventUnit(), it.count) }
             val coverage = ledger.entitlements[id]?.definition?.coverage ?: CoverageKind.PRIMARY
             when (val original = previous?.payload) {
-                is LedgerEventPayload.EntitlementTrial -> original.copy(plan = plan, start = date(payment.startDay), end = date(requireNotNull(payment.endDay)))
-                is LedgerEventPayload.EntitlementGrace -> original.copy(plan = plan, start = date(payment.startDay), end = date(requireNotNull(payment.endDay)))
+                is LedgerEventPayload.EntitlementTrial -> original.copy(plan = plan, start = date(payment.startDay), end = date(requireNotNull(payment.endDay)), note = serviceNote)
+                is LedgerEventPayload.EntitlementGrace -> original.copy(plan = plan, start = date(payment.startDay), end = date(requireNotNull(payment.endDay)), note = serviceNote)
                 else -> LedgerEventPayload.EntitlementGrant(LedgerId(subscription.id), plan,
                     if (payment.lifetime) EntitlementKind.LIFETIME else EntitlementKind.FINITE, date(payment.startDay), payment.endDay?.let(::date), term,
                     previousGrant?.anchor?.takeUnless { payment.lifetime }, coverage,
                     adjustmentReason = if (payment.upgrade?.compensationMethod == UpgradeCompensationMethod.DAYS) "商户折算时长" else previousGrant?.adjustmentReason,
-                    declaredAmount = declared)
+                    declaredAmount = declared, note = serviceNote)
             }
         }
         if (old == null || old.startDay != payment.startDay || old.endDay != payment.endDay || old.planName != payment.planName || old.term != payment.term || old.lifetime != payment.lifetime || old.onlyExpiry != payment.onlyExpiry ||
-            old.upgrade?.compensationMethod != payment.upgrade?.compensationMethod || previousGrant != null && previousGrant.declaredAmount != declared) {
+            old.upgrade?.compensationMethod != payment.upgrade?.compensationMethod || previousGrant != null && previousGrant.declaredAmount != declared ||
+            (previous?.payload as? ServiceRecord)?.note != serviceNote) {
             replace(previous, payload, id)
         }
     }

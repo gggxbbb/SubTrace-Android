@@ -40,6 +40,7 @@ class PredictiveBackTest {
     @Test
     fun appBackDispatcherCancelsAndCompletesPredictiveNavigation() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            compose.openLibrary()
             compose.waitUntil(15_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("新建订阅").performClick()
             val back = compose.onNodeWithContentDescription("返回")
@@ -89,6 +90,7 @@ class PredictiveBackTest {
             send(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, distance)
         }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            compose.openLibrary()
             val directory = compose.onNodeWithTag("subscription-directory")
             val back = compose.onNodeWithContentDescription("返回")
             val discardTitle = "放弃未保存的更改？"
@@ -189,7 +191,7 @@ class PredictiveBackTest {
             waitForDirectory()
 
             compose.onNode(hasText("联合会员") and hasClickAction()).performClick()
-            val newBundle = compose.onNodeWithContentDescription("新建联合会员")
+            val newBundle = compose.onNode(createBundleAction)
             newBundle.performClick()
             waitForNode(hasText("联合会员名称") and hasSetTextAction())
             edgeGesture(cancel = false)

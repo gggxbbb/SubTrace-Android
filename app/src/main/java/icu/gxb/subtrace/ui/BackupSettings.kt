@@ -13,6 +13,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -39,7 +40,9 @@ internal fun BackupSettings(policy: BackupPolicy, actions: LedgerActions) {
     val directory = device.directory
     val compiled = (repository as? RepositoryState.Ready)?.ledger
     val ledgerId = compiled?.facts?.ledgerId?.value.orEmpty()
-    val authorized = androidx.compose.runtime.remember(directory, lifecycle, ledgerId) { AutomaticBackups.hasPermission(context, directory, ledgerId) }
+    val authorized = remember(directory, lifecycle, ledgerId, device.failure) {
+        AutomaticBackups.hasPermission(context, directory, ledgerId)
+    }
     val passphraseConfigured = device.passphrase?.ledgerId == ledgerId
     var enableAfterSelection by rememberSaveable { mutableStateOf(false) }
     var selectionLedger by rememberSaveable { mutableStateOf("") }
@@ -76,9 +79,20 @@ internal fun BackupSettings(policy: BackupPolicy, actions: LedgerActions) {
         }, enabled = !actions.busy, shapes = ListItemDefaults.segmentedShapes(0, 7),
             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             trailingContent = { Switch(checked = policy.enabled, onCheckedChange = null) },
-            supportingContent = { Text("由系统定时调度") }) { Text("定时自动备份") }
-        SettingsAction("备份目录", 1, 7, summary = directory?.name ?: "尚未选择",
-            value = if (directory != null && !authorized) "授权失效" else null, enabled = !actions.busy) {
+            supportingContent = {
+                Text(when {
+                    !policy.enabled -> "已关闭"
+                    !authorized -> "等待授权目录"
+                    policy.encrypted && !passphraseConfigured -> "等待设置本机口令"
+                    else -> "由系统定时调度"
+                })
+            }) { Text("定时自动备份") }
+        SettingsAction("备份目录", 1, 7, summary = directory?.takeIf { it.ledgerId == ledgerId }?.name ?: "尚未选择",
+            value = when {
+                policy.enabled && !authorized -> "授权目录"
+                directory != null && !authorized -> "授权失效"
+                else -> null
+            }, enabled = !actions.busy) {
             enableAfterSelection = false
             selectionLedger = ledgerId
             pickDirectory.launch(null)
@@ -89,8 +103,11 @@ internal fun BackupSettings(policy: BackupPolicy, actions: LedgerActions) {
         SettingsAction("保留数量", 3, 7, value = "${policy.retention} 份", summary = "每个账本最近的已验证备份", enabled = !actions.busy) {
             edit = "保留数量"; entered = policy.retention.toString()
         }
-        SettingsAction("备份加密", 4, 7, value = if (policy.encrypted) "age" else "明文",
-            summary = if (policy.encrypted && !passphraseConfigured) "请设置本机备份口令" else null, enabled = !actions.busy) {
+        SettingsAction("备份加密", 4, 7, value = when {
+            !policy.encrypted -> "明文"
+            !passphraseConfigured -> "设置本机口令"
+            else -> "age"
+        }, enabled = !actions.busy) {
             encryptionChoice = true
         }
         SettingsAction("立即备份", 5, 7, showChevron = false, enabled = authorized && (!policy.encrypted || passphraseConfigured) && !actions.busy) {
@@ -107,7 +124,7 @@ internal fun BackupSettings(policy: BackupPolicy, actions: LedgerActions) {
         SettingsAction("撤销目录授权", 6, 7, enabled = directory != null && !actions.busy) { revoke = true }
     }
     SettingsGroup("备份状态") {
-        val last = device.lastSuccess
+        val last = device.lastSuccess?.takeIf { it.version.ledgerId == ledgerId }
         DetailLine("最近一次成功备份", last?.let { backupTime.format(Instant.ofEpochMilli(it.savedAt)) } ?: "尚未备份")
         last?.let { DetailLine("已备份版本", it.version.head) }
         val current = compiled != null && last != null && last.version.ledgerId == compiled.facts.ledgerId.value && last.version.head == compiled.facts.head?.value
@@ -145,7 +162,10 @@ internal fun BackupSettings(policy: BackupPolicy, actions: LedgerActions) {
             val confirmedLedger = actions.store.awaitCompiled().facts.ledgerId.value
             require(confirmedLedger == ledgerId) { "账本已更新，请重新设置口令" }
             AutomaticBackups.setPassphrase(context, confirmedLedger, passphrase)
-            actions.commit("启用自动备份加密") { it.copy(backupPolicy = it.backupPolicy.copy(encrypted = true)) }
+            if (!actions.store.awaitState().backupPolicy.encrypted) {
+                actions.commit("启用自动备份加密") { it.copy(backupPolicy = it.backupPolicy.copy(encrypted = true)) }
+            }
+            AutomaticBackups.schedule(context, actions.store.awaitState().backupPolicy, confirmedLedger)
             actions.tell("已设置自动备份口令")
         }
     }

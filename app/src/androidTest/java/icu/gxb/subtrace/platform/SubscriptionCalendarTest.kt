@@ -16,6 +16,7 @@ import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.domain.withStatus
 import java.time.LocalDate
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -136,7 +137,22 @@ class SubscriptionCalendarTest {
                 withTimeout(30_000) {
                     while (events(calendar.id).map(EventRow::title) != listOf("$renamed · 到期")) delay(100)
                 }
-                assertExpiry(calendar.id, renamed, due, changedMinutes)
+                val renamedEvent = assertExpiry(calendar.id, renamed, due, changedMinutes)
+                val ledgerId = ledger.facts.ledgerId.value
+                ReminderDevice.rebuild(context, store, 0L)
+                val card = withTimeout(30_000) {
+                    ReminderDevice.changes(context).first {
+                        ReminderDevice.pending(context, ledgerId).any { it.subscriptionId == subscription.id }
+                    }
+                    ReminderDevice.pending(context, ledgerId).single { it.subscriptionId == subscription.id }
+                }
+                assertTrue(ReminderDevice.act(context, card, ReminderAction.CLOSE))
+                SubscriptionCalendar.refresh(context)
+                assertEquals(renamedEvent, assertExpiry(calendar.id, renamed, due, emptySet()))
+                SubscriptionCalendar.setMinutes(context, emptySet())
+                assertEquals(renamedEvent, assertExpiry(calendar.id, renamed, due, emptySet()))
+                SubscriptionCalendar.setMinutes(context, changedMinutes)
+                assertEquals(renamedEvent, assertExpiry(calendar.id, renamed, due, emptySet()))
 
                 store.update("登记日历验收会员续费") {
                     it.copy(payments = it.payments + (renewal.id to renewal))

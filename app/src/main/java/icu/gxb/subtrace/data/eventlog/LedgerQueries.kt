@@ -5,9 +5,13 @@ import java.math.RoundingMode
 import java.time.LocalDate
 import kotlinx.serialization.Serializable
 
-internal data class RemainingDaily(val covered: DayRange, val days: Long, val cost: LedgerValue, val planned: Boolean) {
-    val daily: BigDecimal? get() = if (cost.complete && days > 0) cost.known.divide(BigDecimal.valueOf(days), 18, RoundingMode.HALF_UP) else null
+internal data class RemainingDaily(val covered: DayRange, val days: Long, val cost: LedgerValue, val planned: Boolean,
+    val hasKnownCost: Boolean) {
+    val knownDaily: BigDecimal? get() = if (hasKnownCost && days > 0) cost.known.divide(BigDecimal.valueOf(days), 18, RoundingMode.HALF_UP) else null
+    val daily: BigDecimal? get() = knownDaily?.takeIf { cost.complete }
 }
+
+internal data class RenewalDaily(val current: RemainingDaily, val next: RemainingDaily, val combined: RemainingDaily?)
 
 internal data class LedgerReport(val interval: DayRange, val cash: LedgerValue, val amortized: LedgerValue,
     val adjustments: LedgerValue, val lifetime: LedgerValue, val unallocated: LedgerValue) {
@@ -79,11 +83,28 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
         return consecutive.filter { it.end > today }.map { segment ->
             val interval = DayRange(maxOf(segment.start, today), segment.end)
             val eligible = own.filter { !it.lifetime && it.definition.start < interval.end && (it.actualEnd ?: Long.MIN_VALUE) > interval.start }
-            val days = eligible.flatMap { it.amortizationDays }.mapNotNull { it.intersection(interval) }.unionRanges().sumOf(DayRange::days)
-            val ids = eligible.map { it.id }.toSet()
-            val value = ids.flatMap { costsByEntitlement[it].orEmpty() }.map { it.between(interval.start, interval.end) }.totalValue()
-            RemainingDaily(interval, days, ledger.exchange.displayValue(value), today < segment.start)
+            dailyCosts(eligible, interval, today < segment.start)
         }
+    }
+
+    private fun dailyCosts(periods: List<EntitlementTimeline>, interval: DayRange, planned: Boolean): RemainingDaily {
+        val days = periods.flatMap { it.amortizationDays }.mapNotNull { it.intersection(interval) }.unionRanges().sumOf(DayRange::days)
+        val amounts = periods.flatMap { costsByEntitlement[it.id].orEmpty() }
+            .filter { cost -> cost.currentDays.any { it.intersection(interval) != null } }
+            .map { it.between(interval.start, interval.end) }
+        return RemainingDaily(interval, days, ledger.exchange.displayValue(amounts.totalValue()), planned,
+            hasKnownCost = amounts.any { it.complete || it.known.signum() != 0 })
+    }
+
+    /** 两期分别使用各自主权益的完整服务期。合并值与详情页共用从今天开始的连续区间。 */
+    fun renewalDaily(renewal: LedgerId, today: Long): RenewalDaily? {
+        val next = ledger.entitlements.getValue(renewal)
+        if (next.lifetime || next.definition.start <= today || next.definition.coverage != CoverageKind.PRIMARY) return null
+        val current = primary(next.subscription).singleOrNull { !it.lifetime && it.activeOn(today) } ?: return null
+        fun period(item: EntitlementTimeline) = dailyCosts(listOf(item),
+            DayRange(item.definition.start, requireNotNull(item.actualEnd)), item.definition.start > today)
+        val combined = remainingDaily(next.subscription, today)?.takeIf { today in it.covered && next.definition.start in it.covered }
+        return RenewalDaily(period(current), period(next), combined)
     }
 
     fun renewalEnabled(subscription: LedgerId, today: Long): Boolean {
@@ -102,7 +123,11 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
     fun coverageEnd(subscription: LedgerId, today: Long): Long? {
         if (primary(subscription).any { it.lifetime && it.definition.start <= today && (it.actualEnd == null || it.actualEnd > today) }) return null
         val ranges = primaryRanges(subscription)
-        return ranges.firstOrNull { today in it.start until it.end }?.end ?: ranges.lastOrNull { it.end <= today }?.end
+        ranges.firstOrNull { today in it }?.let { return it.end }
+        // 登记当天已经到期的权益仍有到期日，服务天数保持为零。
+        val recorded = primary(subscription).filter { it.definition.unknownStart && it.actualEnd == it.definition.start &&
+            it.definition.start <= today }.maxOfOrNull { it.definition.start }
+        return listOfNotNull(ranges.lastOrNull { it.end <= today }?.end, recorded).maxOrNull()
     }
 
     fun nextServiceStart(subscription: LedgerId, today: Long): Long? = listOfNotNull(

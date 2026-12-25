@@ -109,7 +109,7 @@ import kotlinx.coroutines.withContext
 internal enum class ReportPeriod(val label: String) { MONTH("按月"), YEAR("按年"), CUSTOM("自定义") }
 
 private enum class ReportExport(val title: String) {
-    ITEMS("摊销明细"), PAYMENTS("实付流水"),
+    ITEMS("费用明细"), PAYMENTS("现金流水"),
 }
 
 private enum class ReportView(val label: String) {
@@ -127,7 +127,8 @@ internal fun reportAmountText(amount: BigDecimal, currency: String, incomplete: 
 internal fun ReportRange.through(today: Long): ReportRange =
     if (today in start until endExclusive) copy(endExclusive = today + 1) else this
 
-internal data class ReportPage(val report: Report, val difference: BigDecimal?, val ledgerId: String = "", val revisionId: String? = null) {
+internal data class ReportPage(val report: Report, val difference: BigDecimal?, val paidDifference: BigDecimal?,
+    val ledgerId: String, val revisionId: String?) {
     val paymentKeys: List<String> = buildList {
         val occurrences = mutableMapOf<Pair<Long, String>, Int>()
         for (payment in report.payments) {
@@ -161,17 +162,22 @@ internal data class ReportRequest(val ledger: CompiledLedger, val period: Report
         val report = reports.calculate(range.start, range.endExclusive)
         val previous = previousRange(period, range)
         val previousReport = reports.calculate(previous.start, previous.endExclusive)
-        val difference = if (previousReport.totalAmortized.signum() > 0 && previousReport.unknownCostCount == 0 && report.unknownCostCount == 0 &&
-            report.coveredDays == range.endExclusive - range.start && previousReport.coveredDays == previous.endExclusive - previous.start) {
-            (report.totalAmortized - previousReport.totalAmortized).divide(previousReport.totalAmortized, MathContext.DECIMAL128)
-        } else null
-        return ReportPage(report, difference, ledger.facts.ledgerId.value, ledger.facts.head?.value)
+        val covered = report.coveredDays == range.endExclusive - range.start &&
+            previousReport.coveredDays == previous.endExclusive - previous.start
+        fun change(current: BigDecimal, prior: BigDecimal, comparable: Boolean): BigDecimal? =
+            if (covered && comparable && prior.signum() > 0) (current - prior).divide(prior, MathContext.DECIMAL128) else null
+        val difference = change(report.totalAmortized, previousReport.totalAmortized,
+            report.items.isNotEmpty() && previousReport.unknownCostCount == 0 && report.unknownCostCount == 0)
+        val paidDifference = change(report.totalPaid, previousReport.totalPaid,
+            report.payments.isNotEmpty() && previousReport.unknownCashCount == 0 && report.unknownCashCount == 0)
+        return ReportPage(report, difference, paidDifference, ledger.facts.ledgerId.value, ledger.facts.head?.value)
     }
 }
 
 @Composable
 internal fun ReportScreen(
     state: LedgerState, compiled: CompiledLedger, actions: LedgerActions, today: Long, pages: LedgerPageCache = remember { LedgerPageCache() },
+    currentMonth: Boolean = false,
     onPreferencesChanged: (ReportPreferences) -> Unit = {},
     openPayment: (String) -> Unit = {},
     openBundle: (String) -> Unit = {},
@@ -179,16 +185,20 @@ internal fun ReportScreen(
     openSubscription: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val persisted = state.presentation.reports
-    var period by rememberSaveable(persisted.period) { mutableStateOf(ReportPeriod.valueOf(persisted.period)) }
+    val persisted = if (currentMonth) ReportPreferences() else state.presentation.reports
+    var period by rememberSaveable { mutableStateOf(ReportPeriod.valueOf(persisted.period)) }
     var selectedAnchor by rememberSaveable { mutableStateOf<Long?>(null) }
-    var customStart by rememberSaveable(persisted.customStartDay) { mutableLongStateOf(persisted.customStartDay ?: LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()) }
-    var customEnd by rememberSaveable(persisted.customEndDay) { mutableLongStateOf(persisted.customEndDay ?: today) }
-    var wholePeriod by rememberSaveable(persisted.wholePeriod) { mutableStateOf(persisted.wholePeriod) }
+    var customStart by rememberSaveable { mutableLongStateOf(persisted.customStartDay ?: LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()) }
+    var customEnd by rememberSaveable { mutableLongStateOf(persisted.customEndDay ?: today) }
+    var wholePeriod by rememberSaveable { mutableStateOf(persisted.wholePeriod) }
     var view by rememberSaveable { mutableStateOf(ReportView.AMORTIZED) }
-    fun preferencesChanged() = onPreferencesChanged(ReportPreferences(period.name, wholePeriod,
-        customStart.takeIf { period == ReportPeriod.CUSTOM || persisted.customStartDay != null },
-        customEnd.takeIf { period == ReportPeriod.CUSTOM || persisted.customEndDay != null }))
+    fun preferencesChanged() {
+        if (currentMonth || period == ReportPeriod.CUSTOM && customStart > customEnd) return
+        val valid = persisted.takeIf { it.validInterval }
+        onPreferencesChanged(ReportPreferences(period.name, wholePeriod,
+            if (period == ReportPeriod.CUSTOM) customStart else valid?.customStartDay,
+            if (period == ReportPeriod.CUSTOM) customEnd else valid?.customEndDay))
+    }
     val calendarRange = reportRange(period, selectedAnchor ?: today, customStart, customEnd)
     val range = if (period == ReportPeriod.CUSTOM || wholePeriod) calendarRange else calendarRange.through(today)
     val currentRange = reportRange(period, today, customStart, customEnd)
@@ -202,7 +212,8 @@ internal fun ReportScreen(
     LaunchedEffect(pages, request, customError) {
         if (customError == null) pages.report.refresh(request, request::calculate)
     }
-    val page = pages.report.current?.takeIf { it.report.startDay == range.start && it.report.endExclusive == range.endExclusive }
+    val page = pages.report.current?.takeIf { it.ledgerId == compiled.facts.ledgerId.value &&
+        it.report.startDay == range.start && it.report.endExclusive == range.endExclusive }
     var waitingForFirstPage by remember { mutableStateOf(false) }
     LaunchedEffect(page == null, customError) {
         waitingForFirstPage = false
@@ -252,7 +263,9 @@ internal fun ReportScreen(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        val wide = maxWidth >= 840.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val wide = maxWidth >= 840.dp * scale
+        val short = maxHeight < 320.dp * scale
         val listState = rememberLazyListState()
         val scrollbar = listState.scrollIndicatorState?.let { Modifier.nonInteractiveScrollbar(it, Orientation.Vertical) } ?: Modifier
         val horizontal = if (wide) 28.dp else 16.dp
@@ -265,7 +278,7 @@ internal fun ReportScreen(
             item {
                 Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerLow) {
                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ConnectedChoices(ReportPeriod.entries, period, ReportPeriod::label, minChoiceWidth = 68.dp) { choice ->
+                        ConnectedChoices(ReportPeriod.entries, period, ReportPeriod::label, minChoiceWidth = 52.dp) { choice ->
                             when (choice) {
                                 ReportPeriod.MONTH -> selectedAnchor = null
                                 ReportPeriod.YEAR -> if (period == ReportPeriod.CUSTOM) selectedAnchor = range.start
@@ -281,6 +294,14 @@ internal fun ReportScreen(
                             ReportDateFields(wide, customStart, customEnd, customError,
                                 onStart = { customStart = it; preferencesChanged() },
                                 onEnd = { customEnd = it; preferencesChanged() })
+                            if (customError != null) TextButton(onClick = {
+                                selectedAnchor = null
+                                period = ReportPeriod.MONTH
+                                wholePeriod = false
+                                customStart = LocalDate.ofEpochDay(today).withDayOfMonth(1).toEpochDay()
+                                customEnd = today
+                                preferencesChanged()
+                            }) { Text("回到本月") }
                         } else {
                             val noun = if (period == ReportPeriod.MONTH) "月" else "年"
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -299,7 +320,7 @@ internal fun ReportScreen(
                                 if (today in calendarRange.start until calendarRange.endExclusive - 1) {
                                     ConnectedChoices(listOf(false, true), wholePeriod, { whole ->
                                         if (whole) "完整期间" else "截至今天"
-                                    }) { wholePeriod = it; preferencesChanged() }
+                                    }, minChoiceWidth = 76.dp) { wholePeriod = it; preferencesChanged() }
                                 }
                             }
                         }
@@ -309,7 +330,10 @@ internal fun ReportScreen(
             item {
                 PrimaryTabRow(selectedTabIndex = view.ordinal, modifier = Modifier.padding(vertical = 8.dp)) {
                     ReportView.entries.forEach { item ->
-                        Tab(selected = view == item, onClick = { view = item }, text = { Text(item.label) })
+                        Tab(selected = view == item, onClick = {
+                            view = item
+                            if (short && customError == null) listState.requestScrollToItem(1)
+                        }, text = { Text(item.label) })
                     }
                 }
             }
@@ -319,7 +343,7 @@ internal fun ReportScreen(
             }
             if (page != null && customError == null) {
                 val report = page.report
-                item { ReportTotals(page, Modifier.fillMaxWidth(), today, view, wide) }
+                item { ReportTotals(page, Modifier.fillMaxWidth(), today, view) }
                 if (view == ReportView.TREND) {
                     item {
                         if (report.trend.any(ReportBucket::hasAmounts)) {
@@ -385,8 +409,7 @@ private fun LazyListScope.amortizedDetails(
         }
     }
     item {
-        ReportTableHeader(ReportExport.ITEMS, exportEnabled, export)
-        if (report.items.isEmpty()) ReportEmpty("本区间没有摊销记录")
+        if (report.items.isNotEmpty()) ReportTableHeader(ReportExport.ITEMS, exportEnabled, export)
     }
     itemsIndexed(report.items, key = { _, item -> "item:${item.id.length}:${item.id}:${item.kind}:${item.planId ?: item.planName.orEmpty()}" }) { index, item ->
         val motion = MaterialTheme.motionScheme
@@ -425,8 +448,7 @@ private fun LazyListScope.paidDetails(
     val report = page.report
     fun currency(amount: BigDecimal, unknown: Int = 0) = reportAmountText(amount, report.baseCurrency, unknown > 0)
     item {
-        ReportTableHeader(ReportExport.PAYMENTS, exportEnabled, export)
-        if (report.payments.isEmpty()) ReportEmpty("本区间没有实付记录")
+        if (report.payments.isNotEmpty()) ReportTableHeader(ReportExport.PAYMENTS, exportEnabled, export)
     }
     itemsIndexed(report.payments, key = { index, _ -> page.paymentKeys[index] }) { index, payment ->
         val motion = MaterialTheme.motionScheme
@@ -449,7 +471,7 @@ private fun LazyListScope.paidDetails(
         }
     }
     if (report.lifetimeItems.isNotEmpty()) {
-        item { ReportSectionTitle("终身费用") }
+        item { ReportTableHeader(ReportExport.ITEMS, exportEnabled, export, "终身费用") }
         itemsIndexed(report.lifetimeItems, key = { _, row -> "lifetime:${row.id}:${row.planId ?: row.planName.orEmpty()}" }) { index, row ->
             SegmentedListItem(onClick = { if (row.id.isNotEmpty()) openSubscription(row.id) },
                 shapes = ListItemDefaults.segmentedShapes(index, report.lifetimeItems.size)) {
@@ -460,7 +482,7 @@ private fun LazyListScope.paidDetails(
 }
 
 @Composable
-private fun ReportTotals(page: ReportPage, modifier: Modifier, today: Long, view: ReportView, wide: Boolean) {
+private fun ReportTotals(page: ReportPage, modifier: Modifier, today: Long, view: ReportView) {
     val report = page.report
     fun currency(amount: BigDecimal, unknown: Int = 0) = reportAmountText(amount, report.baseCurrency, unknown > 0)
     val color = MaterialTheme.colorScheme
@@ -469,33 +491,40 @@ private fun ReportTotals(page: ReportPage, modifier: Modifier, today: Long, view
     val hasPaid = report.payments.isNotEmpty()
     val costAmount = currency(report.totalAmortized, report.unknownCostCount)
     val paidAmount = currency(report.totalPaid, report.unknownCashCount)
+    @Composable
+    fun primaryAmount(label: String, value: BigDecimal, unknown: Int) {
+        val onlyUnknown = unknown > 0 && value.signum() == 0
+        AmountFigure(label, if (onlyUnknown) "金额未知" else currency(value),
+            annotation = if (unknown > 0 && !onlyUnknown) "另有未知金额" else null, showAsStatus = onlyUnknown)
+    }
     Surface(modifier, shape = MaterialTheme.shapes.extraLarge,
         color = if (view == ReportView.PAID) color.tertiaryContainer else color.primaryContainer,
         contentColor = if (view == ReportView.PAID) color.onTertiaryContainer else color.onPrimaryContainer) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${dateText(report.startDay)} 至 ${dateText(report.endExclusive - 1)}",
                 style = MaterialTheme.typography.labelLarge)
-            if (wide && hasCost && hasPaid) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                    Box(Modifier.weight(1f)) { AmountFigure(costLabel, costAmount) }
-                    Box(Modifier.weight(1f)) { AmountFigure("已记录实付", paidAmount) }
-                }
-            } else if (hasPaid && (view == ReportView.PAID || !hasCost)) {
-                AmountFigure("已记录实付", paidAmount)
-                if (hasCost) SummaryValue(costLabel, costAmount)
-            } else if (hasCost) {
-                AmountFigure(costLabel, costAmount)
-                if (hasPaid) SummaryValue("已记录实付", paidAmount)
+            val paidFirst = view == ReportView.PAID || view == ReportView.TREND && !hasCost
+            if (paidFirst) {
+                if (hasPaid) primaryAmount("已记录实付", report.totalPaid, report.unknownCashCount)
+                else Text("本区间没有实付记录", style = MaterialTheme.typography.bodyLarge)
+            } else {
+                if (hasCost) primaryAmount(costLabel, report.totalAmortized, report.unknownCostCount)
+                else Text("本区间没有摊销记录", style = MaterialTheme.typography.bodyLarge)
             }
+            (if (paidFirst) page.paidDifference else page.difference)?.let { change ->
+                SummaryValue("较上期同期", (if (change.signum() > 0) "+" else "") + percent(change))
+            }
+            if (paidFirst && hasCost) SummaryValue(costLabel, costAmount)
+            if (!paidFirst && hasPaid) SummaryValue("已记录实付", paidAmount)
             if (report.coveredDays < report.endExclusive - report.startDay) {
-                DetailLine("账本覆盖", if (report.coveredDays == 0L) "期间无账本记录" else
-                    "${dateText(requireNotNull(report.coverageStart))} 至 ${dateText(requireNotNull(report.coverageEndExclusive) - 1)} · ${report.coveredDays} 天")
+                DetailLine("账本覆盖", when (report.coveredDays) {
+                    0L -> "期间无账本记录"
+                    1L -> "${dateText(requireNotNull(report.coverageStart))} · 1 天"
+                    else -> "${dateText(requireNotNull(report.coverageStart))} 至 ${dateText(requireNotNull(report.coverageEndExclusive) - 1)} · ${report.coveredDays} 天"
+                })
             }
             if (hasCost) {
-                page.difference?.let { difference ->
-                    SummaryValue("较上期同期", (if (difference.signum() > 0) "+" else "") + percent(difference))
-                }
-                SummaryValue("日均摊销", if (report.unknownCostCount == 0 && report.coveredDays > 0) currency(report.dailyAverage) else "—")
+                SummaryValue("日均摊销", if (report.unknownCostCount == 0 && report.coveredDays > 0) currency(report.dailyAverage) else "日均未知")
             }
             if (report.hasLifetimeCosts) SummaryValue("终身费用", currency(report.lifetime, report.lifetimeUnknownCount))
             if (report.unallocated.signum() > 0 || report.unallocatedUnknownCount > 0) SummaryValue("其中待分摊", currency(report.unallocated, report.unallocatedUnknownCount))
@@ -503,7 +532,6 @@ private fun ReportTotals(page: ReportPage, modifier: Modifier, today: Long, view
             if (report.unknownCostCount > 0) SummaryValue("未知权益或费用", "${report.unknownCostCount} 项")
             if (report.unknownExchangeCount > 0) SummaryValue("缺少汇率依据", "${report.unknownExchangeCount} 项")
             if (report.unknownAllocationCount > 0) SummaryValue("分摊归属未确定", "${report.unknownAllocationCount} 项")
-            if (!hasCost && !hasPaid && !report.hasLifetimeCosts) ReportEmpty("本期间没有已记录的支出")
         }
     }
 }
@@ -539,13 +567,13 @@ private fun ReportChart(report: Report, modifier: Modifier, today: Long, selecte
 }
 
 @Composable
-private fun ReportTableHeader(kind: ReportExport, enabled: Boolean, export: (ReportExport) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Section(kind.title)
+private fun ReportTableHeader(kind: ReportExport, enabled: Boolean, export: (ReportExport) -> Unit, title: String = kind.title) {
+    FlowRow(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Section(title)
         TextButton(onClick = { export(kind) }, enabled = enabled, modifier = Modifier.semantics {
             contentDescription = "导出${kind.title} CSV"
-        }) { Text("导出 CSV") }
+        }) { Text("导出${kind.title}") }
     }
 }
 
@@ -587,6 +615,11 @@ internal fun ReportTrend(trend: List<ReportBucket>, currencyCode: String, today:
     val bucket = trend[selected]
     val paidText = if (bucket.hasCashRecords) reportAmountText(bucket.paid, currencyCode, bucket.unknownCash) else "无记录"
     val costText = if (bucket.hasCostRecords) reportAmountText(bucket.amortized, currencyCode, bucket.unknownCost) else "无记录"
+    if (trend.size == 1 && bucket.amortized.signum() == 0 && bucket.paid.signum() == 0) {
+        SummaryValue("实付", paidText)
+        SummaryValue("摊销", costText)
+        return
+    }
     fun select(index: Int) = onSelect(trend[index].startDay)
     val handleSelect by rememberUpdatedState(onSelect)
     val currentSelected by rememberUpdatedState(selected)

@@ -63,6 +63,7 @@ class CalendarSyncFlowTest {
                 }
                 saveOpenedReminderCalendarDates(context, ledgerId, item.id, setOf(due - 10))
                 ActivityScenario.launch(MainActivity::class.java).use {
+                    compose.openLibrary()
                     openCalendarSettings()
                     val toggle = compose.onNodeWithText("同步到系统日历")
                     toggle.assertIsOff().performClick()

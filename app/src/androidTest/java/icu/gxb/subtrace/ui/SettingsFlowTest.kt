@@ -327,8 +327,15 @@ class SettingsFlowTest {
             val subscription = Subscription(newId(), "自动备份验收 ${newId().take(8)}", startDay = BeijingCalendar.today())
             var preserveForReboot = false
             try {
-                runBlocking { store.update("设置备份验收间隔") { it.copy(backupPolicy = BackupPolicy(intervalDays = 3, retention = 1)) } }
+                runBlocking { store.update("设置备份验收间隔") { it.copy(backupPolicy = BackupPolicy(enabled = true, intervalDays = 3, retention = 1)) } }
                 openSettings()
+                compose.onNodeWithText("等待授权目录").performScrollTo().assertIsDisplayed()
+                compose.onNodeWithText("授权目录").assertExists()
+                compose.onNode(hasText("备份目录") and hasClickAction()).performScrollTo().assertIsDisplayed()
+                compose.reviewCapture("directory-needed")
+                // 目录授权后系统可立即执行定时任务。先单独核对手动备份生成的文件。
+                compose.onNodeWithText("定时自动备份").performScrollTo().performClick()
+                compose.waitUntil(10_000) { !runBlocking { store.awaitState().backupPolicy.enabled } }
                 compose.onNode(hasText("备份目录") and hasClickAction()).performScrollTo().performClick()
                 val selector = By.res(Pattern.compile(".*\\.documentsui:id/toolbar"))
                 compose.waitUntil(15_000) { device.hasObject(selector) }
@@ -376,8 +383,11 @@ class SettingsFlowTest {
                 assertTrue(!firstName.contains(".pending"))
                 assertEquals(BackupRun.Unchanged, runBlocking { AutomaticBackups.run(context, store, immediate = true) })
                 assertEquals(1, documentsCount())
-                runBlocking { store.update("登记自动备份测试订阅") { it.copy(subscriptions = it.subscriptions + (subscription.id to subscription),
-                    backupPolicy = it.backupPolicy.copy(enabled = true)) } }
+                runBlocking { store.update("登记自动备份测试订阅") { it.copy(subscriptions = it.subscriptions + (subscription.id to subscription)) } }
+                compose.onNodeWithText("定时自动备份").performScrollTo().performClick()
+                compose.waitUntil(10_000) { compose.onAllNodes(hasText("由系统定时调度")).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("由系统定时调度").performScrollTo().assertIsDisplayed()
+                compose.reviewCapture("directory-authorized")
                 val manager = WorkManager.getInstance(context)
                 val request = OneTimeWorkRequestBuilder<AutomaticBackupWorker>().build()
                 manager.enqueue(request)
@@ -437,15 +447,26 @@ class SettingsFlowTest {
                 val rotatedBackup = runBlocking { store.readBackup(resolver, Uri.parse(rotated.uri), replacementPassphrase) }
                 try { assertEquals(rotated.version.head, rotatedBackup.headId) }
                 finally { store.discardBackup(rotatedBackup) }
+                compose.waitUntil(15_000) { compose.onAllNodes(hasText("已设置自动备份口令")).fetchSemanticsNodes().isEmpty() }
                 runBlocking { AutomaticBackups.forgetPassphrase(context) }
+                compose.waitUntil(15_000) { compose.onAllNodes(hasText("等待设置本机口令")).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("等待设置本机口令").performScrollTo().assertIsDisplayed()
+                compose.onNode(hasText("设置本机口令") and hasClickAction()).performScrollTo().assertIsDisplayed()
+                compose.reviewCapture("passphrase-needed")
+                compose.waitUntil(15_000) { manager.getWorkInfosForUniqueWork(AutomaticBackups.WORK).get().none { !it.state.isFinished } }
                 assertEquals(BackupRun.Failed(BackupFailure.CREDENTIAL), runBlocking { AutomaticBackups.run(context, store, immediate = true) })
                 assertEquals(rotated, AutomaticBackups.state(context).value.lastSuccess)
                 resolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 val failure = runBlocking { AutomaticBackups.run(context, store, immediate = true) }
                 assertEquals(BackupRun.Failed(BackupFailure.DIRECTORY), failure)
                 assertEquals(rotated, AutomaticBackups.state(context).value.lastSuccess)
+                compose.waitUntil(15_000) { compose.onAllNodes(hasText("等待授权目录")).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("等待授权目录").performScrollTo().assertIsDisplayed()
+                compose.onNode(hasText("授权目录") and hasClickAction()).assertIsDisplayed()
+                compose.reviewCapture("directory-revoked")
                 runBlocking { AutomaticBackups.revokeDirectory(context) }
                 assertEquals(null, AutomaticBackups.state(context).value.directory)
+                compose.onNodeWithText("等待授权目录").performScrollTo().assertIsDisplayed()
             } finally {
                 if (!preserveForReboot) {
                     runBlocking {

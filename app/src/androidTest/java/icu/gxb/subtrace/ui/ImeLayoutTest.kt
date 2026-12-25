@@ -31,6 +31,8 @@ import org.junit.Test
 class ImeLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @org.junit.Before fun openSubscriptions() = compose.openLibrary()
+
     @Test
     fun expandedFormFollowsTheKeyboardAndKeepsItsToolbarVisible() {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())

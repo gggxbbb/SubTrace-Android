@@ -7,6 +7,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -118,7 +119,6 @@ internal data class SubscriptionRow(
     val monthlyUnknown: Boolean = false,
     val nextStartDay: Long? = null,
     val plan: String? = null,
-    val recordedExpiry: Long? = null,
 ) {
     val attentionDay: Long? get() = nextStartDay?.takeIf { !activeToday } ?: estimatedDay ?: expiry
 
@@ -174,8 +174,7 @@ internal fun directoryContent(compiled: CompiledLedger, today: Long): DirectoryC
             renewal.takeIf { expiry == null && queries.renewalEnabled(id, today) }, record,
             daily?.complete == false, month?.any { it.unknownCount > 0 } == true,
             queries.nextServiceStart(id, today).takeIf { subscription.id !in overview.activeIds },
-            Billing.currentPlan(subscription, payments, today).takeUnless { it == subscription.name },
-            payments.recordedExpiry())
+            Billing.currentPlan(subscription, payments, today).takeUnless { it == subscription.name })
     }
     return DirectoryContent(overview, rows)
 }
@@ -253,6 +252,7 @@ private fun DirectoryView(
     var query by rememberSaveable { mutableStateOf("") }
     var categoryId by rememberSaveable(persisted.categoryId) { mutableStateOf(persisted.categoryId) }
     var savedFilter by rememberSaveable(persisted.filter) { mutableStateOf(SubscriptionFilter.valueOf(persisted.filter)) }
+    var beforeDue by rememberSaveable { mutableStateOf(SubscriptionFilter.ALL.name) }
     var sort by rememberSaveable(persisted.sort) { mutableStateOf(SubscriptionSort.valueOf(persisted.sort)) }
     var ascending by rememberSaveable(persisted.ascending) { mutableStateOf(persisted.ascending) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
@@ -260,16 +260,26 @@ private fun DirectoryView(
     if (savedFilter != filter) SideEffect { savedFilter = filter }
     fun preferencesChanged() = onPreferencesChanged(DirectoryPreferences(cards, savedFilter.current.name, categoryId, sort.name, ascending))
     val rows = directory.rows
-    val categories = remember(rows) { rows.mapNotNull { row -> row.subscription.categoryId?.let { it to row.subscription.category } }
-        .distinctBy { it.first }.sortedBy { it.second }.toMap() }
+    val categories = remember(rows) {
+        buildMap {
+            if (rows.any { it.subscription.categoryId == null }) put(UNCATEGORIZED, "未分类")
+            putAll(rows.mapNotNull { row -> row.subscription.categoryId?.let { it to row.subscription.category } }
+                .distinctBy { it.first }.sortedBy { it.second })
+        }
+    }
     val category = categories[categoryId].orEmpty()
-    val dueCount = rows.count { it.matches(SubscriptionFilter.DUE, today) }
-    val filtered = remember(rows, categoryId, category, query, filter, sort, ascending, today) {
-        rows.filter {
-            it.matches(filter, today) && (category.isEmpty() || it.subscription.categoryId == categoryId) &&
-                (listOfNotNull(it.subscription.name, it.subscription.category, it.subscription.merchant, it.subscription.account) + it.subscription.aliases)
-                    .any { value -> value.contains(query.trim(), true) }
-        }.sortedWith(subscriptionOrder(sort, ascending, today))
+    val matches = remember(rows, categoryId, category, query) {
+        val keyword = query.trim()
+        rows.filter { row ->
+            val item = row.subscription
+            (category.isEmpty() || (item.categoryId ?: UNCATEGORIZED) == categoryId) &&
+                (keyword.isEmpty() || (listOfNotNull(item.name, row.plan, item.category, item.merchant, item.account) + item.aliases)
+                    .any { it.contains(keyword, ignoreCase = true) })
+        }
+    }
+    val dueCount = remember(matches, today) { matches.count { it.matches(SubscriptionFilter.DUE, today) } }
+    val filtered = remember(matches, filter, sort, ascending, today) {
+        matches.filter { it.matches(filter, today) }.sortedWith(subscriptionOrder(sort, ascending, today))
     }
     val fontScale = LocalDensity.current.fontScale
     val focus = LocalFocusManager.current
@@ -283,7 +293,8 @@ private fun DirectoryView(
     val advancedState = filter != SubscriptionFilter.ALL && filter != SubscriptionFilter.DUE
     val customSort = sort != SubscriptionSort.ATTENTION
     val filtering = advancedState || category.isNotEmpty() || customSort
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+      val stacked = maxWidth < 380.dp * fontScale.coerceAtLeast(1f)
       LazyVerticalGrid(
         columns = if (cards) GridCells.Adaptive(248.dp * fontScale.coerceAtLeast(1f)) else GridCells.Fixed(1),
         state = grid,
@@ -296,7 +307,10 @@ private fun DirectoryView(
           Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             LedgerSearchField(query, { query = it }, "搜索订阅", Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { showFilters = true }) {
+                    IconButton(onClick = {
+                        focus.clearFocus()
+                        showFilters = true
+                    }) {
                         Box {
                             Icon(painterResource(R.drawable.ic_filter_list), "筛选与排序")
                             if (filtering) Badge(Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp))
@@ -312,6 +326,17 @@ private fun DirectoryView(
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (dueCount > 0 || filter == SubscriptionFilter.DUE || query.isNotBlank() || category.isNotEmpty()) {
+                    FilterChip(filter == SubscriptionFilter.DUE, {
+                        focus.clearFocus()
+                        if (filter == SubscriptionFilter.DUE) savedFilter = SubscriptionFilter.valueOf(beforeDue).current
+                        else {
+                            beforeDue = filter.name
+                            savedFilter = SubscriptionFilter.DUE
+                        }
+                        preferencesChanged()
+                    }, label = { Text("14 天内到期 $dueCount") })
+                }
                 if (advancedState) ActiveFilterChip("状态 · ${filter.label}") { savedFilter = SubscriptionFilter.ALL; preferencesChanged() }
                 if (category.isNotEmpty()) ActiveFilterChip("分类 · $category") { categoryId = ""; preferencesChanged() }
                 if (customSort) {
@@ -322,34 +347,33 @@ private fun DirectoryView(
                         preferencesChanged()
                     }
                 }
-                if (dueCount > 0 || filter == SubscriptionFilter.DUE) {
-                    FilterChip(filter == SubscriptionFilter.DUE, {
-                        savedFilter = if (filter == SubscriptionFilter.DUE) SubscriptionFilter.ALL else SubscriptionFilter.DUE
-                        query = ""
-                        categoryId = ""
-                        preferencesChanged()
-                    }, label = { Text("14 天内到期 $dueCount") })
-                }
             }
           }
         }
         if (filtered.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
             Column(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("没有符合条件的订阅", style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = {
-                    categoryId = ""
-                    query = ""
-                    savedFilter = SubscriptionFilter.ALL
-                    sort = SubscriptionSort.ATTENTION
-                    ascending = true
-                    preferencesChanged()
-                }) { Text("清除筛选") }
+                if (query.isBlank() && category.isEmpty() && filter == SubscriptionFilter.ALL) {
+                    Text("全部订阅均已归档", style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = {
+                        savedFilter = SubscriptionFilter.ARCHIVED
+                        preferencesChanged()
+                    }) { Text("查看已归档") }
+                } else {
+                    Text("没有符合条件的订阅", style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = {
+                        focus.clearFocus()
+                        categoryId = ""
+                        query = ""
+                        savedFilter = SubscriptionFilter.ALL
+                        preferencesChanged()
+                    }) { Text("清除筛选") }
+                }
             }
         }
         itemsIndexed(filtered, key = { _, row -> row.subscription.id }) { index, row ->
             val subscription = row.subscription
             val active = subscription.id == selectedId
-            val summary = subscriptionRowSummary(row, today, selected = active)
+            val summary = subscriptionRowSummary(row, today, selected = active, separateDate = stacked || cards)
             val daily = row.daily?.let { reportAmountText(it, directory.overview.currency, row.dailyUnknown) }
             val monthly = row.monthly?.let { reportAmountText(it, directory.overview.currency, row.monthlyUnknown) }
             val excluded = !subscription.includedInReports
@@ -370,7 +394,7 @@ private fun DirectoryView(
                             if (compactOverview) {
                                 Text(subscription.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (daily != null) Column(Modifier.widthIn(max = 120.dp * fontScale.coerceAtLeast(1f)), horizontalAlignment = Alignment.End) {
+                                if (daily != null && !stacked) Column(Modifier.widthIn(max = 120.dp * fontScale.coerceAtLeast(1f)), horizontalAlignment = Alignment.End) {
                                     Text(daily, style = MaterialTheme.typography.labelLarge.tabularNumbers())
                                     Text("今日摊销", style = MaterialTheme.typography.labelSmall)
                                 }
@@ -380,9 +404,28 @@ private fun DirectoryView(
                         if (!compactOverview) Text(subscription.name, style = MaterialTheme.typography.titleLarge, maxLines = 2,
                             overflow = TextOverflow.Ellipsis)
                         Text(summary, style = MaterialTheme.typography.bodyMedium)
-                        val costs = listOfNotNull(daily?.takeUnless { compactOverview }?.let { "今日摊销 $it" },
+                        val costs = listOfNotNull(daily?.takeUnless { compactOverview && !stacked }?.let { "今日摊销 $it" },
                             if (excluded) ARCHIVED_MONTHLY_LABEL else monthly?.let { "本月摊销 $it" })
                         if (costs.isNotEmpty()) Text(costs.joinToString(" · "), style = MaterialTheme.typography.labelLarge.tabularNumbers())
+                    }
+                } else if (stacked) SegmentedListItem(
+                    selected = active, onClick = { selectSubscription(subscription.id) },
+                    modifier = animation,
+                    shapes = ListItemDefaults.segmentedShapes(index, filtered.size),
+                    supportingContent = {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(summary, style = MaterialTheme.typography.bodyMedium)
+                            if (showMonthly && excluded) Text(ARCHIVED_MONTHLY_LABEL)
+                            else if (amount != null) Text((if (showMonthly) "本月摊销 " else "今日摊销 ") + amount,
+                                style = MaterialTheme.typography.labelLarge.tabularNumbers())
+                        }
+                    },
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        SubscriptionAvatar(subscription, size = 36.dp)
+                        Text(subscription.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (active) Icon(Icons.Rounded.Check, null)
                     }
                 } else SegmentedListItem(
                     selected = active, onClick = { selectSubscription(subscription.id) },
@@ -420,7 +463,11 @@ private fun DirectoryView(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("筛选与排序", style = MaterialTheme.typography.headlineSmall)
-            SelectField("状态", filter, SubscriptionFilter.options, SubscriptionFilter::label) { savedFilter = it; preferencesChanged() }
+            SelectField("状态", filter, SubscriptionFilter.options, SubscriptionFilter::label) {
+                if (it == SubscriptionFilter.DUE && filter != it) beforeDue = filter.name
+                savedFilter = it
+                preferencesChanged()
+            }
             if (categories.isNotEmpty()) SelectField("分类", categoryId.takeIf { it in categories }.orEmpty(), listOf("") + categories.keys,
                 { categories[it] ?: "全部" }) { categoryId = it; preferencesChanged() }
             Section("排序")
@@ -446,9 +493,9 @@ private fun ActiveFilterChip(label: String, clear: () -> Unit) {
 }
 
 @Composable
-private fun subscriptionRowSummary(row: SubscriptionRow, today: Long, selected: Boolean): androidx.compose.ui.text.AnnotatedString {
+private fun subscriptionRowSummary(row: SubscriptionRow, today: Long, selected: Boolean, separateDate: Boolean): androidx.compose.ui.text.AnnotatedString {
     val colors = MaterialTheme.colorScheme
-    val expiry = row.expiry ?: row.recordedExpiry
+    val expiry = row.expiry
     val near = row.matches(SubscriptionFilter.DUE, today)
     val expired = row.matches(SubscriptionFilter.EXPIRED, today)
     val status = when {
@@ -466,8 +513,11 @@ private fun subscriptionRowSummary(row: SubscriptionRow, today: Long, selected: 
         else -> "${dateText(expiry)} 到期"
     }
     return buildAnnotatedString {
-        row.plan?.let { append("$it · ") }
-        if (row.subscription.category.isNotBlank()) append("${row.subscription.category} · ")
+        val labels = listOfNotNull(row.plan, row.subscription.category.takeIf(String::isNotBlank))
+        if (labels.isNotEmpty()) {
+            append(labels.joinToString(" · "))
+            append(if (separateDate) "\n" else " · ")
+        }
         when {
             !selected && expired -> withStyle(SpanStyle(color = colors.error)) { append(status) }
             !selected && near -> withStyle(SpanStyle(color = colors.tertiary)) { append(status) }

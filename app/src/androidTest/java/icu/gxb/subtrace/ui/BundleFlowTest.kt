@@ -58,6 +58,8 @@ import java.util.UUID
 class BundleFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @org.junit.Before fun openSubscriptions() = compose.openLibrary()
+
     @Test
     fun changingAndRemovingUpgradeSourcePreviewsCostsAndRestoresActualCash() {
         val key = UUID.randomUUID().toString()
@@ -225,7 +227,7 @@ class BundleFlowTest {
         LedgerStore.open(target).use { store ->
             val before = runBlocking { store.history.first() }.firstOrNull()?.id
             click("联合会员")
-            find(hasContentDescription("新建联合会员")).performClick()
+            find(createBundleAction).performClick()
             click("保存")
             find(hasText("请输入联合会员名称")).assertIsDisplayed()
             find(hasText("请输入实付总额")).assertIsDisplayed()
@@ -257,7 +259,7 @@ class BundleFlowTest {
             }
             try {
                 click("联合会员")
-                find(hasContentDescription("新建联合会员")).performClick()
+                find(createBundleAction).performClick()
                 click("关联已有订阅")
                 enter("搜索名称或分类", "无此订阅 $id")
                 find(hasText("没有匹配的订阅")).assertIsDisplayed()
@@ -283,7 +285,7 @@ class BundleFlowTest {
         val zero = displayAmount(0.toBigDecimal(), currency)
 
         click("联合会员")
-        find(hasContentDescription("新建联合会员")).performClick()
+        find(createBundleAction).performClick()
         enter("联合会员名称", name)
         enter("实付总额", "100")
         click("新建子订阅")

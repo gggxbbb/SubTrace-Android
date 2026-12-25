@@ -32,7 +32,9 @@ internal object LedgerImports {
         val local = current.inspection
         val remote = incoming.inspection
         if (local.header.ledgerId != remote.header.ledgerId) {
-            val fresh = local.revisions.size == 1 && current.ledger.facts.facts.values.singleOrNull()?.payload is LedgerEventPayload.LedgerInit
+            val facts = current.ledger.facts.facts.values
+            val fresh = local.revisions.size == 1 && facts.size in 1..2 &&
+                facts.all { it.payload is LedgerEventPayload.LedgerInit || it.payload == initialHomeSetting }
             return (if (fresh) LedgerImportKind.FRESH else LedgerImportKind.DIFFERENT) to null
         }
         val localVersions = local.revisions.associateBy { it.header.id }

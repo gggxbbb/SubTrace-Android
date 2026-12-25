@@ -55,11 +55,22 @@ class ReminderPlanTest {
         assertEquals("today", entry.decision(issued.copy(automaticCount = 2), first.plusDays(1), zone, options).due?.tag)
     }
 
+    @Test fun snoozeChoicesExcludeDeadlineAndCollapseQuietHours() {
+        val late = first.plusDays(1).with(LocalTime.of(23, 45))
+        assertTrue(options.snoozeChoices(entry.until, late).isEmpty())
+        assertTrue(options.snoozeChoices(entry.until, late.minusMinutes(15)).isEmpty())
+        val quiet = options.copy(quiet = true)
+        val tonight = first.with(LocalTime.of(21, 45))
+        assertEquals(listOf(SnoozeChoice(ReminderAction.HALF_HOUR, first.plusDays(1).with(quiet.quietEnd), true)),
+            quiet.snoozeChoices(entry.until, tonight))
+        assertTrue(quiet.snoozeChoices(entry.until, tonight.plusDays(1)).isEmpty())
+    }
+
     @Test fun snoozeReplacesTheNextStageAndRespectsQuietHours() {
         val quiet = options.copy(quiet = true)
-        val snooze = requireNotNull(quiet.snoozeAt(ReminderAction.TWO_HOURS, second.plusHours(2)))
+        val snooze = requireNotNull(quiet.snoozeChoice(ReminderAction.TWO_HOURS, second.plusHours(2))).at
         assertEquals(first.plusDays(1).minusHours(1), snooze)
-        assertNull(quiet.snoozeAt(ReminderAction.TONIGHT, second.plusMinutes(1)))
+        assertNull(quiet.snoozeChoice(ReminderAction.TONIGHT, second.plusMinutes(1)))
         val postponed = issued.copy(tag = null, snooze = snooze.millis())
         val waiting = entry.decision(postponed, second.plusHours(4), zone, quiet)
         assertNull(waiting.due)

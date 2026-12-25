@@ -39,7 +39,7 @@ class RecentAgendaTest {
         LedgerStore.open(context).use { store ->
             val today = LocalDate.now(runBlocking { store.awaitCompiled() }.timezone).toEpochDay()
             val due = today + 1
-            val item = Subscription(newId(), "日历验收 ${newId().take(6)}", startDay = due - 30)
+            val item = Subscription(newId(), "日历验收 ${newId().take(6)}", startDay = due - 30, remindDays = emptyList())
             val payment = Payment(newId(), item.id, item.startDay, item.startDay, due, Money("30", "CNY"))
             runBlocking {
                 store.update("登记日历验收会员") {
@@ -53,9 +53,8 @@ class RecentAgendaTest {
                 assertTrue(ledger.matchesReminder(item.id, due, route.renewalProof))
                 val snapshot = runBlocking { store.snapshot.first() }
                 ActivityScenario.launch(MainActivity::class.java).use {
-                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
-                    compose.onNode(hasClickAction() and hasText("近期")).performClick()
                     compose.waitUntil(20_000) { compose.onAllNodesWithTag("recent-agenda").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNode(hasClickAction() and hasText("近期")).assertIsSelected()
                     val date = LocalDate.ofEpochDay(today)
                     if (compose.onAllNodesWithContentDescription("下个月").fetchSemanticsNodes().isEmpty()) {
                         compose.onNodeWithText("${date.year} 年 ${date.monthValue} 月").performClick()
@@ -70,11 +69,12 @@ class RecentAgendaTest {
                     list.performScrollToNode(hasText(item.name))
                     compose.onNodeWithText(item.name).assertIsDisplayed()
                     compose.onNodeWithText("登记续费").performClick()
-                    compose.waitUntil(15_000) { compose.onAllNodesWithText("付款日期").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("服务开始日期").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("付款日期").assertDoesNotExist()
                     compose.onNode(hasText("服务开始日期") and hasText(dateText(due))).assertExists()
                     compose.onNodeWithContentDescription("返回").performClick()
-                    compose.waitUntil(15_000) { compose.onAllNodesWithText("显示全部").fetchSemanticsNodes().isNotEmpty() }
-                    compose.onNodeWithText("显示全部").performClick()
+                    compose.waitUntil(15_000) { compose.onAllNodesWithText("返回近期").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithText("返回近期").performClick()
                     assertEquals(snapshot, runBlocking { store.snapshot.first() })
                 }
             } finally {

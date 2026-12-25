@@ -89,7 +89,7 @@ class SubscriptionReminderFlowTest {
                 assertEquals(start.toInstant().toEpochMilli(), intent.getLongExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, -1L))
                 assertFalse(intent.getBooleanExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true))
                 ActivityScenario.launch(MainActivity::class.java).use {
-                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
+                    compose.openLibrary()
                     compose.onNodeWithTag("subscription-directory").performScrollToNode(hasText(item.name) and hasClickAction())
                     compose.onNodeWithText(item.name).performClick()
                     compose.waitUntil(20_000) { compose.onAllNodesWithText("重要提醒").fetchSemanticsNodes().isNotEmpty() }
@@ -155,13 +155,12 @@ class SubscriptionReminderFlowTest {
             try {
                 val state = runBlocking { store.awaitState() }
                 ActivityScenario.launch(MainActivity::class.java).use {
-                    compose.waitUntil(20_000) { compose.onAllNodesWithTag("subscription-directory").fetchSemanticsNodes().isNotEmpty() }
-                    compose.onNode(hasClickAction() and hasText("近期")).performClick()
                     compose.waitUntil(30_000) {
                         ReminderDevice.pending(context, ledgerId).map { it.subscriptionId }.containsAll(ids)
                     }
                     compose.waitUntil(15_000) { compose.onAllNodesWithTag("recent-agenda").fetchSemanticsNodes().isNotEmpty() }
-                    compose.waitUntil(15_000) { compose.onAllNodesWithText("待处理").fetchSemanticsNodes().isNotEmpty() }
+                    compose.waitUntil(15_000) { compose.onAllNodesWithTag("pending-header").fetchSemanticsNodes().isNotEmpty() }
+                    compose.onNodeWithTag("pending-header").performClick()
                     val cards = ReminderDevice.pending(context, ledgerId).filter { it.subscriptionId in ids }.associateBy { it.subscriptionId }
                     val firstTag = "reminder-pending-${cards.getValue(first.id).key}"
                     val secondTag = "reminder-pending-${cards.getValue(second.id).key}"

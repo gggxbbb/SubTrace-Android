@@ -84,6 +84,9 @@ class ScreenEventPlannerTest {
     @Test fun presentationPreferencesMergeIntoTheLedgerAndRoundTripThroughHistory() = runBlocking {
         val repository = LedgerRepository(folder.root.resolve("presentation-preferences.jsonl"), LedgerId(newId()))
         repository.open()
+        assertEquals("SUBSCRIPTIONS", presentationPreferences(emptyMap()).defaultPage)
+        assertEquals("RECENT", state(repository).presentation.defaultPage)
+        assertEquals(SettingValue.TextValue("RECENT"), ready(repository).settings["navigation.home"])
         val initialHead = requireNotNull(ready(repository).facts.head)
         val preferences = PresentationPreferences(LedgerTheme.DARK, false,
             DirectoryPreferences(true, "DUE", "", "EXPIRY", false), "REPORTS",
@@ -187,6 +190,33 @@ class ScreenEventPlannerTest {
         assertEquals(known("40"), final.suggestPrice(plan, term, day + 60)?.amount)
         assertEquals(listOf(Triple(day + 10, known("10"), known("25"))), final.priceIncreases().map { Triple(it.day, it.previous, it.current) })
         assertEquals(originalShares, ready(repository).allocations.associate { it.destination.reference to it.amount })
+    }
+
+    @Test fun serviceNotesSurviveCorrectionRestoreAndAddingOrRemovingCash() = runBlocking {
+        val path = folder.root.resolve("service-notes.jsonl")
+        val repository = LedgerRepository(path, LedgerId(newId()))
+        repository.open()
+        val sub = Subscription(newId(), "赠送时长", startDay = day, mode = TrackingMode.MANUAL)
+        val service = Payment(newId(), sub.id, null, day, day + 31, note = "BonusMonth")
+        commit(repository, state(repository).copy(subscriptions = mapOf(sub.id to sub), payments = mapOf(service.id to service)))
+        val head = requireNotNull(ready(repository).facts.head)
+        repository.open()
+        assertEquals(service.note, state(repository).payments.getValue(service.id).note)
+        val corrected = service.copy(note = "赠送一个月\n兑换成功")
+        commit(repository, state(repository).copy(payments = mapOf(service.id to corrected)))
+        val backup = repository.exportBackup(folder.root.resolve("notes-export.jsonl"))
+        assertEquals(corrected.note, ScreenLedgerProjection(backup.compiled, day).state().payments.getValue(service.id).note)
+        assertTrue(backup.compiled.cash.isEmpty())
+        val paid = service.copy(paidDay = day, amount = Money("8", "CNY"), note = "已付款")
+        commit(repository, state(repository).copy(payments = mapOf(service.id to paid)))
+        assertEquals(paid.note, state(repository).payments.getValue(service.id).note)
+        assertEquals(1, ready(repository).cash.size)
+        commit(repository, state(repository).copy(payments = mapOf(service.id to service.copy(note = ""))))
+        assertEquals("", state(repository).payments.getValue(service.id).note)
+        assertTrue(ready(repository).cash.isEmpty())
+        val restore = requireNotNull(repository.previewRestore(head, LocalDate.ofEpochDay(day)))
+        repository.commit(restore, credentialsConfirmed = true, warningsConfirmed = true)
+        assertEquals(service.note, state(repository).payments.getValue(service.id).note)
     }
 
     @Test fun editingExistingScreenRecordsProducesTypedFactsAndReopensWithoutRoom() = runBlocking {

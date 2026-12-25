@@ -76,6 +76,7 @@ class SubscriptionCategoryFlowTest {
             }
             try {
                 ActivityScenario.launch(MainActivity::class.java).use {
+                    compose.openLibrary()
                     compose.waitUntil(25_000) {
                         compose.onAllNodesWithContentDescription("新建订阅").fetchSemanticsNodes().isNotEmpty()
                     }

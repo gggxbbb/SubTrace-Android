@@ -9,11 +9,19 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import androidx.test.core.app.ActivityScenario
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
@@ -25,6 +33,10 @@ import androidx.work.WorkManager
 import androidx.work.Data
 import androidx.work.workDataOf
 import icu.gxb.subtrace.MainActivity
+import icu.gxb.subtrace.ui.createBundleAction
+import icu.gxb.subtrace.ui.openLibrary
+import icu.gxb.subtrace.ui.reminderMomentText
+import icu.gxb.subtrace.ui.reviewCapture
 import icu.gxb.subtrace.data.LedgerStore
 import icu.gxb.subtrace.data.eventlog.BillingPeriod
 import icu.gxb.subtrace.data.eventlog.CashDraft
@@ -43,6 +55,7 @@ import icu.gxb.subtrace.domain.CycleUnit
 import icu.gxb.subtrace.domain.Money
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.TrackingMode
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZonedDateTime
 import kotlinx.coroutines.delay
@@ -421,6 +434,228 @@ class PlatformIntegrationTest {
     private fun notificationCards(notification: Notification): List<ReminderCard> = notification.extras.getString(EXTRA_REMINDER_TOKEN)
         ?.let { reminderNotificationBinding(context, it)?.members?.values?.toList() }.orEmpty()
 
+    @Test fun snoozeChoicesAgreeAcrossNotificationAndAgendaAtQuietAndExpiryBoundaries() = runBlocking {
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        val originalTiming = RenewalReminders.timing(context)
+        val originalOptions = ReminderDevice.options(context)
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val device = UiDevice.getInstance(instrumentation)
+        LedgerStore.open(context).use { store ->
+            val source = store.awaitCompiled()
+            val now = ZonedDateTime.now().withSecond(0).withNano(0)
+            val today = LocalDate.now(source.timezone)
+            val day = today.toEpochDay()
+            val cutoff = today.plusDays(1).atStartOfDay(source.timezone).withZoneSameInstant(now.zone)
+            val owner = Subscription(newId(), "静默时段验收", startDay = day - 20, remindDays = listOf(3))
+            val service = Payment(newId(), owner.id, day - 20, day - 20, day + 2, Money("22", "CNY"))
+            try {
+                RenewalReminders.setTiming(context, ReminderTiming(LocalTime.MIDNIGHT, false))
+                for (lastDay in listOf(false, true)) {
+                    val end = if (lastDay) cutoff else now.plusHours(3)
+                    val options = ReminderOptions(quiet = end > now.plusMinutes(5), quietStart = now.plusMinutes(5).toLocalTime(),
+                        quietEnd = end.toLocalTime(), evening = LocalTime.MIDNIGHT)
+                    ReminderDevice.updateOptions(context, options)
+                    val entry = if (lastDay) service.copy(endDay = day) else service
+                    store.update("登记稍后提醒验收记录") {
+                        it.copy(subscriptions = it.subscriptions + (owner.id to owner), payments = it.payments + (entry.id to entry))
+                    }
+                    runWorker()
+                    val ledger = store.awaitCompiled()
+                    val pending = ReminderDevice.pendingEntries(context, ledger.facts.ledgerId.value).single { it.card.subscriptionId == owner.id }
+                    if (lastDay) {
+                        assertEquals(cutoff.toInstant().toEpochMilli(), pending.until)
+                        val late = today.atTime(23, 45).atZone(ledger.timezone)
+                        val plan = reminderPlan(ledger, late, ReminderOptions(), emptySet())
+                        val due = plan.entries.single { it.card.subscriptionId == owner.id }
+                        assertTrue(ReminderOptions().snoozeChoices(due.until, late).isEmpty())
+                    }
+                    val notification = manager.activeNotifications.single { status ->
+                        notificationCards(status.notification).any { it.subscriptionId == owner.id }
+                    }.notification
+                    val label = if (lastDay) "本期已无可用提醒时间" else "静默时段结束后"
+                    val kind = if (lastDay) "expired" else "quiet"
+                    fun checkChoices(name: String) {
+                        awaitText(label)
+                        compose.onNodeWithText("2 小时后").assertDoesNotExist()
+                        compose.onNodeWithText("今晚").assertDoesNotExist()
+                        compose.onNodeWithText("30 分钟后").assertDoesNotExist()
+                        if (!lastDay) compose.onNodeWithText(reminderMomentText(end)).assertExists()
+                        device.waitForIdle()
+                        compose.reviewCapture("$name-$kind")
+                    }
+                    val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    try {
+                        awaitText("待处理 · 1")
+                        sendFromForeground(activity, notification.actions.single { it.title.toString() == "稍后提醒" }.actionIntent)
+                        checkChoices("notification")
+                        compose.onNodeWithText("取消").performClick()
+                        assertTrue(device.wait(Until.hasObject(By.text("待处理 · 1")), 15_000))
+                        compose.onNodeWithText(label).assertDoesNotExist()
+                        compose.onNodeWithText("待处理 · 1").performClick()
+                        awaitText("稍后提醒")
+                        compose.onNodeWithText("稍后提醒").performClick()
+                        checkChoices("agenda")
+                        if (lastDay) {
+                            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                            compose.waitUntil(10_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isEmpty() }
+                            compose.onNodeWithText("待处理 · 1").assertExists()
+                        } else {
+                            compose.onNodeWithText(label).performClick()
+                            awaitText("已设置稍后提醒")
+                            assertTrue(ReminderDevice.pending(context, ledger.facts.ledgerId.value).none { it.subscriptionId == owner.id })
+                        }
+                    } finally {
+                        instrumentation.runOnMainSync { activity.finish() }
+                        instrumentation.waitForIdleSync()
+                    }
+                }
+            } finally {
+                store.update("清理稍后提醒验收记录") {
+                    it.copy(subscriptions = it.subscriptions - owner.id, payments = it.payments - service.id)
+                }
+                ReminderDevice.updateOptions(context, originalOptions)
+                RenewalReminders.setTiming(context, originalTiming)
+            }
+        }
+    }
+
+    @Test fun notificationsKeepActiveEditors() = verifyNotificationEditors(parked = false)
+
+    @Test fun notificationsKeepEditorsOnAnotherTab() {
+        assumeTrue(context.resources.configuration.screenWidthDp >= 600)
+        verifyNotificationEditors(parked = true)
+    }
+
+    private fun verifyNotificationEditors(parked: Boolean) = runBlocking {
+        if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val timing = RenewalReminders.timing(context)
+        LedgerStore.open(context).use { store ->
+            val today = store.awaitState().businessToday()
+            val owner = Subscription(newId(), "录入中的会员", startDay = today, remindDays = emptyList())
+            val base = Payment(newId(), owner.id, today, today, today + 45, Money("45", "CNY"))
+            val addedOwners = mutableSetOf(owner.id)
+            val addedPayments = mutableSetOf(base.id)
+            suspend fun issue(count: Int): Notification {
+                val subs = (1..count).map { Subscription(newId(), "提醒会员 $it", startDay = today - 10, remindDays = listOf(7)) }
+                val payments = subs.map { Payment(newId(), it.id, it.startDay, it.startDay, today + 3, Money("20", "CNY")) }
+                val ids = subs.map { it.id }.toSet()
+                val notifications = (addedOwners - owner.id)
+                val records = (addedPayments - base.id)
+                addedOwners.addAll(ids)
+                addedPayments.addAll(payments.map { it.id })
+                store.update("登记待核对的到期事项") { state ->
+                    state.copy(subscriptions = state.subscriptions - notifications + subs.associateBy { it.id },
+                        payments = state.payments - records + payments.associateBy { it.id })
+                }
+                runWorker()
+                return manager.activeNotifications.single { status ->
+                    notificationCards(status.notification).map { it.subscriptionId }.toSet() == ids
+                }.notification
+            }
+            try {
+                RenewalReminders.setTiming(context, ReminderTiming(LocalTime.MIDNIGHT, false))
+                store.update("登记通知编辑验收会员") {
+                    it.copy(subscriptions = it.subscriptions + (owner.id to owner), payments = it.payments + (base.id to base))
+                }
+                val fields = listOf("订阅名称" to "DecemberDraft", "本次实付（可留空）" to "37.51", "联合会员名称" to "CinemaDraft")
+                for ((index, field) in fields.withIndex()) {
+                    val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    try {
+                        if (index == 0 && !parked) awaitText("查看概览") else compose.openLibrary()
+                        when (index) {
+                            0 -> compose.onNodeWithContentDescription("新建订阅").performClick()
+                            1 -> {
+                                val row = hasText(owner.name) and hasClickAction()
+                                compose.onNodeWithTag("subscription-directory").performScrollToNode(row)
+                                compose.onNode(row).performClick()
+                                awaitText("记一笔")
+                                compose.onNodeWithText("记一笔").performScrollTo().performClick()
+                            }
+                            2 -> {
+                                compose.onNode(hasText("联合会员") and hasClickAction()).performClick()
+                                compose.onNode(createBundleAction).performClick()
+                            }
+                        }
+                        val (label, input) = field
+                        awaitText(label)
+                        val editor = hasText(label) and hasSetTextAction()
+                        compose.onNode(editor).performScrollTo().performTextReplacement(input)
+                        val filled = editor and hasText(input)
+                        compose.onNode(filled).assertExists()
+                        val link = "https://example.com/control?access_token=sample-test-value"
+                        val note = "测试口令 token=sample-test-value"
+                        if (index == 0) {
+                            compose.onNodeWithText("字段模板").performScrollTo().performClick()
+                            compose.onNodeWithText("域名").performClick()
+                            awaitText("管理链接")
+                            compose.onNodeWithText("管理链接").performScrollTo().performTextReplacement(link)
+                            compose.onNodeWithText("更多信息").performScrollTo().performClick()
+                            compose.onNodeWithText("备注（可留空）").performScrollTo().performTextReplacement(note)
+                            compose.onNode(hasSetTextAction() and hasText(link)).assertExists()
+                            compose.onNode(hasSetTextAction() and hasText(note)).assertExists()
+                            compose.onNode(editor).performScrollTo()
+                        }
+                        compose.reviewCapture("draft-$index-input")
+                        for (count in 1..2) {
+                            if (parked) {
+                                compose.onNode(hasText("报表") and hasClickAction()).performClick()
+                                awaitText("按月")
+                            }
+                            val notice = issue(count)
+                            sendFromForeground(activity, requireNotNull(notice.contentIntent))
+                            if (count == 1) {
+                                awaitText("提醒会员 1")
+                                awaitDetailEditor()
+                            } else {
+                                awaitText("待处理 · 2")
+                                awaitText("稍后提醒")
+                            }
+                            val name = "draft-$index-$count"
+                            compose.reviewCapture("$name-notice")
+                            compose.onNodeWithContentDescription("返回").performClick()
+                            if (parked) {
+                                awaitText("按月")
+                                compose.onNode(hasText("订阅") and hasClickAction()).performClick()
+                            }
+                            awaitText(label)
+                            compose.onNode(editor).performScrollTo()
+                            compose.reviewCapture("$name-restored")
+                            compose.onNode(filled).assertExists()
+                            if (index == 0) {
+                                compose.onNode(hasSetTextAction() and hasText(link)).assertExists()
+                                compose.onNode(hasSetTextAction() and hasText(note)).assertExists()
+                            }
+                        }
+                        compose.onNodeWithContentDescription("返回").performClick()
+                        awaitText("继续编辑")
+                        compose.onNodeWithText("放弃").performClick()
+                        compose.waitForIdle()
+                        if (index == 0) {
+                            compose.onNodeWithContentDescription("新建订阅").performClick()
+                            awaitText(label)
+                            compose.onNode(hasText(input)).assertDoesNotExist()
+                            compose.onNodeWithText("更多信息").performScrollTo().performClick()
+                            compose.onNode(hasText(note)).assertDoesNotExist()
+                        }
+                    } finally {
+                        instrumentation.runOnMainSync { activity.finish() }
+                        instrumentation.waitForIdleSync()
+                    }
+                }
+                assertTrue(store.awaitState().subscriptions.values.none { it.name == "DecemberDraft" })
+                assertTrue(store.awaitState().payments.values.none { it.subscriptionId == owner.id && it.id != base.id })
+                assertTrue(store.awaitState().bundles.values.none { it.name == "CinemaDraft" })
+            } finally {
+                store.update("清理通知编辑验收会员") { state ->
+                    state.copy(subscriptions = state.subscriptions - addedOwners, payments = state.payments - addedPayments)
+                }
+                RenewalReminders.setTiming(context, timing)
+            }
+        }
+    }
+
     @Test fun simultaneousNoticesUseOneSummaryAndKeepRemainingNoticeVisible() = runBlocking {
         if (Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
         val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
@@ -470,7 +705,7 @@ class PlatformIntegrationTest {
                     awaitText("稍后提醒")
                     awaitText("30 分钟后")
                     awaitText("2 小时后")
-                    if (ReminderDevice.options(context).snoozeAt(ReminderAction.TONIGHT) != null) awaitText("今晚")
+                    if (ReminderDevice.options(context).snoozeChoice(ReminderAction.TONIGHT) != null) awaitText("今晚")
                     else assertTrue(compose.onAllNodesWithText("今晚").fetchSemanticsNodes().isEmpty())
                     compose.onNodeWithText("30 分钟后").performClick()
                     withTimeout(10_000) { while (notifications().isNotEmpty()) delay(100) }
@@ -553,7 +788,7 @@ class PlatformIntegrationTest {
                 val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 try {
                     sendFromForeground(activity, requireNotNull(first.contentIntent))
-                    awaitText("待处理")
+                    awaitText("待处理 · ${ids.size}")
                 } finally {
                     instrumentation.runOnMainSync { activity.finish() }
                     instrumentation.waitForIdleSync()

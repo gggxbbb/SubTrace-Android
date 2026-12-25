@@ -22,6 +22,10 @@ import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.platform.ReminderDevice
 import icu.gxb.subtrace.platform.ReminderOptions
+import icu.gxb.subtrace.platform.ReminderAction
+import icu.gxb.subtrace.platform.SnoozeChoice
+import icu.gxb.subtrace.platform.snoozeChoices
+import icu.gxb.subtrace.R
 import icu.gxb.subtrace.platform.importantReminderMoments
 import icu.gxb.subtrace.platform.openReminderCalendar
 import icu.gxb.subtrace.platform.openedReminderCalendarDates
@@ -33,11 +37,32 @@ import java.time.LocalTime
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 internal fun reminderMomentText(moment: ZonedDateTime): String =
     moment.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+
+internal val SnoozeChoice.label: Int get() = when {
+    deferredByQuietHours -> R.string.reminder_snooze_after_quiet
+    action == ReminderAction.HALF_HOUR -> R.string.reminder_snooze_half_hour
+    action == ReminderAction.TWO_HOURS -> R.string.reminder_snooze_two_hours
+    action == ReminderAction.TONIGHT -> R.string.reminder_snooze_tonight
+    else -> error("无效的稍后提醒选项")
+}
+
+@Composable
+internal fun currentSnoozeChoices(options: ReminderOptions, until: Long): List<SnoozeChoice> {
+    val choices by produceState(options.snoozeChoices(until, ZonedDateTime.now()), options, until) {
+        while (true) {
+            val now = ZonedDateTime.now()
+            value = options.snoozeChoices(until, now)
+            delay(60_000L - now.toInstant().toEpochMilli() % 60_000L)
+        }
+    }
+    return choices
+}
 
 @Composable
 internal fun SubscriptionReminders(

@@ -182,7 +182,7 @@ internal enum class Page(val title: String) {
 
 @Serializable
 internal data class Screen(val page: Page, val id: String = "", val related: String = "", val renewalDay: Long? = null,
-                           val renewalProof: ReminderProof? = null) : NavKey
+                           val renewalProof: ReminderProof? = null, val visit: String = "") : NavKey
 
 internal val LocalLedgerBottomInset = compositionLocalOf { 0.dp }
 
@@ -388,9 +388,11 @@ internal fun SubTraceApp(
     val recent = rememberNavBackStack(Screen(Page.RECENT))
     val bundles = rememberNavBackStack(Screen(Page.BUNDLES))
     val reports = rememberNavBackStack(Screen(Page.REPORTS))
-    var home by rememberSaveable { mutableStateOf(Page.SUBSCRIPTIONS) }
+    var home by rememberSaveable { mutableStateOf(Page.RECENT) }
     var homeInitialized by rememberSaveable { mutableStateOf(false) }
     var recentRequest by rememberSaveable { mutableStateOf(0) }
+    var library by rememberSaveable { mutableStateOf(Page.SUBSCRIPTIONS) }
+    var session by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(state?.presentation?.defaultPage, homeInitialized) {
         if (!homeInitialized && state != null) {
             home = Page.valueOf(requireNotNull(state).presentation.defaultPage)
@@ -404,7 +406,9 @@ internal fun SubTraceApp(
         else -> subscriptions
     }
     val stack = stackFor(home)
-    val tabStates = rememberSaveableStateHolder()
+    val tabStates = key(session) { rememberSaveableStateHolder() }
+    val editorDrafts = remember(session) { mutableMapOf<Pair<Page, Screen>, EditorDraft>() }
+    SideEffect { editorDrafts.keys.removeAll { (tab, route) -> route !in stackFor(tab) } }
     val screen = stack.last() as Screen
     val backupDirectory by AutomaticBackups.state(context).collectAsStateWithLifecycle()
     val snackbar = actions.snackbar
@@ -421,6 +425,20 @@ internal fun SubTraceApp(
         return
     }
     val backupLedgerId = repositoryState.ledger.facts.ledgerId.value
+    val launchImport = rememberBackupImport(actions, pendingImport)
+    LaunchedEffect(pendingImport.restoredPage) {
+        val destination = pendingImport.restoredPage ?: return@LaunchedEffect
+        for (target in listOf(subscriptions, recent, bundles, reports)) {
+            while (target.size > 1) target.removeAt(target.lastIndex)
+        }
+        actions.formReviews.clear()
+        session++
+        recentRequest = 0
+        library = if (destination == Page.BUNDLES) Page.BUNDLES else Page.SUBSCRIPTIONS
+        home = destination
+        homeInitialized = true
+        pendingImport.restoredPage = null
+    }
     val pendingCount by remember(context, backupLedgerId) {
         ReminderDevice.changes(context).map { ReminderDevice.pending(context, backupLedgerId).size }
             .distinctUntilChanged().flowOn(kotlinx.coroutines.Dispatchers.Default)
@@ -431,7 +449,7 @@ internal fun SubTraceApp(
         if (exchangeSource != null) ExchangeUpdates.schedule(context, store.currencyRequest())
     }
     val currentBackupPolicy = remember(repositoryState.ledger.settings) { backupPolicy(repositoryState.ledger.settings) }
-    val backupPermission = remember(backupDirectory.directory, lifecycleState, backupLedgerId) {
+    val backupPermission = remember(backupDirectory.directory, lifecycleState, backupLedgerId, backupDirectory.failure) {
         AutomaticBackups.hasPermission(context, backupDirectory.directory, backupLedgerId)
     }
     LaunchedEffect(currentBackupPolicy, backupDirectory.directory, backupDirectory.passphrase?.id, backupPermission, backupLedgerId) {
@@ -455,9 +473,12 @@ internal fun SubTraceApp(
             review.decision.complete(true)
         }
     }
-    val navigate: (Screen) -> Unit = { destination ->
-        if (stack.last() != destination) stack.add(destination)
+    fun push(tab: Page, destination: Screen) {
+        val path = stackFor(tab)
+        if ((path.last() as Screen).copy(visit = "") == destination) return
+        path.add(if (destination in path) destination.copy(visit = icu.gxb.subtrace.platform.newId()) else destination)
     }
+    val navigate: (Screen) -> Unit = { destination -> push(home, destination) }
     val activeTab = home
     val back: () -> Unit = { actions.requestBack(activeTab, screen) }
     val backRequest = actions.backRequest
@@ -480,26 +501,26 @@ internal fun SubTraceApp(
     val showHistory: (RecordKind, String) -> Unit = { kind, id ->
         navigate(Screen(Page.HISTORY, id, kind.name))
     }
-    LaunchedEffect(requestedSubscription) {
+    LaunchedEffect(requestedSubscription, homeInitialized, actions.busy) {
+        if (!homeInitialized || actions.busy) return@LaunchedEffect
         if (requestedSubscription != null) {
-            if (requestedSubscription.recent) {
-                while (recent.size > 1) recent.removeAt(recent.lastIndex)
-                recentRequest++
-                home = Page.RECENT
-                homeInitialized = true
-                requestHandled()
-                return@LaunchedEffect
-            }
             val compiled = store.awaitCompiled()
-            val proof = requestedSubscription.renewalProof
-            if (proof != null && proof.ledgerId != compiled.facts.ledgerId.value) {
+            if (requestedSubscription.ledgerId != null && requestedSubscription.ledgerId != compiled.facts.ledgerId.value) {
                 actions.tell("提醒所属账本已更换")
                 requestHandled()
                 return@LaunchedEffect
             }
+            // 在当前编辑页上打开提醒，返回时由原导航项恢复草稿。其他标签的编辑页保持原位。
+            val allAtRoot = listOf(recent, subscriptions, bundles, reports).all { it.size == 1 }
+            if (requestedSubscription.recent) {
+                if (allAtRoot || home == Page.RECENT && recent.size == 1) home = Page.RECENT
+                else push(home, Screen(Page.RECENT, related = "reminders"))
+                recentRequest++
+                requestHandled()
+                return@LaunchedEffect
+            }
+            val proof = requestedSubscription.renewalProof
             val ledger = store.state.first()
-            home = Page.SUBSCRIPTIONS
-            homeInitialized = true
             val id = requestedSubscription.subscriptionId
             val validProof = proof != null && compiled.matchesNotice(id, proof)
             if (proof != null && !validProof) actions.tell("提醒对应的权益或日期已更新")
@@ -512,22 +533,22 @@ internal fun SubTraceApp(
                 validProof && proof?.kind == icu.gxb.subtrace.data.eventlog.LedgerNoticeKind.CASH_PENDING -> Screen(Page.FUNDS, id, proof.fact)
                 else -> detail
             }
-            if (subscriptions.last() != target) {
-                while (subscriptions.size > 1) subscriptions.removeAt(subscriptions.lastIndex)
-                if (subscription != null) subscriptions.add(detail)
-                if (target != detail) subscriptions.add(target)
+            if (subscription != null) {
+                if (allAtRoot) {
+                    home = Page.SUBSCRIPTIONS
+                    push(home, detail)
+                }
+                push(home, target)
             }
             requestHandled()
         }
     }
-    var library by rememberSaveable { mutableStateOf(Page.SUBSCRIPTIONS) }
     if (home.navigationPage == Page.SUBSCRIPTIONS) SideEffect { library = home }
     val tab = { destination: Page ->
         val page = if (destination == Page.SUBSCRIPTIONS) library else destination
         if (page == home) {
-            if (formBack.intercept?.invoke() != true) {
-                while (stack.size > 1) stack.removeAt(stack.lastIndex)
-            }
+            if (stack.size > 1) requestBack()
+            else if (page == Page.RECENT) recentRequest++
         } else home = page
     }
     val size = LocalWindowInfo.current.containerSize
@@ -538,7 +559,7 @@ internal fun SubTraceApp(
     val directive = remember(adaptiveInfo) { calculatePaneScaffoldDirective(adaptiveInfo) }
     val scene = rememberListDetailSceneStrategy<NavKey>(directive = directive)
     val multiPane by rememberUpdatedState(directive.maxHorizontalPartitions > 1)
-    val dual = directive.maxHorizontalPartitions > 1 && when (home) {
+    val dual = stack.size == 2 && directive.maxHorizontalPartitions > 1 && when (home) {
         Page.SUBSCRIPTIONS -> screen.page == Page.SUBSCRIPTION
         Page.BUNDLES -> screen.page == Page.BUNDLE
         else -> false
@@ -552,13 +573,18 @@ internal fun SubTraceApp(
     val businessDay by rememberUpdatedState(today)
     val overview = stack.size == 1 || dual
     val canCreate = state != null && overview && home != Page.REPORTS
-    val showCreate = canCreate && (home == Page.BUNDLES || state?.subscriptions?.isNotEmpty() == true)
+    val showCreate = canCreate && if (home == Page.BUNDLES) state?.bundles?.isNotEmpty() == true
+        else state?.subscriptions?.isNotEmpty() == true
     var lastCreationTab by rememberSaveable { mutableStateOf(Page.SUBSCRIPTIONS) }
     if (canCreate) SideEffect { lastCreationTab = home }
     val creationTab = if (canCreate) home else lastCreationTab
     val createLabel = if (creationTab == Page.BUNDLES) "新建联合会员" else "新建订阅"
     val create: () -> Unit = {
         if (canCreate) navigate(Screen(if (creationTab == Page.BUNDLES) Page.EDIT_BUNDLE else Page.EDIT_SUBSCRIPTION))
+    }
+    val welcome: @Composable () -> Unit = {
+        WelcomeScreen(create, chooseApp = { navigate(Screen(Page.EDIT_SUBSCRIPTION, related = "chooseApp")) },
+            restore = launchImport)
     }
     val activity = LocalActivity.current as? MainActivity
     val shortcut: (KeyEvent) -> Boolean = { event ->
@@ -602,14 +628,25 @@ internal fun SubTraceApp(
     val railState = rememberWideNavigationRailState(initialValue = initialRailValue)
     val railExpanded = railState.currentValue == WideNavigationRailValue.Expanded
     val shortWindow = window.height < 520.dp
+    val railMenuInTopBar = wide && window.height < 380.dp
+    val railMenu: @Composable () -> Unit = {
+        val toggleLabel = if (railExpanded) "收起导航栏" else "展开导航栏"
+        ActionHint(toggleLabel) {
+            IconButton(onClick = {
+                railPreferences.edit().putBoolean("expanded", !railExpanded).apply()
+                scope.launch { railState.toggle() }
+            }) { Icon(Icons.Rounded.Menu, toggleLabel) }
+        }
+    }
     val compactOverview = shortWindow || LocalDensity.current.fontScale >= 1.4f
     val createInTopBar = shortWindow || (!wide && (compactOverview || home == Page.RECENT))
     val pinnedScroll = key(home, screen) { TopAppBarDefaults.pinnedScrollBehavior() }
     val title: @Composable () -> Unit = {
         val pageTitle = when {
             overview -> home.navigationPage.title
+            screen.page == Page.PAYMENT && state?.payments?.get(screen.id)?.let { it.paidDay == null } == true -> "服务记录详情"
             screen.page == Page.CATEGORIES && screen.id.isNotEmpty() -> state?.categories?.get(screen.id)?.displayName
-                ?: if (screen.id == "@uncategorized") "未分类" else screen.page.title
+                ?: if (screen.id == UNCATEGORIZED) "未分类" else screen.page.title
             else -> screenTitle(screen)
         }
         Text(pageTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -633,18 +670,13 @@ internal fun SubTraceApp(
     }.onPreviewKeyEvent { shortcut(it.nativeKeyEvent) }) {
         if (wide) {
             WideNavigationRail(state = railState, colors = WideNavigationRailDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                arrangement = if (shortWindow) Arrangement.Top else WideNavigationRailDefaults.arrangement, header = {
-                Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val toggleLabel = if (railExpanded) "收起导航栏" else "展开导航栏"
-                    ActionHint(toggleLabel) {
-                        IconButton(onClick = {
-                            railPreferences.edit().putBoolean("expanded", !railExpanded).apply()
-                            scope.launch { railState.toggle() }
-                        }) { Icon(Icons.Rounded.Menu, toggleLabel) }
+                arrangement = if (shortWindow) Arrangement.Top else WideNavigationRailDefaults.arrangement,
+                header = if (railMenuInTopBar) null else ({
+                    Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        railMenu()
+                        CreationFab(showCreate && !createInTopBar, railExpanded, createLabel, create)
                     }
-                    CreationFab(showCreate && !createInTopBar, railExpanded, createLabel, create)
-                }
-            }) {
+                })) {
                 destinations.forEach { destination ->
                     WideNavigationRailItem(
                         railExpanded = railExpanded,
@@ -664,7 +696,7 @@ internal fun SubTraceApp(
                     navigationIcon = {
                         if (stack.size > 1 && !dual) ActionHint("返回") {
                             IconButton(onClick = requestBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
-                        }
+                        } else if (railMenuInTopBar) railMenu()
                     },
                     actions = { topActions() },
                     scrollBehavior = pinnedScroll,
@@ -678,7 +710,7 @@ internal fun SubTraceApp(
             },
             snackbarHost = { SnackbarHost(snackbar) },
         ) { padding ->
-            if (state == null) {
+            if (state == null || !homeInitialized) {
                 Box(Modifier.fillMaxSize().padding(padding)) { LoadingLedger() }
                 return@Scaffold
             }
@@ -719,14 +751,14 @@ internal fun SubTraceApp(
                                 route.page == Page.BUNDLES -> ListDetailSceneStrategy.listPane(tabHome.name) {
                                     EmptyPage("选择联合会员以查看详情", ImageVector.vectorResource(R.drawable.ic_layers))
                                 }
-                                tabDetail -> ListDetailSceneStrategy.detailPane(tabHome.name)
+                                primaryDetail -> ListDetailSceneStrategy.detailPane(tabHome.name)
                                 else -> emptyMap()
                             }
                             val contentKey = if (primaryDetail) "${tabHome.name}-detail" else route.toString()
                             NavEntry(navKey, contentKey = contentKey, metadata = metadata + paneAnimation) {
                                 val ledger = state ?: return@NavEntry
                                 val currentCompiled = (liveRepositoryState.value as? RepositoryState.Ready)?.ledger ?: return@NavEntry
-                                val rootPage = route.page == tabHome
+                                val rootPage = route == tabStack.first()
                                 val bottom = padding.calculateBottomPadding()
                                 val listInset = if (rootPage && !bottomNavigation) bottom else 0.dp
                                 val routePadding = PaddingValues(bottom = bottom - listInset)
@@ -734,6 +766,13 @@ internal fun SubTraceApp(
                                 val (activeTab, activeRoute, activeGuard) = activeForm
                                 val isActiveRoute = tabHome == activeTab && route == activeRoute
                                 val closeDetail = back.takeIf { primaryDetail && multiPane && isActiveRoute }
+                                val draft = remember(editorDrafts, tabHome, route) {
+                                    when (route.page) {
+                                        Page.EDIT_SUBSCRIPTION, Page.EDIT_PAYMENT, Page.EDIT_BUNDLE ->
+                                            editorDrafts.getOrPut(tabHome to route) { EditorDraft() }
+                                        else -> null
+                                    }
+                                }
                                 Box(Modifier.fillMaxSize().padding(routePadding)
                                     .consumeWindowInsets(PaddingValues(bottom = bottom))
                                     .windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Bottom)).then(observeScroll)) {
@@ -741,23 +780,21 @@ internal fun SubTraceApp(
                                         LocalLedger provides ledger,
                                         LocalLedgerBottomInset provides listInset,
                                         LocalFormActions provides activeGuard.takeIf { isActiveRoute },
+                                        LocalEditorDraft provides draft,
                                         LocalCredentialNotice provides credentialNotice,
                                     ) {
                                         val changeLibrary: (Page) -> Unit = { target ->
                                             if (tabHome == home && target != home) home = target
                                         }
                                         when (route.page) {
-                                            Page.RECENT -> androidx.compose.runtime.key(recentRequest) {
-                                                RecentScreen(currentCompiled, businessDay, create,
-                                                    openReport = { tab(Page.REPORTS) }, feedback = actions::tell, navigate = navigate)
-                                            }
+                                            Page.RECENT -> RecentScreen(currentCompiled, businessDay, welcome,
+                                                request = if (isActiveRoute) recentRequest else 0,
+                                                requestHandled = { recentRequest = 0 },
+                                                openReport = { navigate(Screen(Page.REPORTS, related = "month")) },
+                                                feedback = actions::tell, navigate = navigate)
                                             Page.SUBSCRIPTIONS -> LibraryPane(tabHome, changeLibrary) {
                                                 SubscriptionList(currentCompiled, businessDay, selectedId, pages = pages, compactOverview = compactOverview,
-                                                    welcome = {
-                                                        WelcomeScreen(create,
-                                                            chooseApp = { navigate(Screen(Page.EDIT_SUBSCRIPTION, related = "chooseApp")) },
-                                                            restore = { navigate(Screen(Page.SETTINGS, related = "import")) })
-                                                    },
+                                                    welcome = welcome,
                                                     onPreferencesChanged = { preferences -> actions.updatePresentation("修改订阅列表偏好") { it.copy(directory = preferences) } }) {
                                                     openDetail(Page.SUBSCRIPTION, it)
                                                 }
@@ -786,6 +823,7 @@ internal fun SubTraceApp(
                                                 tabStack[tabStack.lastIndex] = Screen(Page.BUNDLE, purchase)
                                             }
                                             Page.REPORTS -> ReportScreen(ledger, currentCompiled, actions, businessDay, pages = pages,
+                                                currentMonth = route.related == "month",
                                                 openCashFact = { fact ->
                                                     val owner = currentCompiled.cashFactOwner(LedgerId(fact))
                                                     if (owner != null) navigate(Screen(Page.FUNDS, owner.value, fact)) else showHistory(RecordKind.FACT, fact)
@@ -798,7 +836,7 @@ internal fun SubTraceApp(
                                                 },
                                             ) { if (it in ledger.subscriptions) navigate(Screen(Page.SUBSCRIPTION, it)) else showHistory(RecordKind.SUBSCRIPTION, it) }
                                             Page.SETTINGS -> SettingsScreen(ledger, actions, pendingImport,
-                                                importInitially = route.related == "import",
+                                                launchImport = launchImport,
                                                 showHistory = { navigate(Screen(Page.HISTORY)) },
                                                 showCategories = { navigate(Screen(Page.CATEGORIES)) },
                                                 showReminderCheck = { navigate(Screen(Page.REMINDER_CHECK)) },

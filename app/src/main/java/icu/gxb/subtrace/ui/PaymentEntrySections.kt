@@ -55,7 +55,7 @@ internal fun PaymentServiceDates(
     chooseTerm: (CycleUnit) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        DateField("付款日期", paidDay, change = choosePaidDay)
+        if (paidDay != null) DateField("付款日期", paidDay, change = choosePaidDay)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val startField: @Composable () -> Unit = {
                 DateField(if (lifetime) "权益开始日期" else "服务开始日期", start, change = chooseStart)

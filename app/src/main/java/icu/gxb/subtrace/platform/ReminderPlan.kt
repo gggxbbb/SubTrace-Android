@@ -60,17 +60,27 @@ internal fun ReminderOptions.afterQuiet(moment: ZonedDateTime): ZonedDateTime {
     return date.atTime(quietEnd).atZone(moment.zone)
 }
 
-internal fun ReminderOptions.snoozeAt(
+internal data class SnoozeChoice(val action: ReminderAction, val at: ZonedDateTime, val deferredByQuietHours: Boolean)
+
+internal fun ReminderOptions.snoozeChoice(
     action: ReminderAction, now: ZonedDateTime = ZonedDateTime.now(),
-): ZonedDateTime? {
+): SnoozeChoice? {
     val time = when (action) {
         ReminderAction.HALF_HOUR -> now.plusMinutes(30)
         ReminderAction.TWO_HOURS -> now.plusHours(2)
         ReminderAction.TONIGHT -> now.with(evening).takeIf { it > now } ?: return null
         else -> error("该操作没有指定稍后提醒时间")
     }
-    return afterQuiet(time)
+    val at = afterQuiet(time)
+    return SnoozeChoice(action, at, at.isAfter(time))
 }
+
+internal fun ReminderOptions.snoozeChoices(until: Long, now: ZonedDateTime): List<SnoozeChoice> =
+    listOf(ReminderAction.HALF_HOUR, ReminderAction.TWO_HOURS, ReminderAction.TONIGHT)
+        .mapNotNull { action -> snoozeChoice(action, now) }
+        .filter { it.at.isAfter(now) && it.at.toInstant().toEpochMilli() < until }
+        .distinctBy { it.at.toInstant() }
+        .sortedBy { it.at.toInstant() }
 
 private val minimumGap = Duration.ofHours(4)
 

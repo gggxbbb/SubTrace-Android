@@ -154,11 +154,12 @@ internal fun SubscriptionDetail(
             val archived = subscription.status == SubscriptionStatus.ARCHIVED
             val count = if (archived) 3 else 4
             val active = subscription.status == SubscriptionStatus.ACTIVE
-            ManagementAction(if (active) "取消订阅" else "恢复订阅", if (active) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                0, count, !actions.busy) {
+            ManagementAction(if (active) "标记已取消" else "恢复订阅", if (active) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                0, count, !actions.busy, supporting = if (active) "仅更改本机记录，需另行向商户退订" else null) {
                 updateStatus(actions, id, if (active) SubscriptionStatus.CANCELLED else SubscriptionStatus.ACTIVE)
             }
-            if (!archived) ManagementAction("归档", ImageVector.vectorResource(R.drawable.ic_archive), 1, count, !actions.busy) {
+            if (!archived) ManagementAction("归档", ImageVector.vectorResource(R.drawable.ic_archive), 1, count, !actions.busy,
+                supporting = "收起订阅并停止提醒") {
                 updateStatus(actions, id, SubscriptionStatus.ARCHIVED)
             }
             ManagementAction("合并或拆分订阅", Icons.Rounded.Edit, count - 2, count, !actions.busy) { navigate(Screen(Page.TRANSFER_SUBSCRIPTION, id)) }
@@ -171,7 +172,6 @@ internal fun SubscriptionDetail(
                     current.copy(subscriptions = current.subscriptions + (id to row.copy(reportIncluded = include)))
                 }
             }
-            Text("归档会收起订阅并停止提醒。取消状态仅记录在本机，商户端需单独退订。", style = MaterialTheme.typography.bodySmall)
         }
     })
 }
@@ -189,12 +189,12 @@ internal fun cycleFrequency(unit: CycleUnit, count: Int): String {
 private fun updateStatus(actions: LedgerActions, id: String, status: SubscriptionStatus) {
     val description = when (status) {
         SubscriptionStatus.ACTIVE -> "恢复订阅"
-        SubscriptionStatus.CANCELLED -> "取消订阅"
+        SubscriptionStatus.CANCELLED -> "标记已取消"
         SubscriptionStatus.ARCHIVED -> "归档订阅"
     }
     val message = when (status) {
         SubscriptionStatus.ACTIVE -> "已恢复订阅"
-        SubscriptionStatus.CANCELLED -> "已取消订阅"
+        SubscriptionStatus.CANCELLED -> "已在本机标记取消"
         SubscriptionStatus.ARCHIVED -> "已归档订阅"
     }
     actions.updateWithUndo(description, message) { state ->
@@ -279,7 +279,8 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     fun actualCash() = ordinaryCashDraft(state, cashMode, paidDay, amount, currency, base, pendingReminder)
     val moneyError = inputError { actualCash() }
     val standardError = if (standard.isBlank()) null else inputError { state.money(standard, standardCurrency, standardBase, existing?.standardPrice) }
-    val reminderError = inputError { parseReminders(reminderDays) }
+    val remindersApplicable = !lifetime && currentLifetime == null
+    val reminderError = if (remindersApplicable) inputError { parseReminders(reminderDays) } else null
     var submitted by rememberSaveable(id) { mutableStateOf(false) }
     val errors = rememberFormErrors(id)
     GuardFormBack(id, actions.busy, back, name, category, linkedPackage, chosenIcon, standard, standardCurrency, standardBase,
@@ -357,8 +358,8 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                     error = standardError.takeIf { submitted }, modifier = errors.field("standard"))
             }
         }
-        if (!lifetime && currentLifetime == null) FormDisclosure("到期提醒", remindersExpanded) { remindersExpanded = !remindersExpanded }
-        if (remindersExpanded && !lifetime && currentLifetime == null) FormGroup {
+        if (remindersApplicable) FormDisclosure("到期提醒", remindersExpanded) { remindersExpanded = !remindersExpanded }
+        if (remindersExpanded && remindersApplicable) FormGroup {
             val tokens = reminderTokens(reminderDays)
             val selectedDays = tokens.mapNotNull(String::toIntOrNull).toSet()
             if (selectedDays.any { it >= 0 } && !permission.enabled) RenewalNotificationPermission(permission)
@@ -409,7 +410,8 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
                 url = url.trim().ifBlank { null }, note = note.trim(),
                 templateId = templateId, fieldValues = enteredFields,
                 standardPrice = standard.takeIf(String::isNotBlank)?.let { state.money(it, standardCurrency, standardBase, existing?.standardPrice) },
-                remindDays = parseReminders(reminderDays), linkedPackage = linkedPackage, icon = chosenIcon,
+                remindDays = if (remindersApplicable) parseReminders(reminderDays) else existing?.remindDays.orEmpty(),
+                linkedPackage = linkedPackage, icon = chosenIcon,
                 mode = if (materialize) TrackingMode.MANUAL else existing?.mode ?: TrackingMode.MANUAL,
                 expiryDay = if (legacyDate && !materialize) end else null,
             )

@@ -12,6 +12,7 @@ internal data class ReminderProof(val ledgerId: String, val fact: String, val ve
 
 internal data class ReminderDestination(
     val subscriptionId: String, val registerFor: Long?, val renewalProof: ReminderProof? = null, val recent: Boolean = false,
+    val ledgerId: String? = renewalProof?.ledgerId,
 )
 
 internal val LedgerNoticeKind.canRegister: Boolean get() = this in setOf(LedgerNoticeKind.RENEWAL, LedgerNoticeKind.ESTIMATED_RENEWAL, LedgerNoticeKind.FIRST_CHARGE)

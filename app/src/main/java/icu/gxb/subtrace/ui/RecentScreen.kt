@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -23,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,8 +44,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import icu.gxb.subtrace.platform.label
@@ -52,9 +59,8 @@ import icu.gxb.subtrace.platform.ReminderAction
 import icu.gxb.subtrace.platform.ReminderCard
 import icu.gxb.subtrace.platform.ReminderDevice
 import icu.gxb.subtrace.platform.ReminderOptions
-import icu.gxb.subtrace.platform.snoozeAt
+import icu.gxb.subtrace.platform.ReminderEntry
 import java.time.LocalDate
-import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -67,30 +73,35 @@ import kotlinx.coroutines.launch
 internal fun RecentScreen(
     compiled: CompiledLedger,
     today: Long,
-    create: () -> Unit,
+    welcome: @Composable () -> Unit,
+    request: Int,
+    requestHandled: () -> Unit,
     openReport: () -> Unit,
     feedback: (String) -> Unit,
     navigate: (Screen) -> Unit,
 ) {
-    val agenda by key(compiled, today) {
-        produceState<RecentAgenda?>(null) {
+    val agenda by key(compiled.facts.ledgerId) {
+        produceState<RecentAgenda?>(null, compiled, today) {
             value = withContext(Dispatchers.Default) { recentAgenda(compiled, today) }
         }
     }
     val loaded = agenda ?: return LoadingLedger()
-    if (loaded.emptyLedger) return EmptyPage("暂无订阅", actionLabel = "添加第一项订阅", onAction = create)
+    if (loaded.emptyLedger) {
+        LaunchedEffect(request) { if (request != 0) requestHandled() }
+        return welcome()
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ledgerId = compiled.facts.ledgerId.value
     val pendingFlow = remember(context, ledgerId) {
         ReminderDevice.changes(context).map {
-            ReminderDevice.pending(context, ledgerId) to ReminderDevice.options(context)
+            ReminderDevice.pendingEntries(context, ledgerId) to ReminderDevice.options(context)
         }.flowOn(Dispatchers.IO)
     }
-    val pendingState by pendingFlow.collectAsStateWithLifecycle(initialValue = emptyList<ReminderCard>() to ReminderOptions())
-    val (cards, options) = pendingState
-    val pending = remember(loaded, cards) { loaded.pending(cards) }
-    AgendaView(loaded, today, pending, options, { card, action, done ->
+    val pendingState by pendingFlow.collectAsStateWithLifecycle(initialValue = null)
+    val (entries, options) = pendingState ?: return LoadingLedger()
+    val pending = remember(loaded, entries) { loaded.pending(entries).sortedBy { it.first.card.proof.day } }
+    AgendaView(loaded, today, pending, options, request, requestHandled, { card, action, done ->
         scope.launch {
             val changed = withContext(Dispatchers.IO) { ReminderDevice.act(context, card, action) }
             if (!changed) feedback("提醒已变化或所选时间超出有效期限，请重新核对")
@@ -103,60 +114,92 @@ internal fun RecentScreen(
 private fun AgendaView(
     agenda: RecentAgenda,
     today: Long,
-    pending: List<Pair<ReminderCard, AgendaItem>>,
+    pending: List<Pair<ReminderEntry, AgendaItem>>,
     options: ReminderOptions,
+    request: Int,
+    requestHandled: () -> Unit,
     act: (ReminderCard, ReminderAction, (Boolean) -> Unit) -> Unit,
     feedback: (String) -> Unit,
     openReport: () -> Unit,
     navigate: (Screen) -> Unit,
 ) {
     var selected by rememberSaveable(today) { mutableStateOf<Long?>(null) }
-    val days = remember(agenda, selected, today, pending) {
-        agenda.onDate(today, selected, pending.mapTo(mutableSetOf()) { it.first.proof })
+    var month by rememberSaveable(today) { mutableStateOf<Long?>(null) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val filtered = month != null || selected != null
+    val days = remember(agenda, selected, month, today, pending) {
+        agenda.onDate(today, selected, pending.mapTo(mutableSetOf()) { it.first.card.proof }, month)
     }
+    val beyondMonth = !filtered && days.keys.firstOrNull()?.let { it > today + 30 } == true
     val list = rememberLazyListState()
+    val left = rememberLazyListState()
     val inset = LocalLedgerBottomInset.current
     val open: (String) -> Unit = { navigate(Screen(Page.SUBSCRIPTION, it)) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        val split = maxWidth >= 760.dp && LocalDensity.current.fontScale <= 1.4f
+        val scale = LocalDensity.current.fontScale
+        val split = maxWidth >= 760.dp && scale <= 1.4f
+        val short = maxHeight < 300.dp
+        val compact = short || scale >= 1.4f || maxWidth < 350.dp
+        val overview: @Composable () -> Unit = {
+            LedgerOverview(agenda.overview, today, compact, short, pending.mapTo(mutableSetOf()) { it.first.card.subscriptionId },
+                openReport, open)
+        }
+        fun chooseDate(day: Long?, first: Long?) {
+            selected = day
+            month = first
+            expanded = false
+            if (split) list.requestScrollToItem(0)
+        }
         val calendar: @Composable () -> Unit = {
-            AgendaCalendar(today, agenda.days, selected, split) { selected = it }
+            AgendaCalendar(today, agenda.days, selected, month, split,
+                browseMonth = { chooseDate(null, it) },
+                select = { day -> chooseDate(day, if (day == today) null else month) })
         }
-        LaunchedEffect(selected, pending.isNotEmpty()) {
-            if ((split && selected != null) || (selected == null && pending.isNotEmpty())) list.scrollToItem(0)
-        }
-        Row(Modifier.widthIn(max = 1140.dp).fillMaxSize()) {
-            if (split) {
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(20.dp, 8.dp, 12.dp, 32.dp + inset),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    item { LedgerOverview(agenda.overview, today, openReport) }
-                    item { calendar() }
-                }
+        LaunchedEffect(request) {
+            if (request != 0) {
+                expanded = pending.isNotEmpty()
+                list.requestScrollToItem(0)
+                if (split) left.requestScrollToItem(0)
+                requestHandled()
             }
-            LazyColumn(Modifier.weight(if (split) 1.1f else 1f).testTag("recent-agenda"),
-                state = list, contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp + inset),
-                verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (selected == null && pending.isNotEmpty()) {
-                    item("pending") {
-                        Column(Modifier.padding(start = 4.dp, top = 8.dp, bottom = 6.dp)) { Section("待处理") }
-                    }
-                    itemsIndexed(pending, key = { _, (card, _) -> "pending-${card.key}" }) { index, (card, event) ->
-                        PendingReminderRow(card, event, index, pending.size, options, act, feedback, navigate)
-                    }
-                }
-                if (!split) {
-                    item("summary") { LedgerOverview(agenda.overview, today, openReport) }
+        }
+        LaunchedEffect(pending.isEmpty()) { if (pending.isEmpty()) expanded = false }
+        Row(Modifier.widthIn(max = 1140.dp).fillMaxSize().testTag("recent-body")) {
+            if (split) {
+                LazyColumn(Modifier.weight(1f).testTag("recent-calendar-panel"), state = left,
+                    contentPadding = PaddingValues(20.dp, 8.dp, 12.dp, 32.dp + inset),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    item("summary") { overview() }
                     item("calendar") { calendar() }
                 }
-                if ((split && days.isNotEmpty()) || selected != null) item("filter") {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            }
+            AgendaColumn(Modifier.weight(if (split) 1.1f else 1f), list, header = {
+                if (pending.isNotEmpty()) PendingHeader(pending.first().first.card, pending.size, expanded) {
+                    expanded = !expanded
+                    list.requestScrollToItem(0)
+                }
+            }) {
+                if (expanded) itemsIndexed(pending, key = { _, (entry, _) -> "pending-${entry.card.key}" }) { index, (entry, event) ->
+                    PendingReminderRow(entry, event, index, pending.size, options, act, feedback, navigate)
+                }
+                if (!split) {
+                    item("summary") { overview() }
+                    item("calendar") { calendar() }
+                }
+                if ((split && days.isNotEmpty()) || filtered || beyondMonth) item("filter") {
+                    FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp), itemVerticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween) {
-                        Section(if (selected == null) "近期日程" else "当日日程")
-                        if (selected != null) TextButton(onClick = { selected = null }) { Text("显示全部") }
+                        Section(when {
+                            selected != null -> "当日日程"
+                            month != null -> "${LocalDate.ofEpochDay(requireNotNull(month)).monthValue} 月日程"
+                            beyondMonth -> "下一项"
+                            else -> "近期日程"
+                        })
+                        if (filtered) TextButton(onClick = { chooseDate(null, null) }) { Text("返回近期") }
                     }
                 }
-                if (days.isEmpty() && (selected != null || pending.isEmpty())) item("empty") {
-                    Text(selected?.let { "${dateText(it)} 暂无日程" } ?: "近期暂无日程",
+                if (days.isEmpty() && (filtered || pending.isEmpty())) item("empty") {
+                    Text(selected?.let { "${dateText(it)} 暂无日程" } ?: if (month != null) "该月暂无日程" else "近期暂无日程",
                         Modifier.padding(vertical = 20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 for ((day, events) in days) {
@@ -169,7 +212,7 @@ private fun AgendaView(
                         AgendaRow(event, index, events.size, { open(event.subscription.id) }, navigate)
                     }
                 }
-                if (selected == null && agenda.recentPayments.isNotEmpty()) {
+                if (!filtered && agenda.recentPayments.isNotEmpty()) {
                     item("payments") {
                         Column(Modifier.padding(start = 4.dp, top = 20.dp, bottom = 6.dp)) { Section("最近流水") }
                     }
@@ -183,9 +226,41 @@ private fun AgendaView(
                             }) { Text(row.name) }
                     }
                 }
-                item("trend") {
-                    Column(Modifier.padding(top = 16.dp)) { SpendingOverview(agenda.overview, today, open) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgendaColumn(modifier: Modifier, state: LazyListState, header: @Composable () -> Unit,
+                         content: LazyListScope.() -> Unit) {
+    Column(modifier) {
+        header()
+        LazyColumn(Modifier.fillMaxWidth().testTag("recent-agenda"), state = state,
+            contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp + LocalLedgerBottomInset.current),
+            verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
+    }
+}
+
+@Composable
+private fun PendingHeader(first: ReminderCard, size: Int, expanded: Boolean, toggle: () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
+        val stacked = maxWidth < 254.dp * LocalDensity.current.fontScale
+        val title = "待处理 · $size"
+        Surface(onClick = toggle, modifier = Modifier.fillMaxWidth().testTag("pending-header")
+            .semantics { stateDescription = if (expanded) "已展开" else "已收起" },
+            shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
+            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = if (stacked) 4.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!stacked) Text(title, style = MaterialTheme.typography.labelLarge)
+                Column(Modifier.weight(1f)) {
+                    if (stacked) Text(title, style = MaterialTheme.typography.labelLarge)
+                    Text(first.name, style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                Text(LocalDate.ofEpochDay(first.proof.day).format(DateTimeFormatter.ofPattern("M/d")),
+                    style = MaterialTheme.typography.labelLarge)
+                DisclosureArrow(expanded)
             }
         }
     }
@@ -237,7 +312,7 @@ private fun agendaActionLabel(kind: LedgerNoticeKind): String = when (kind) {
 
 @Composable
 private fun PendingReminderRow(
-    card: ReminderCard,
+    entry: ReminderEntry,
     item: AgendaItem,
     index: Int,
     size: Int,
@@ -246,6 +321,7 @@ private fun PendingReminderRow(
     feedback: (String) -> Unit,
     navigate: (Screen) -> Unit,
 ) {
+    val card = entry.card
     var showSnooze by remember { mutableStateOf(false) }
     var confirmClose by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -275,22 +351,19 @@ private fun PendingReminderRow(
                         TextButton(onClick = { showSnooze = true }, enabled = !busy,
                             modifier = Modifier.semantics { contentDescription = "稍后提醒 ${card.name}" }) { Text("稍后提醒") }
                         DropdownMenu(expanded = showSnooze, onDismissRequest = { showSnooze = false }) {
-                            val now = remember(showSnooze, options) { ZonedDateTime.now() }
-                            listOf("30 分钟后" to ReminderAction.HALF_HOUR, "2 小时后" to ReminderAction.TWO_HOURS,
-                                "今晚" to ReminderAction.TONIGHT).forEach { (label, action) ->
-                                options.snoozeAt(action, now)?.let { target ->
-                                    DropdownMenuItem(text = {
-                                        Column {
-                                            Text(label)
-                                            Text(reminderMomentText(target), style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }, onClick = {
-                                        showSnooze = false
-                                        if (options.snoozeAt(action) == null) feedback("今晚的提醒时间已过去")
-                                        else perform(action) { feedback("已设置稍后提醒") }
-                                    })
-                                }
+                            val choices = currentSnoozeChoices(options, entry.until)
+                            if (choices.isEmpty()) Text("本期已无可用提醒时间", Modifier.padding(16.dp))
+                            for (choice in choices) {
+                                DropdownMenuItem(text = {
+                                    Column {
+                                        Text(stringResource(choice.label))
+                                        Text(reminderMomentText(choice.at), style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }, onClick = {
+                                    showSnooze = false
+                                    perform(choice.action) { feedback("已设置稍后提醒") }
+                                })
                             }
                         }
                     }

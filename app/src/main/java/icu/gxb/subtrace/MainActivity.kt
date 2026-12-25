@@ -25,6 +25,7 @@ import icu.gxb.subtrace.platform.RenewalReminders
 import icu.gxb.subtrace.platform.ReminderDestination
 import icu.gxb.subtrace.platform.ReminderProof
 import icu.gxb.subtrace.platform.EXTRA_REMINDER_TOKEN
+import icu.gxb.subtrace.platform.EXTRA_REMINDER_LEDGER
 import icu.gxb.subtrace.platform.ReminderAction
 import icu.gxb.subtrace.platform.ReminderDevice
 import icu.gxb.subtrace.ui.SubTraceApp
@@ -111,7 +112,8 @@ class MainActivity : ComponentActivity() {
                 ReminderDevice.actNotification(applicationContext, token, ReminderAction.OPEN)
             }
         }
-        if (intent.action == RenewalReminders.OPEN_RECENT) return ReminderDestination("", null, recent = true)
+        if (intent.action == RenewalReminders.OPEN_RECENT) return ReminderDestination("", null, recent = true,
+            ledgerId = intent.getStringExtra(EXTRA_REMINDER_LEDGER))
         val id = intent.getStringExtra(RenewalReminders.EXTRA_SUBSCRIPTION_ID) ?: return null
         val proof = intent.getStringExtra(RenewalReminders.EXTRA_RENEWAL_PROOF)?.let { encoded ->
             try { Json.decodeFromString<ReminderProof>(encoded) } catch (_: SerializationException) { return null }

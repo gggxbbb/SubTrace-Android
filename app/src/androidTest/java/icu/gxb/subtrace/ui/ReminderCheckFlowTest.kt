@@ -40,17 +40,23 @@ class ReminderCheckFlowTest {
         try {
             compose.waitUntil(15_000) { compose.onAllNodesWithContentDescription("设置").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("设置").performClick()
-            compose.onNodeWithText("检查提醒").performScrollTo().performClick()
-            compose.onNodeWithText("应用通知").assertIsDisplayed()
+            compose.onNodeWithText("准时提醒").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("第二次提醒时间").performScrollTo().assertIsDisplayed()
+            compose.reviewCapture("notification-settings")
             compose.onNodeWithText("静默时间").performScrollTo().performClick()
             compose.waitUntil(5_000) { ReminderDevice.options(context).quiet != original.quiet }
             compose.onNodeWithText("静默时间").performScrollTo().performClick()
             compose.waitUntil(5_000) { ReminderDevice.options(context) == original }
+            compose.onNodeWithText("检查提醒").performScrollTo().performClick()
+            compose.onNodeWithText("应用通知").assertIsDisplayed()
+            compose.onNodeWithText("静默时间").assertDoesNotExist()
+            compose.reviewCapture("reminder-diagnostics")
 
             val channel = RenewalReminders.IMPORTANT_CHANNEL_ID
             compose.onNodeWithTag("reminder_test_channel_$channel").performScrollTo().performClick()
             val previousId = ReminderDiagnostics.result(context, ReminderTestKind.IMMEDIATE)?.id
             compose.onNodeWithText("发送测试通知").performScrollTo().performClick()
+            compose.reviewCapture("notification-test")
             compose.waitUntil(5_000) {
                 ReminderDiagnostics.result(context, ReminderTestKind.IMMEDIATE)?.let { it.id != previousId && it.publishedAt != null } == true
             }

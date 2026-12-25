@@ -33,6 +33,8 @@ import org.junit.Test
 class SubscriptionIconFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @org.junit.Before fun openSubscriptions() = compose.openLibrary()
+
     @Test
     fun choosingSymbolBrandAndAutomaticKeepsLinkedApp() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

@@ -35,6 +35,8 @@ import org.junit.Test
 class AppAssociationFlowTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
+    @org.junit.Before fun openSubscriptions() = compose.openLibrary()
+
     @Test
     fun optionalPickerChangesOnlyAssociationAndKeepsPaymentHistory() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

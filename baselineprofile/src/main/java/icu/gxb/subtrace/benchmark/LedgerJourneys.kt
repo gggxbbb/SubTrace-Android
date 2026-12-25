@@ -35,6 +35,7 @@ internal fun prepareLedger() {
         device.executeShellCommand("pm grant $APP android.permission.POST_NOTIFICATIONS")
     }
     device.executeShellCommand("am start -S -W -n $APP/.MainActivity")
+    device.tap(By.text("订阅"))
     device.await(By.desc("新建订阅"))
     if (!device.hasObject(By.text(SUBSCRIPTION))) {
         device.tap(By.desc("新建订阅"))
@@ -49,12 +50,13 @@ internal fun prepareLedger() {
     device.executeShellCommand("am force-stop $APP")
 }
 
-internal fun MacrobenchmarkScope.openDirectory() {
+internal fun MacrobenchmarkScope.openRecent() {
     startActivityAndWait()
-    device.await(By.text(SUBSCRIPTION))
+    device.await(By.text("查看概览"))
 }
 
 internal fun MacrobenchmarkScope.openSubscription() {
+    device.tap(By.text("订阅"))
     device.tap(By.text(SUBSCRIPTION))
     device.await(By.text("记一笔"))
 }

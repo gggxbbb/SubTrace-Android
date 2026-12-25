@@ -66,7 +66,6 @@ import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -387,6 +386,7 @@ internal fun HistoryDifference(difference: RecordDiff, names: Map<RecordRef, Str
 }
 
 internal class PendingImport {
+    var restoredPage by mutableStateOf<Page?>(null)
     var preview by mutableStateOf<ImportPreview?>(null)
         private set
     var safetySaved by mutableStateOf(false)
@@ -406,16 +406,12 @@ internal class PendingImport {
 internal fun SettingsScreen(
     state: LedgerState, actions: LedgerActions, pendingImport: PendingImport,
     showHistory: () -> Unit, showCategories: () -> Unit, showFieldTemplates: () -> Unit, showReminderCheck: () -> Unit,
-    importInitially: Boolean = false,
+    launchImport: () -> Unit,
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
-    val incoming = pendingImport.preview
-    val safetySaved = pendingImport.safetySaved
     var about by rememberSaveable { mutableStateOf<String?>(null) }
     var manualPassphraseDialog by rememberSaveable { mutableStateOf(false) }
-    var safetyMode by rememberSaveable { mutableStateOf(false) }
-    var safetyPassphraseDialog by rememberSaveable { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     val applicationName = remember(context) { context.applicationInfo.loadLabel(context.packageManager).toString() }
     val packageInfo = remember(context) {
@@ -473,67 +469,6 @@ internal fun SettingsScreen(
             if (staged.version.encrypted) exportEncrypted.launch(staged.version.filename()) else exportDocument.launch(staged.version.filename())
         }
     }
-    fun readImport(uri: Uri, passphrase: String? = null) = actions.run {
-        val backup = try { actions.store.readBackup(resolver, uri, passphrase) }
-        catch (_: BackupPassphraseRequired) {
-            pendingImport.encryptedUri = uri
-            pendingImport.encryptionError = null
-            return@run
-        } catch (error: IOException) {
-            if (passphrase == null) throw error
-            pendingImport.encryptionError = "无法解密备份，请检查口令与文件完整性"
-            return@run
-        } catch (error: IllegalArgumentException) {
-            if (passphrase == null) throw error
-            pendingImport.encryptionError = "备份无效，请检查文件完整性"
-            return@run
-        }
-        pendingImport.encryptedUri = null
-        pendingImport.encryptionError = null
-        try {
-            val preview = actions.store.previewImport(backup)
-            if (preview.kind == ImportKind.CURRENT) {
-                actions.store.discardBackup(backup)
-                actions.tell("当前账本已包含此备份")
-            } else {
-                pendingImport.preview?.let(actions.store::discardImport)
-                pendingImport.show(preview)
-            }
-        } catch (error: Exception) {
-            actions.store.discardBackup(backup)
-            throw error
-        }
-    }
-    val importDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) readImport(uri)
-    }
-    fun launchImport() = importDocument.launch(arrayOf(JSONL_MEDIA_TYPE, "application/json", "text/plain", "application/octet-stream"))
-    var openImportOnEnter by rememberSaveable(importInitially) { mutableStateOf(importInitially) }
-    LaunchedEffect(openImportOnEnter, actions.busy) {
-        if (openImportOnEnter && !actions.busy) {
-            openImportOnEnter = false
-            launchImport()
-        }
-    }
-    fun completeSafety(uri: Uri?, encrypted: Boolean) {
-        val preview = incoming
-        val passphrase = pendingImport.safetyPassphrase
-        pendingImport.safetyPassphrase = null
-        if (uri != null && preview != null) actions.run {
-            require(!encrypted || passphrase != null) { "安全备份会话已结束，请重新导出" }
-            actions.store.exportSafetyBackup(preview, resolver, uri, passphrase)
-            pendingImport.safetySaved = true
-        }
-    }
-    val safetyDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSONL_MEDIA_TYPE)) { completeSafety(it, false) }
-    val safetyEncrypted = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(AgeBackupFiles.MEDIA_TYPE)) { completeSafety(it, true) }
-    fun launchSafety(passphrase: String?) {
-        val preview = pendingImport.preview ?: return
-        val time = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
-        val name = "SubTrace-safety-$time-${preview.expectedDataset?.take(8)}-${preview.expectedHead?.take(8)}-${icu.gxb.subtrace.platform.newId().takeLast(8)}.jsonl"
-        pendingImport.safetyPassphrase = passphrase
-        if (passphrase == null) safetyDocument.launch(name) else safetyEncrypted.launch("$name.age")
-    }
 
     ScrollPage {
         ThemeSetting(state, actions)
@@ -571,18 +506,6 @@ internal fun SettingsScreen(
         manualPassphraseDialog = false
         prepareExport(passphrase)
     }
-    pendingImport.encryptedUri?.let { uri ->
-        BackupPassphraseDialog("解密备份", create = false, onDismiss = {
-            if (!actions.busy) {
-                pendingImport.encryptedUri = null
-                pendingImport.encryptionError = null
-            }
-        }, busy = actions.busy, error = pendingImport.encryptionError) { passphrase ->
-            pendingImport.encryptionError = null
-            readImport(uri, passphrase)
-        }
-    }
-
     val dismissAbout = { about = null }
     when (about) {
         "app" -> AlertDialog(
@@ -616,6 +539,79 @@ internal fun SettingsScreen(
         }
     }
 
+}
+
+@Composable
+internal fun rememberBackupImport(actions: LedgerActions, pendingImport: PendingImport): () -> Unit {
+    val resolver = LocalContext.current.contentResolver
+    val incoming = pendingImport.preview
+    val safetySaved = pendingImport.safetySaved
+    var safetyMode by rememberSaveable { mutableStateOf(false) }
+    var safetyPassphraseDialog by rememberSaveable { mutableStateOf(false) }
+    fun readImport(uri: Uri, passphrase: String? = null) = actions.run {
+        val backup = try { actions.store.readBackup(resolver, uri, passphrase) }
+        catch (_: BackupPassphraseRequired) {
+            pendingImport.encryptedUri = uri
+            pendingImport.encryptionError = null
+            return@run
+        } catch (error: IOException) {
+            if (passphrase == null) throw error
+            pendingImport.encryptionError = "无法解密备份，请检查口令与文件完整性"
+            return@run
+        } catch (error: IllegalArgumentException) {
+            if (passphrase == null) throw error
+            pendingImport.encryptionError = "备份无效，请检查文件完整性"
+            return@run
+        }
+        pendingImport.encryptedUri = null
+        pendingImport.encryptionError = null
+        try {
+            val preview = actions.store.previewImport(backup)
+            if (preview.kind == ImportKind.CURRENT) {
+                actions.store.discardBackup(backup)
+                actions.tell("当前账本已包含此备份")
+            } else {
+                pendingImport.preview?.let(actions.store::discardImport)
+                pendingImport.show(preview)
+            }
+        } catch (error: Exception) {
+            actions.store.discardBackup(backup)
+            throw error
+        }
+    }
+    val importDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) readImport(uri)
+    }
+    fun completeSafety(uri: Uri?, encrypted: Boolean) {
+        val preview = incoming
+        val passphrase = pendingImport.safetyPassphrase
+        pendingImport.safetyPassphrase = null
+        if (uri != null && preview != null) actions.run {
+            require(!encrypted || passphrase != null) { "安全备份会话已结束，请重新导出" }
+            actions.store.exportSafetyBackup(preview, resolver, uri, passphrase)
+            pendingImport.safetySaved = true
+        }
+    }
+    val safetyDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSONL_MEDIA_TYPE)) { completeSafety(it, false) }
+    val safetyEncrypted = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(AgeBackupFiles.MEDIA_TYPE)) { completeSafety(it, true) }
+    fun launchSafety(passphrase: String?) {
+        val preview = pendingImport.preview ?: return
+        val time = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+        val name = "SubTrace-safety-$time-${preview.expectedDataset?.take(8)}-${preview.expectedHead?.take(8)}-${icu.gxb.subtrace.platform.newId().takeLast(8)}.jsonl"
+        pendingImport.safetyPassphrase = passphrase
+        if (passphrase == null) safetyDocument.launch(name) else safetyEncrypted.launch("$name.age")
+    }
+    pendingImport.encryptedUri?.let { uri ->
+        BackupPassphraseDialog("解密备份", create = false, onDismiss = {
+            if (!actions.busy) {
+                pendingImport.encryptedUri = null
+                pendingImport.encryptionError = null
+            }
+        }, busy = actions.busy, error = pendingImport.encryptionError) { passphrase ->
+            pendingImport.encryptionError = null
+            readImport(uri, passphrase)
+        }
+    }
     incoming?.let { preview ->
         ImportDialog(preview, safetySaved, actions.busy, dismiss = {
             actions.store.discardImport(preview)
@@ -629,6 +625,8 @@ internal fun SettingsScreen(
                     actions.store.applyImport(preview, safetySaved, credentialsConfirmed = true)
                     actions.store.discardImport(preview)
                     pendingImport.show(null)
+                    val settings = actions.store.awaitCompiled().settings
+                    pendingImport.restoredPage = Page.valueOf(icu.gxb.subtrace.data.eventlog.presentationPreferences(settings).defaultPage)
                     actions.tell(if (preview.kind == ImportKind.OLDER) "已保存恢复版本" else "已导入备份")
                 }
             },
@@ -642,6 +640,7 @@ internal fun SettingsScreen(
         safetyPassphraseDialog = false
         launchSafety(passphrase)
     }
+    return { importDocument.launch(arrayOf(JSONL_MEDIA_TYPE, "application/json", "text/plain", "application/octet-stream")) }
 }
 
 @Composable
@@ -687,19 +686,21 @@ private fun ReminderSettings(state: LedgerState, actions: LedgerActions, showRem
     val timing = ReminderTiming.from(state.reminderPolicy)
     var picking by rememberSaveable { mutableStateOf(false) }
     PreferenceSection("通知") {
-        RenewalNotificationPermission(rememberReminderPermission(), count = 5)
-        SettingsAction("提醒时间", 1, 5, value = timing.time.toString(), summary = "按设备当地时间发送") { picking = true }
+        val count = if (Build.VERSION.SDK_INT >= 31) 11 else 10
+        RenewalNotificationPermission(rememberReminderPermission(), count = count)
+        SettingsAction("提醒时间", 1, count, value = timing.time.toString(), summary = "按设备当地时间发送") { picking = true }
         SegmentedListItem(
             checked = timing.afterExpiry, onCheckedChange = { checked ->
                 actions.update("修改到期后提醒") { it.copy(reminderPolicy = it.reminderPolicy.copy(afterExpiry = checked)) }
             },
-            shapes = ListItemDefaults.segmentedShapes(2, 5),
+            shapes = ListItemDefaults.segmentedShapes(2, count),
             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             trailingContent = { Switch(checked = timing.afterExpiry, onCheckedChange = null) },
             supportingContent = { Text("到期后七天内最多发送一次") },
         ) { Text("到期后提醒") }
-        CalendarSyncSettings(actions, index = 3, count = 5)
-        SettingsAction("检查提醒", 4, 5, summary = "检查通知及系统调度") { showReminderCheck() }
+        DeviceReminderSettings(index = 3, count = count)
+        CalendarSyncSettings(actions, index = count - 2, count = count)
+        SettingsAction("检查提醒", count - 1, count, summary = "查看运行记录和测试通知") { showReminderCheck() }
     }
     if (picking) {
         val picker = rememberTimePickerState(timing.time.hour, timing.time.minute, is24Hour = true)
@@ -740,15 +741,15 @@ internal fun SettingsAction(
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         leadingContent = icon?.let { { Icon(painterResource(it), null) } },
         supportingContent = summary?.let { { Text(it) } },
-        trailingContent = if (value == null && !showChevron) null else {
-            {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    value?.let { Text(it, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    if (showChevron) Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null)
-                }
-            }
-        },
-    ) { Text(title) }
+        trailingContent = if (showChevron) { { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) } } else null,
+    ) {
+        if (value == null) Text(title)
+        else FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.padding(end = 12.dp))
+            Text(value, style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
 
 @Composable
@@ -1057,9 +1058,10 @@ private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef
     RecordKind.PRESENTATION_SETTINGS -> Json.decodeFromString<PresentationPreferences>(payload).let {
         mapOf("主题" to it.theme.title, "动态取色" to if (it.dynamicColors) "开启" else "关闭",
             "订阅布局" to if (it.directory.cards) "卡片" else "清单", "订阅筛选" to SubscriptionFilter.valueOf(it.directory.filter).label,
-            "分类" to (names[RecordRef(RecordKind.CATEGORY, it.directory.categoryId)] ?: "全部"),
+            "分类" to if (it.directory.categoryId == UNCATEGORIZED) "未分类"
+                else (names[RecordRef(RecordKind.CATEGORY, it.directory.categoryId)] ?: "全部"),
             "订阅排序" to SubscriptionSort.valueOf(it.directory.sort).label, "排序方向" to if (it.directory.ascending) "升序" else "降序",
-            "导航" to Page.valueOf(it.defaultPage).title, "报表期间" to ReportPeriod.valueOf(it.reports.period).label,
+            "启动页面" to icu.gxb.subtrace.domain.StartupPage.valueOf(it.defaultPage).title, "报表期间" to ReportPeriod.valueOf(it.reports.period).label,
             "报表范围" to if (it.reports.wholePeriod) "完整期间" else "截至今天", "自定义开始日期" to it.reports.customStartDay?.let(::dateText).orEmpty(),
             "自定义结束日期" to it.reports.customEndDay?.let(::dateText).orEmpty())
     }

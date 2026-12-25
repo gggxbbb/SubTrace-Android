@@ -3,6 +3,7 @@ package icu.gxb.subtrace.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
@@ -14,6 +15,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,7 +32,9 @@ import androidx.compose.ui.unit.Dp
 internal fun <T> ConnectedChoices(choices: List<T>, selectedChoice: T, label: (T) -> String,
     enabled: Boolean = true, minChoiceWidth: Dp = 96.dp, onSelect: (T) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        if (maxWidth < minChoiceWidth * choices.size * LocalDensity.current.fontScale) {
+        val scale = LocalDensity.current.fontScale
+        val rowWidth = minOf(maxWidth, 560.dp)
+        if (rowWidth < minChoiceWidth * choices.size * scale) {
             Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 choices.forEachIndexed { index, choice ->
                     val checked = choice == selectedChoice
@@ -42,9 +46,12 @@ internal fun <T> ConnectedChoices(choices: List<T>, selectedChoice: T, label: (T
             }
         } else Row(Modifier.widthIn(max = 560.dp).fillMaxWidth().selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+            val padding = if (rowWidth < 96.dp * choices.size * scale) PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                else ToggleButtonDefaults.contentPaddingFor(ToggleButtonDefaults.MinHeight)
             choices.forEachIndexed { index, choice ->
                 val checked = selectedChoice == choice
                 ToggleButton(checked = checked, enabled = enabled, onCheckedChange = { if (it) onSelect(choice) },
+                    contentPadding = padding,
                     modifier = Modifier.weight(1f).semantics { role = Role.RadioButton; selected = checked },
                     shapes = when (index) {
                         0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()

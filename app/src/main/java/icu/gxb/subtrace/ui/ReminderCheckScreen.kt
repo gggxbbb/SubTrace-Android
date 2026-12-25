@@ -84,12 +84,6 @@ internal fun ReminderCheckScreen() {
     LaunchedEffect(context) {
         merge(ReminderDevice.changes(context), ReminderDiagnostics.changes(context)).conflate().collect { refresh() }
     }
-    fun update(transform: (ReminderOptions) -> ReminderOptions) {
-        ReminderDevice.updateOptions(context, transform(ReminderDevice.options(context)))
-        refresh()
-    }
-
-    var picking by rememberSaveable { mutableStateOf<ReminderTimeField?>(null) }
     var testChannel by rememberSaveable { mutableStateOf(RenewalReminders.CHANNEL_ID) }
 
     ScrollPage {
@@ -110,34 +104,6 @@ internal fun ReminderCheckScreen() {
                     else if (channel.sound && channel.importance >= NotificationManager.IMPORTANCE_DEFAULT) "声音已开启" else "声音已关闭") {
                     openSettings(ReminderDiagnostics.channelSettings(context, channel.id))
                 }
-            }
-        }
-        PreferenceSection("调度设置") {
-            val showAuthorization = Build.VERSION.SDK_INT >= 31
-            val count = if (showAuthorization) 6 else 5
-            CheckSwitch("准时提醒", 0, count, options.exact,
-                if (options.exact && !system.exactAlarmAllowed) "等待系统授权，当前使用普通调度" else "尽量在指定分钟发送提醒") { checked ->
-                update { it.copy(exact = checked) }
-                if (checked && Build.VERSION.SDK_INT >= 31 && !system.exactAlarmAllowed) {
-                    openSettings(ReminderDiagnostics.exactAlarmSettings(context))
-                }
-            }
-            if (Build.VERSION.SDK_INT >= 31) {
-                SettingsAction("闹钟和提醒授权", 1, count,
-                    value = if (system.exactAlarmAllowed) "已授权" else "未授权") {
-                    openSettings(ReminderDiagnostics.exactAlarmSettings(context))
-                }
-            }
-            SettingsAction("第二次提醒时间", count - 4, count, value = options.evening.toString(),
-                summary = "重要事项距上次提醒不足四小时会跳过") { picking = ReminderTimeField.EVENING }
-            CheckSwitch("静默时间", count - 3, count, options.quiet, "静默时段内暂停自动提醒") { checked ->
-                update { it.copy(quiet = checked) }
-            }
-            SettingsAction("静默开始时间", count - 2, count, value = options.quietStart.toString(), enabled = options.quiet) {
-                picking = ReminderTimeField.START
-            }
-            SettingsAction("静默结束时间", count - 1, count, value = options.quietEnd.toString(), enabled = options.quiet) {
-                picking = ReminderTimeField.END
             }
         }
         PreferenceSection("提醒运行记录") {
@@ -197,6 +163,49 @@ internal fun ReminderCheckScreen() {
         }
     }
 
+}
+
+@Composable
+internal fun DeviceReminderSettings(index: Int, count: Int) {
+    val context = LocalContext.current
+    var options by remember(context) { mutableStateOf(ReminderDevice.options(context)) }
+    var allowed by remember(context) { mutableStateOf(ReminderDiagnostics.systemStatus(context).exactAlarmAllowed) }
+    var picking by rememberSaveable { mutableStateOf<ReminderTimeField?>(null) }
+    LifecycleResumeEffect(context) {
+        allowed = ReminderDiagnostics.systemStatus(context).exactAlarmAllowed
+        options = ReminderDevice.options(context)
+        onPauseOrDispose { }
+    }
+    fun update(transform: (ReminderOptions) -> ReminderOptions) {
+        val updated = transform(ReminderDevice.options(context))
+        ReminderDevice.updateOptions(context, updated)
+        options = updated
+    }
+    fun requestAlarmAccess() {
+        if (Build.VERSION.SDK_INT >= 31 && !ReminderDiagnostics.openSettings(context, ReminderDiagnostics.exactAlarmSettings(context))) {
+            android.widget.Toast.makeText(context, "请在系统设置中授权闹钟和提醒", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    CheckSwitch("准时提醒", index, count, options.exact,
+        if (options.exact && !allowed) "等待系统授权，当前使用普通调度" else "尽量在指定分钟发送提醒") { checked ->
+        update { it.copy(exact = checked) }
+        if (checked && !allowed) requestAlarmAccess()
+    }
+    val second = if (Build.VERSION.SDK_INT >= 31) {
+        SettingsAction("闹钟和提醒授权", index + 1, count, value = if (allowed) "已授权" else "未授权") { requestAlarmAccess() }
+        index + 2
+    } else index + 1
+    SettingsAction("第二次提醒时间", second, count, value = options.evening.toString(),
+        summary = "重要事项距上次提醒不足四小时会跳过") { picking = ReminderTimeField.EVENING }
+    CheckSwitch("静默时间", second + 1, count, options.quiet, "静默时段内暂停自动提醒") { checked ->
+        update { it.copy(quiet = checked) }
+    }
+    SettingsAction("静默开始时间", second + 2, count, value = options.quietStart.toString(), enabled = options.quiet) {
+        picking = ReminderTimeField.START
+    }
+    SettingsAction("静默结束时间", second + 3, count, value = options.quietEnd.toString(), enabled = options.quiet) {
+        picking = ReminderTimeField.END
+    }
     picking?.let { field ->
         val initial = when (field) {
             ReminderTimeField.EVENING -> options.evening

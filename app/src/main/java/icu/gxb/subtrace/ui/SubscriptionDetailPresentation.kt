@@ -7,6 +7,7 @@ import icu.gxb.subtrace.data.eventlog.LedgerId
 import icu.gxb.subtrace.data.eventlog.LedgerQueries
 import icu.gxb.subtrace.data.eventlog.RecordedAmount
 import icu.gxb.subtrace.data.eventlog.RefundPurpose
+import icu.gxb.subtrace.data.eventlog.RemainingDaily
 import icu.gxb.subtrace.data.eventlog.effectivePlanPrices
 import icu.gxb.subtrace.data.eventlog.eventUnit
 import icu.gxb.subtrace.data.eventlog.priceOn
@@ -17,14 +18,13 @@ import icu.gxb.subtrace.domain.RenewalSchedule
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
-import java.math.BigDecimal
-import java.math.RoundingMode
 
 internal data class SubscriptionDetailLine(val label: String, val value: String)
 
-/** 只登记到期日时，付款记录可在尚无完整服务区间时提供显示日期。 */
-internal fun List<Payment>.recordedExpiry(): Long? =
-    singleOrNull()?.takeIf { it.onlyExpiry }?.endDay
+internal fun RemainingDaily.amountText(currency: String): String {
+    val amount = displayAmount(knownDaily ?: return "日均未知", currency)
+    return if (cost.complete) "$amount / 天" else "已知 $amount / 天 · ${cost.unknown.size} 项金额未知"
+}
 
 internal data class SubscriptionDetailPresentation(
     val coverage: SubscriptionCoveragePresentation,
@@ -77,7 +77,7 @@ internal class SubscriptionDetailQueries(private val compiled: CompiledLedger) {
         }
         val lifetimeTimeline = lifetime?.let { compiled.entitlements[LedgerId(it.id)] }
         val lifetimeEnd = if (lifetimeTimeline != null) lifetimeTimeline.actualEnd else lifetime?.endDay
-        val displayExpiry = expiry ?: payments.recordedExpiry()
+        val displayExpiry = expiry
         val status = when {
             subscription.status != SubscriptionStatus.ACTIVE -> statusText(subscription.status)
             lifetimeEnd?.let { it <= today } == true -> "权益已结束"
@@ -149,9 +149,7 @@ internal class SubscriptionDetailQueries(private val compiled: CompiledLedger) {
 
     fun remainingDetails(id: String, today: Long, baseCurrency: String): List<SubscriptionDetailLine> = buildList {
         queries.remainingDailySegments(LedgerId(id), today).filter { it.days > 0 }.forEachIndexed { index, metric ->
-            val daily = metric.cost.known.divide(BigDecimal.valueOf(metric.days), 18, RoundingMode.HALF_UP)
-            val amount = displayAmount(daily, baseCurrency)
-            val text = if (metric.cost.complete) "$amount / 天" else "已知 $amount / 天 · ${metric.cost.unknown.size} 项金额未知"
+            val text = metric.amountText(baseCurrency)
             val label = if (index == 0) "已购权益剩余日均" else "后续已购权益日均"
             add(SubscriptionDetailLine(label, if (metric.planned) "${dateText(metric.covered.start)} 起 · $text" else text))
             add(SubscriptionDetailLine("有效服务天数", "${metric.days} 天"))

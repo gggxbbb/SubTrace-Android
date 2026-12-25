@@ -18,31 +18,56 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import icu.gxb.subtrace.domain.containsSuspectedCredential
+import icu.gxb.subtrace.platform.newId
 import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 import java.util.Base64
 
 internal val LocalFormActions = compositionLocalOf<FormActions?>(defaultFactory = { null })
+internal val LocalEditorDraft = compositionLocalOf<EditorDraft?> { null }
 internal val LocalCredentialNotice = compositionLocalOf<() -> Unit> { {} }
 internal const val CREDENTIAL_NOTICE = "账本和导出备份均未额外加密。请勿保存密码、私钥、API 密钥或恢复码。"
 
 internal fun credentialFieldWarning(value: String, label: String): String? =
     "疑似含有敏感信息".takeIf { containsSuspectedCredential(value, label) }
 
+/** 跟随当前编辑页留在内存中。系统保存的页面状态仅包含公开字段和字段标识。 */
+internal class EditorDraft {
+    private val privateValues = mutableMapOf<Pair<String, String>, String>()
+
+    fun forSavedState(key: Pair<String, String>, value: String?, label: String = ""): String? {
+        if (value != null && containsSuspectedCredential(value, label)) {
+            privateValues[key] = value
+            return null
+        }
+        privateValues.remove(key)
+        return value
+    }
+
+    fun privateValue(key: Pair<String, String>): String? = privateValues[key]
+}
+
+@Composable
+internal fun rememberEditorDraft(): EditorDraft = LocalEditorDraft.current ?: remember { EditorDraft() }
+
 @Composable
 internal fun rememberLedgerText(vararg keys: Any?, label: String = "", initial: () -> String): MutableState<String> {
-    val saver = remember(label) {
-        Saver<String, String>(save = { it.takeUnless { value -> containsSuspectedCredential(value, label) } }, restore = { it })
+    val draft = rememberEditorDraft()
+    val field = "" to rememberSaveable(*keys) { newId() }
+    val saver = remember(label, draft, field) {
+        Saver<String, String>(save = { draft.forSavedState(field, it, label) }, restore = { it })
     }
-    return rememberSaveable(*keys, stateSaver = saver) { mutableStateOf(initial()) }
+    return rememberSaveable(*keys, stateSaver = saver) { mutableStateOf(draft.privateValue(field) ?: initial()) }
 }
 
 @Composable
 internal fun rememberOptionalLedgerText(key: Any?, initial: () -> String?): MutableState<String?> {
-    val saver = remember {
+    val draft = rememberEditorDraft()
+    val field = "" to rememberSaveable(key) { newId() }
+    val saver = remember(draft, field) {
         Saver<String?, List<String>>(save = { value ->
-            listOfNotNull(value).takeUnless { value != null && containsSuspectedCredential(value) }
-        }, restore = { it.singleOrNull() })
+            listOfNotNull(draft.forSavedState(field, value))
+        }, restore = { it.singleOrNull() ?: draft.privateValue(field) })
     }
     return rememberSaveable(key, stateSaver = saver) { mutableStateOf(initial()) }
 }

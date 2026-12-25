@@ -72,7 +72,10 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
 
     private fun today(ledger: CompiledLedger) = LocalDate.now(ledger.timezone)
     private fun screen(ledger: CompiledLedger) = ScreenLedgerProjection(ledger, today(ledger).toEpochDay()).state()
-    suspend fun compiledAt(id: String): CompiledLedger = repository.snapshotAt(LedgerId(id))
+    suspend fun compiledAt(id: String): CompiledLedger {
+        ready()
+        return repository.snapshotAt(LedgerId(id))
+    }
     suspend fun snapshotAt(id: String): LedgerState = screen(compiledAt(id))
 
     fun currentCompiled(): CompiledLedger? = (status.value as? RepositoryState.Ready)?.ledger
@@ -253,13 +256,18 @@ internal class EventLedgerStore private constructor(private val repository: Ledg
         if (current.inspection.head != head || current.inspection.header.ledgerId != ledger) throw StalePreviewException()
     }
 
+    private suspend fun exportCurrentBackup(): EventBackup {
+        ready()
+        return repository.exportBackup(File(scratch, "${newId()}.jsonl"))
+    }
+
     suspend fun exportBackup(): String = withContext(Dispatchers.IO) {
-        val backup = repository.exportBackup(File(scratch, "${newId()}.jsonl"))
+        val backup = exportCurrentBackup()
         try { backup.file.readText() } finally { discard(backup) }
     }
 
     suspend fun stageBackup(passphrase: String? = null): StagedBackup = withContext(Dispatchers.IO) {
-        val backup = repository.exportBackup(File(scratch, "${newId()}.jsonl"))
+        val backup = exportCurrentBackup()
         var content = backup.file
         try {
             val inspection = backup.inspection

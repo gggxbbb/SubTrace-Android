@@ -121,6 +121,32 @@ class LedgerStoreTest {
     }
 
     @Test
+    fun backupAndRevisionReadsAwaitTheLedgerOnReopen() = runBlocking {
+        val path = directory()
+        val writer = newId()
+        val saved = LedgerStore.openJournal(path, writer).use { ledger ->
+            val music = subscription("音乐")
+            ledger.update("添加音乐") { it.copy(subscriptions = mapOf(music.id to music)) }
+            ledger.snapshot.first()
+        }
+        val head = saved.history.first().id
+        LedgerStore.openJournal(path, writer).use { ledger ->
+            val staged = ledger.stageBackup()
+            try {
+                assertEquals(head, staged.version.head)
+                val backup = ledger.readBackup(context.contentResolver, Uri.fromFile(staged.content))
+                try {
+                    assertEquals(head, backup.headId)
+                    assertEquals(saved.history.size, backup.revisionCount)
+                } finally { ledger.discardBackup(backup) }
+            } finally { ledger.discardBackup(staged) }
+        }
+        LedgerStore.openJournal(path, writer).use { ledger ->
+            assertEquals(saved.state, ledger.snapshotAt(head))
+        }
+    }
+
+    @Test
     fun encryptedBackupVerifiesAndRestoresExactCompiledHistory() = runBlocking {
         val path = directory()
         val writer = newId()

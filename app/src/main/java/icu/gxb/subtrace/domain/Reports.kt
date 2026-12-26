@@ -317,10 +317,10 @@ object Reports {
         else -> "部分已知"
     }
 
-    internal fun trend(days: List<ReportDay>): List<ReportBucket> {
+    internal fun trend(days: List<ReportDay>, monthly: Boolean = false): List<ReportBucket> {
         val grouped = when {
-            days.size <= 62 -> days.groupBy { LocalDate.ofEpochDay(it.day).toString() }
-            days.size <= 210 -> days.chunked(7).associateBy { LocalDate.ofEpochDay(it.first().day).toString() }
+            !monthly && days.size <= 62 -> days.groupBy { LocalDate.ofEpochDay(it.day).toString() }
+            !monthly && days.size <= 210 -> days.chunked(7).associateBy { LocalDate.ofEpochDay(it.first().day).toString() }
             else -> days.groupBy { YearMonth.from(LocalDate.ofEpochDay(it.day)).toString() }
         }
         return grouped.map { (label, bucket) ->

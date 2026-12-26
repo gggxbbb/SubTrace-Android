@@ -139,7 +139,8 @@ internal fun SubscriptionCategoriesScreen(
     val confirmedMembers = rememberSaveable(operation) {
         ArrayList(if (operation == CategoryEdit.MOVE) selection else memberIds)
     }.toSet()
-    CategoryDialog(operation, source, categories, confirmedMembers.size,
+    val attachedBudgets = state.budgets.filterValues { source != null && it.category?.id == source.id }
+    CategoryDialog(operation, source, categories, confirmedMembers.size, attachedBudgets.size,
         actions.busy, dismiss = { edit = null }) { name, destinationId ->
         val creating = operation == CategoryEdit.CREATE || destinationId == NEW_CATEGORY
         val destination = if (creating) SubscriptionCategory(newId(), name) else state.categories[destinationId]
@@ -159,7 +160,11 @@ internal fun SubscriptionCategoriesScreen(
             when (operation) {
                 CategoryEdit.CREATE -> next
                 CategoryEdit.RENAME -> next.renameCategory(checkNotNull(source), name)
-                CategoryEdit.MERGE, CategoryEdit.REMOVE -> next.removeCategory(checkNotNull(source), destination, confirmedMembers)
+                CategoryEdit.MERGE, CategoryEdit.REMOVE -> {
+                    val removed = checkNotNull(source)
+                    require(next.budgets.filterValues { it.category?.id == removed.id } == attachedBudgets) { "分类预算已变化，请重新确认" }
+                    next.removeCategory(removed, destination, confirmedMembers)
+                }
                 CategoryEdit.MOVE -> next.moveCategoryMembers(source, destination, confirmedMembers)
             }
         }
@@ -172,6 +177,7 @@ private fun CategoryDialog(
     source: SubscriptionCategory?,
     categories: List<SubscriptionCategory>,
     count: Int,
+    budgetCount: Int,
     busy: Boolean,
     dismiss: () -> Unit,
     save: (String, String?) -> Unit,
@@ -199,6 +205,9 @@ private fun CategoryDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (edit == CategoryEdit.REMOVE) Text("「${source!!.name}」下的 $count 项订阅将变为未分类。")
+                if (budgetCount > 0 && (edit == CategoryEdit.REMOVE || edit == CategoryEdit.MERGE)) {
+                    Text("「${source!!.name}」的 $budgetCount 项预算将一并移除。", color = MaterialTheme.colorScheme.error)
+                }
                 if (edit == CategoryEdit.MERGE || edit == CategoryEdit.MOVE) {
                     if (edit == CategoryEdit.MERGE) Text("将「${source!!.name}」下的 $count 项订阅移到所选分类。")
                     SelectField("目标分类", target.takeIf { it in destinations }.orEmpty(), destinations, { id -> when (id) {

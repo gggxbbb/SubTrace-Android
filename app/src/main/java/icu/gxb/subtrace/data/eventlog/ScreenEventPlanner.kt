@@ -30,6 +30,7 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
     private val quotes = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxQuote)?.let { fact.id to it } }.toMutableList()
     private val switches = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxSwitch)?.let { fact.id to icu.gxb.subtrace.domain.CurrencySwitch(it.to.value, it.oldUnitsPerNew.value) } }.toMutableList()
     private val previousPrices = ledger.facts.effectivePlanPrices()
+    private val queries by lazy { LedgerQueries(ledger) }
 
     fun planPriceChange(plan: LedgerId, effectiveDay: Long, term: BillingPeriod, original: RecordedAmount, value: Money?): List<FactEvent> {
         require(plan in plans) { "找不到套餐" }
@@ -374,9 +375,15 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
         val previousPresentation = screen.presentation.settings()
         for ((key, value) in target.presentation.settings()) if (previousPresentation[key] != value) add(SettingSet(key, value))
         applyMetadata(target)
+        val initialRecords = target.payments.values.filter { it.subscriptionId !in screen.subscriptions }.groupBy { it.subscriptionId }
         for ((id, subscription) in target.subscriptions) {
             val old = screen.subscriptions[id]
-            if (old != subscription) saveSubscription(subscription, old)
+            if (old != subscription) {
+                val opening = initialRecords[id]?.singleOrNull()?.takeIf {
+                    it.startDay == subscription.startDay && it.upgrade == null && it.bundleId == null
+                }
+                saveSubscription(subscription, old, opening?.planName)
+            }
         }
         for (id in screen.subscriptions.keys - target.subscriptions.keys) {
             add(SubscriptionRemove(LedgerId(id), date(on), false))
@@ -419,7 +426,7 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
 
     private fun void(old: EffectiveFact?) { if (old != null && voided.add(old.id)) add(FactVoid(old.id, old.version, "移除记录")) }
 
-    private fun saveSubscription(subscription: Subscription, old: Subscription?) {
+    private fun saveSubscription(subscription: Subscription, old: Subscription?, initialPlan: String? = null) {
         val id = LedgerId(subscription.id)
         val recorded = ledger.subscriptions[id]
         val profile = SubscriptionProfile(subscription.name, date(subscription.startDay), subscription.categoryId?.let(::LedgerId),
@@ -441,7 +448,9 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
                 }
             }
         }
-        val plan = planFor(subscription, null)
+        val defaultPlan = planFor(subscription, null)
+        val plan = if (old == null && initialPlan != null) planFor(subscription, initialPlan)
+            else queries.billingRuleOn(id, subscription.startDay)?.plan ?: defaultPlan
         if (old == null || old.cycleUnit != subscription.cycleUnit || old.cycleCount != subscription.cycleCount || old.estimateFirstRenewal != subscription.estimateFirstRenewal) {
             val start = LocalDate.ofEpochDay(subscription.startDay)
             add(LedgerEventPayload.PlanSchedule(id, plan, date(start), BillingPeriod(subscription.cycleUnit.eventUnit(), subscription.cycleCount),
@@ -683,6 +692,17 @@ internal class ScreenEventPlanner(private val ledger: CompiledLedger, private va
             val current = current { it is TemplateDefine && it.template.id == id || it is TemplateEdit && it.template.id == id }
             if (current == null) add(TemplateDefine(template)) else add(TemplateEdit(template, current.version))
         }
+        syncDefinitions(screen.serviceTemplates, target.serviceTemplates, ::ServiceTemplateDefine)
+        syncDefinitions(screen.budgets, target.budgets, ::BudgetDefine)
+    }
+
+    private fun <T> syncDefinitions(before: Map<String, T>, after: Map<String, T>, define: (T) -> LedgerEventPayload) {
+        for ((id, value) in after) if (value != before[id]) {
+            val key = LedgerId(id)
+            val old = if (id in before) ledger.facts.facts.getValue(key) else null
+            replace(old, define(value), key)
+        }
+        for (id in before.keys - after.keys) void(ledger.facts.facts.getValue(LedgerId(id)))
     }
 
     private fun applyCurrency(target: LedgerState) {

@@ -3,6 +3,8 @@
 package icu.gxb.subtrace.data.eventlog
 
 import icu.gxb.subtrace.domain.FieldTemplate
+import icu.gxb.subtrace.domain.Budget
+import icu.gxb.subtrace.domain.ServiceTemplate
 import icu.gxb.subtrace.domain.IconBrand
 import icu.gxb.subtrace.domain.IconSymbol
 import icu.gxb.subtrace.domain.IconTone
@@ -89,6 +91,12 @@ internal data class CategoryMerge(val from: LedgerId, val into: LedgerId) : Ledg
 
 @Serializable @SerialName("category.remove")
 internal data class CategoryRemove(val category: LedgerId, val expected: LedgerId) : LedgerEventPayload
+
+@Serializable @SerialName("service_template.define")
+internal data class ServiceTemplateDefine(val template: ServiceTemplate) : LedgerEventPayload
+
+@Serializable @SerialName("budget.define")
+internal data class BudgetDefine(val budget: Budget) : LedgerEventPayload
 
 @Serializable @SerialName("template.define")
 internal data class TemplateDefine(val template: FieldTemplate) : LedgerEventPayload

@@ -40,7 +40,7 @@ import kotlinx.serialization.json.jsonObject
 import java.time.OffsetDateTime
 
 @Serializable
-enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE, BACKUP_SETTINGS, PLAN_PRICE, REMINDER_SETTINGS, BUSINESS_SETTINGS, PRESENTATION_SETTINGS, FACT }
+enum class RecordKind { SUBSCRIPTION, PAYMENT, BUNDLE, RATE, FX_SETTINGS, BUNDLE_RECEIPT, CATEGORY, FIELD_TEMPLATE, BACKUP_SETTINGS, PLAN_PRICE, REMINDER_SETTINGS, BUSINESS_SETTINGS, PRESENTATION_SETTINGS, FACT, SERVICE_TEMPLATE, BUDGET }
 
 @Serializable
 data class RecordRef(val kind: RecordKind, val id: String)
@@ -174,6 +174,8 @@ internal fun MutableMap<RecordRef, JsonObject>.putSubscriptionRecords(state: Led
 internal fun LedgerState.toRecords(): Map<RecordRef, JsonObject> = buildMap {
     categories.forEach { (id, value) -> put(RecordRef(RecordKind.CATEGORY, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
     fieldTemplates.forEach { (id, value) -> put(RecordRef(RecordKind.FIELD_TEMPLATE, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
+    serviceTemplates.forEach { (id, value) -> put(RecordRef(RecordKind.SERVICE_TEMPLATE, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
+    budgets.forEach { (id, value) -> put(RecordRef(RecordKind.BUDGET, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
     putSubscriptionRecords(this@toRecords)
     bundles.forEach { (id, value) -> put(RecordRef(RecordKind.BUNDLE, id), ledgerJson.encodeToJsonElement(value).jsonObject) }
     rates.forEach { (id, value) -> put(RecordRef(RecordKind.RATE, id), ledgerJson.encodeToJsonElement(value).jsonObject) }

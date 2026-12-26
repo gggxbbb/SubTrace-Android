@@ -31,8 +31,6 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
     private val queries = LedgerQueries(ledger)
     private val switches = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.FxSwitch)?.let { fact.id to CurrencySwitch(it.to.value, it.oldUnitsPerNew.value) } }
     private val prices = ledger.facts.effectivePlanPrices()
-    private val schedules = facts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanSchedule)?.let { fact.position to it } }
-        .groupBy { it.second.subscription }
     private val plans = ledger.plans.values.groupBy { it.subscription }
     private val purchases = facts.mapNotNull { (it.payload as? BundlePurchase) }
     private val purchaseByEntitlement = purchases.flatMap { purchase -> purchase.members.map { it to purchase } }.toMap()
@@ -79,15 +77,16 @@ internal class ScreenLedgerProjection(private val ledger: CompiledLedger, privat
             else ledger.templates - domainFieldTemplate.id
         return LedgerState(subscriptions, payments, bundles, rates, fx, receipts,
             ledger.categories.values.associate { it.id.value to SubscriptionCategory(it.id.value, it.name) }, templates,
-            backupPolicy(ledger.settings), reminderPolicy(ledger.settings), BusinessSettings(ledger.timezone.id), presentationPreferences(ledger.settings))
+            backupPolicy(ledger.settings), reminderPolicy(ledger.settings), BusinessSettings(ledger.timezone.id), presentationPreferences(ledger.settings),
+            serviceTemplates = ledger.serviceTemplates, budgets = ledger.budgets)
     }
 
     private fun subscription(record: LedgerSubscription): Subscription {
         val profile = record.profile
         val ownPlans = plans[record.id].orEmpty()
-        val plan = ownPlans.firstOrNull { it.implicit } ?: ownPlans.firstOrNull()
-        val rule = schedules[record.id].orEmpty().filter { it.second.from.day.toEpochDay() <= today }
-            .maxWithOrNull(compareBy({ it.second.from.day }, { it.first }))?.second
+        val plan = queries.billingRuleOn(record.id, profile.registeredOn.day.toEpochDay())?.plan?.let(ledger.plans::get)
+            ?: ownPlans.firstOrNull { it.implicit } ?: ownPlans.firstOrNull()
+        val rule = queries.billingRuleOn(record.id, today)
         val price = plan?.let { prices.priceOn(it.id, rule?.term ?: BillingPeriod(PeriodUnit.MONTH, 1), today)?.price }
         val icon = when (val reference = record.icon) {
             is IconReference.Brand -> SubscriptionIcon.Brand(reference.brand, reference.tone)

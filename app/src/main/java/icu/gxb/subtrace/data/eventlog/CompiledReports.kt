@@ -93,12 +93,26 @@ internal class CompiledReports(private val ledger: CompiledLedger, private val t
             unknownReasons = reasons(row.value))
     }
 
-    fun calculate(from: Long, to: Long): Report {
+    fun spending(from: Long, to: Long): SpendingReport {
+        val movements = inputs.cash(DayRange(from, to))
+        val report = calculate(from, to, movements)
+        val cash = inputs.cashByCategory(movements).mapValues { (_, value) -> SpendingAmount(value.known, value.unknown.size) }
+        val amortized = report.categories.associate { it.id to SpendingAmount(it.cost, it.unknownCount) }.toMutableMap()
+        for (service in report.services.filter { it.start == null }) {
+            val category = ledger.subscriptions.getValue(LedgerId(service.subscriptionId)).profile.category?.value
+            val current = amortized[category] ?: SpendingAmount(BigDecimal.ZERO, 0)
+            amortized[category] = current.copy(unknown = current.unknown + 1)
+        }
+        return SpendingReport(report, cash, amortized)
+    }
+
+    fun calculate(from: Long, to: Long): Report = calculate(from, to, inputs.cash(DayRange(from, to)))
+
+    private fun calculate(from: Long, to: Long, movements: List<ReportCashMovement>): Report {
         val interval = DayRange(from, to)
         val count = Math.toIntExact(interval.days)
         val covered = coverage(interval)
         val coveredDays = covered?.days ?: 0L
-        val movements = inputs.cash(interval)
         val cashByDay = movements.groupBy(ReportCashMovement::day).mapValues { (_, values) -> values.map { it.signedValue }.totalValue() }
         val cashTotal = movements.map { it.signedValue }.totalValue()
         val daily = Array(count) { LedgerValue.ZERO }

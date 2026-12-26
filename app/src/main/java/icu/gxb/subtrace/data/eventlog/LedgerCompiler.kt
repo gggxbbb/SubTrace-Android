@@ -88,7 +88,8 @@ private class LedgerCostCompiler(private val projection: LedgerProjection) {
         validateConservation()
         return CompiledLedger(projection.state, projection.subscriptions.toMap(), projection.categories.toMap(), projection.plans.toMap(),
             exchange, projection.timezone, projection.settings.toMap(), projection.templates.toMap(), projection.icons.toMap(), timelines, cash.toMap(), refunds.toMap(), allocations.toList(),
-            costs.toList(), entries.toList(), upgrades.toList(), merchantBalances.toMap(), projection.diagnostics.toList())
+            costs.toList(), entries.toList(), upgrades.toList(), merchantBalances.toMap(), projection.diagnostics.toList(),
+            projection.serviceTemplates.toMap(), projection.budgets.toMap())
     }
 
     private fun collectCash() {

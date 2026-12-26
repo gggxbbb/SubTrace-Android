@@ -83,6 +83,42 @@ internal class LedgerReportInputs(private val ledger: CompiledLedger) {
         }
     }.sortedWith(compareBy(ReportCashMovement::day, { it.id.value }))
 
+    /** 先按报表规则选取收付款，再按该笔购买实际保存的成员份额归属到分类。 */
+    fun cashByCategory(movements: List<ReportCashMovement>): Map<String?, LedgerValue> {
+        val totals = linkedMapOf<String?, LedgerValue>()
+        fun category(owner: LedgerId?) = owner?.let { ledger.subscriptions.getValue(it).profile.category?.value }
+        fun add(key: String?, amount: LedgerValue) {
+            totals[key] = (totals[key] ?: LedgerValue.ZERO) + amount
+        }
+        for (movement in movements) {
+            val refund = movement.refund
+            val purchase = movement.purchase
+            val owner = refund?.owner ?: refund?.entitlement?.let { ledger.entitlements.getValue(it).subscription }
+                ?: movement.payment.subscription
+            if (purchase == null || refund != null && owner != null) {
+                add(category(owner), movement.signedValue)
+                continue
+            }
+            val groups = purchase.members.filter(::includedEntitlement)
+                .groupBy { category(ledger.entitlements.getValue(it).subscription) }
+            if (groups.size == 1 && !movement.partial) {
+                add(groups.keys.single(), movement.signedValue)
+                continue
+            }
+            val parts = allocations[movement.payment.id].orEmpty().groupBy { it.destination.reference }
+            for ((key, members) in groups) {
+                if (refund != null) {
+                    add(key, LedgerValue.unknown(refund.id, UnknownReason.ALLOCATION))
+                    continue
+                }
+                val known = members.flatMap { parts[it].orEmpty() }.map { it.amount }.totalValue()
+                val missing = members.any { it !in parts }
+                add(key, if (missing) known.withUnknown(movement.id, UnknownReason.ALLOCATION) else known)
+            }
+        }
+        return totals.mapValues { ledger.exchange.displayValue(it.value) }
+    }
+
     val costs = ledger.costs.filter { includedEntitlement(it.entitlement) }
 
     fun entries(interval: DayRange): List<LedgerCostEntry> = ledger.entries.filter { it.date in interval && included(it.subscription) }

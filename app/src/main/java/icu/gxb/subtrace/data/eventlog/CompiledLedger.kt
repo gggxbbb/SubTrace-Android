@@ -1,6 +1,9 @@
 package icu.gxb.subtrace.data.eventlog
 
 import icu.gxb.subtrace.domain.FieldTemplate
+import icu.gxb.subtrace.domain.Budget
+import icu.gxb.subtrace.domain.ServiceTemplate
+import icu.gxb.subtrace.domain.validatePlanning
 import icu.gxb.subtrace.domain.LedgerState
 import icu.gxb.subtrace.domain.Subscription
 import icu.gxb.subtrace.domain.SubscriptionIcon
@@ -74,6 +77,8 @@ internal data class CompiledLedger(
     val upgrades: List<LedgerUpgrade>,
     val merchantBalances: Map<LedgerId, LedgerMerchantBalance>,
     val diagnostics: List<LedgerDiagnostic>,
+    val serviceTemplates: Map<String, ServiceTemplate>,
+    val budgets: Map<String, Budget>,
 )
 
 internal data class LedgerDiagnostic(val fact: LedgerId, val message: String)
@@ -94,6 +99,8 @@ internal class LedgerProjection(val state: CompiledFacts) {
     val plans = linkedMapOf<LedgerId, LedgerPlan>()
     val settings = linkedMapOf<String, SettingValue>()
     val templates = linkedMapOf(domainFieldTemplate.id to domainFieldTemplate)
+    val serviceTemplates = linkedMapOf<String, ServiceTemplate>()
+    val budgets = linkedMapOf<String, Budget>()
     private val templateVersions = mutableMapOf<String, LedgerId>()
     val icons = linkedMapOf<String, SubscriptionIcon.Photo>()
     val diagnostics = mutableListOf<LedgerDiagnostic>()
@@ -127,6 +134,8 @@ internal class LedgerProjection(val state: CompiledFacts) {
                     require(payload.plan !in plans) { "套餐身份重复" }
                     plans[payload.plan] = LedgerPlan(payload.plan, payload.subscription, fact.version, payload.name, payload.implicit)
                 }
+                is ServiceTemplateDefine -> serviceTemplates[fact.id.value] = payload.template
+                is BudgetDefine -> budgets[fact.id.value] = payload.budget
                 is TemplateDefine -> {
                     require(payload.template.id !in templateVersions) { "模板身份重复" }
                     if (payload.template.id == domainFieldTemplate.id) {
@@ -209,6 +218,7 @@ internal class LedgerProjection(val state: CompiledFacts) {
             }
         }
         require(subscriptions.values.all { it.profile.category == null || it.profile.category in categories }) { "订阅引用的分类不存在" }
+        validatePlanning(serviceTemplates, budgets, categories.keys.mapTo(mutableSetOf()) { it.value })
         require(plans.values.all { it.subscription in subscriptions }) { "套餐引用的订阅不存在" }
         LedgerState(subscriptions = subscriptions.values.associate { record -> record.id.value to Subscription(
             record.id.value, record.profile.name, startDay = record.profile.registeredOn.day.toEpochDay(),

@@ -105,6 +105,8 @@ import icu.gxb.subtrace.data.BackupVerificationException
 import icu.gxb.subtrace.platform.AutomaticBackups
 import icu.gxb.subtrace.platform.BackupFailure
 import icu.gxb.subtrace.domain.FieldTemplate
+import icu.gxb.subtrace.domain.Budget
+import icu.gxb.subtrace.domain.ServiceTemplate
 import icu.gxb.subtrace.domain.availableFieldTemplates
 import icu.gxb.subtrace.domain.Bundle
 import icu.gxb.subtrace.domain.BundleReceipt
@@ -411,6 +413,7 @@ internal fun SettingsScreen(
     state: LedgerState, actions: LedgerActions, pendingImport: PendingImport,
     ledgerId: String,
     showHistory: () -> Unit, showCategories: () -> Unit, showFieldTemplates: () -> Unit, showReminderCheck: () -> Unit,
+    showServiceTemplates: () -> Unit,
     launchImport: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -482,16 +485,17 @@ internal fun SettingsScreen(
         ReminderSettings(state, actions, showReminderCheck)
         ExchangeSettings(state, actions)
         PreferenceSection("账本与备份") {
-            SettingsAction("分类管理", 0, 6, icon = R.drawable.ic_filter_list, enabled = !actions.busy, onClick = showCategories)
-            SettingsAction("字段模板", 1, 6, icon = R.drawable.ic_layers, enabled = !actions.busy, onClick = showFieldTemplates)
-            SettingsAction("修改历史", 2, 6, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
-            SettingsAction("导出备份", 3, 6, summary = "明文 JSONL，包含账本与修改历史", icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
+            SettingsAction("分类管理", 0, 7, icon = R.drawable.ic_filter_list, enabled = !actions.busy, onClick = showCategories)
+            SettingsAction("服务模板", 1, 7, icon = R.drawable.ic_subscriptions, enabled = !actions.busy, onClick = showServiceTemplates)
+            SettingsAction("字段模板", 2, 7, icon = R.drawable.ic_layers, enabled = !actions.busy, onClick = showFieldTemplates)
+            SettingsAction("修改历史", 3, 7, icon = R.drawable.ic_history, enabled = !actions.busy, onClick = showHistory)
+            SettingsAction("导出备份", 4, 7, summary = "明文 JSONL，包含账本与修改历史", icon = R.drawable.ic_file_download, enabled = !actions.busy, showChevron = false) {
                 prepareExport()
             }
-            SettingsAction("导出加密备份", 4, 6, icon = R.drawable.ic_file_download, enabled = !actions.busy) {
+            SettingsAction("导出加密备份", 5, 7, icon = R.drawable.ic_file_download, enabled = !actions.busy) {
                 manualPassphraseDialog = true
             }
-            SettingsAction("导入备份", 5, 6, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
+            SettingsAction("导入备份", 6, 7, icon = R.drawable.ic_file_upload, enabled = !actions.busy, showChevron = false) {
                 launchImport()
             }
         }
@@ -888,6 +892,8 @@ internal suspend fun writeDocument(resolver: ContentResolver, uri: Uri, contents
 internal fun RecordKind.title(): String = when (this) {
     RecordKind.CATEGORY -> "分类"
     RecordKind.FIELD_TEMPLATE -> "字段模板"
+    RecordKind.SERVICE_TEMPLATE -> "服务模板"
+    RecordKind.BUDGET -> "预算"
     RecordKind.SUBSCRIPTION -> "订阅"
     RecordKind.PAYMENT -> "付费记录"
     RecordKind.BUNDLE -> "联合会员"
@@ -916,6 +922,7 @@ private fun historyNames(revisions: List<Revision>): Map<RecordRef, String> = bu
             RecordKind.SUBSCRIPTION -> put(difference.record, subscriptionRecord(payload).name)
             RecordKind.BUNDLE -> put(difference.record, historyBundle(payload).name)
             RecordKind.BUNDLE_RECEIPT -> put(difference.record, historyReceipt(payload).bundle.name)
+            RecordKind.SERVICE_TEMPLATE, RecordKind.BUDGET -> Unit
             RecordKind.FIELD_TEMPLATE, RecordKind.PAYMENT, RecordKind.RATE, RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.PLAN_PRICE, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS, RecordKind.PRESENTATION_SETTINGS, RecordKind.FACT -> Unit
         }
     }
@@ -925,6 +932,10 @@ internal fun recordName(difference: RecordDiff, names: Map<RecordRef, String>): 
     val payload = requireNotNull(difference.after ?: difference.before)
     return when (difference.record.kind) {
         RecordKind.FIELD_TEMPLATE -> Json.decodeFromString<FieldTemplate>(payload).name
+        RecordKind.SERVICE_TEMPLATE -> Json.decodeFromString<ServiceTemplate>(payload).name
+        RecordKind.BUDGET -> Json.decodeFromString<Budget>(payload).let {
+            listOf(it.period.label, it.scopeName { id -> names[RecordRef(RecordKind.CATEGORY, id)] }, it.basis.label).joinToString(" · ")
+        }
         RecordKind.CATEGORY -> Json.decodeFromString<SubscriptionCategory>(payload).name
         RecordKind.SUBSCRIPTION -> subscriptionRecord(payload).name
         RecordKind.BUNDLE -> historyBundle(payload).name
@@ -953,7 +964,8 @@ private fun fieldsChanged(difference: RecordDiff, names: Map<RecordRef, String>,
     val before = difference.before?.let { fields(difference.record.kind, it, names, templates) }.orEmpty().associateBy(HistoryField::key)
     val after = difference.after?.let { fields(difference.record.kind, it, names, templates) }.orEmpty().associateBy(HistoryField::key)
     val titleFields = when (difference.record.kind) {
-        RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE -> setOf("名称")
+        RecordKind.SUBSCRIPTION, RecordKind.BUNDLE, RecordKind.CATEGORY, RecordKind.FIELD_TEMPLATE, RecordKind.SERVICE_TEMPLATE -> setOf("名称")
+        RecordKind.BUDGET -> setOf("周期", "范围", "统计方式")
         RecordKind.PAYMENT -> setOf("所属订阅", "付款日")
         RecordKind.RATE -> setOf("币种")
         RecordKind.FX_SETTINGS, RecordKind.BACKUP_SETTINGS, RecordKind.REMINDER_SETTINGS, RecordKind.BUSINESS_SETTINGS, RecordKind.PRESENTATION_SETTINGS, RecordKind.FACT -> emptySet()
@@ -1000,6 +1012,13 @@ internal fun fields(kind: RecordKind, payload: String, names: Map<RecordRef, Str
 
 private fun recordFields(kind: RecordKind, payload: String, names: Map<RecordRef, String>, templates: Map<String, FieldTemplate>): Map<String, String> = when (kind) {
     RecordKind.FIELD_TEMPLATE -> mapOf("名称" to Json.decodeFromString<FieldTemplate>(payload).name)
+    RecordKind.SERVICE_TEMPLATE -> Json.decodeFromString<ServiceTemplate>(payload).let {
+        mapOf("名称" to it.name, "套餐" to it.plan, "计费周期" to it.periodLabel, "标准价" to it.priceLabel)
+    }
+    RecordKind.BUDGET -> Json.decodeFromString<Budget>(payload).let {
+        mapOf("周期" to it.period.label, "范围" to it.scopeName { id -> names[RecordRef(RecordKind.CATEGORY, id)] },
+            "统计方式" to it.basis.label, "预算金额" to historyMoney(it.limit))
+    }
     RecordKind.CATEGORY -> mapOf("名称" to Json.decodeFromString<SubscriptionCategory>(payload).name)
     RecordKind.SUBSCRIPTION -> subscriptionRecord(payload).let {
         mapOf(

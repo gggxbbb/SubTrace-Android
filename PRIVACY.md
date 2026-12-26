@@ -28,7 +28,7 @@ SubTrace 是一款仅在本地设备运行的个人订阅账本应用。我们�
 
 您在 SubTrace 中创建和管理的所有内容均**仅在您的设备本地处理并存储**，包括：
 
-- 订阅条目（含自行填写的商户、账号标识、服务网址及备注）、字段模板及其填写内容、付款与退款记录、商户余额、服务周期及账本版本历史（存储在应用私有 JSONL 账本文件中）；
+- 订阅条目（含自行填写的商户、账号标识、服务网址及备注）、字段模板及其填写内容、服务模板、预算、付款与退款记录、商户余额、服务周期及账本版本历史（存储在应用私有 JSONL 账本文件中）；
 - 自定义订阅图标、汇率配置、基准币种、业务时区、提醒时间及界面偏好；
 - 本机提醒设置、提醒计划（含显示所需的订阅名称、日期及账本事项标识）、通知投递和用户操作记录、已关联应用的本地名称/图标缓存及汇率刷新状态（存储在应用私有本地存储中）。提醒诊断同样保存在本机，记录运行状态、测试渠道、计划时刻、触发时间、发布请求时间和用户确认时间。
 
@@ -122,7 +122,7 @@ SubTrace is a local-first personal subscription ledger app that operates directl
 
 All information you create and manage in SubTrace is **processed and stored exclusively on your device**, including:
 
-- Subscription entries (including merchant names, account labels, service URLs and notes entered by you), field templates and their values, payment and refund records, merchant balances, billing periods, and ledger version history (stored in the app's private local JSONL ledger file);
+- Subscription entries (including merchant names, account labels, service URLs and notes entered by you), field templates and their values, service templates, budgets, payment and refund records, merchant balances, billing periods, and ledger version history (stored in the app's private local JSONL ledger file).
 - Custom subscription icons, exchange rate settings, base currency configuration, business timezone, reminder timing, and presentation preferences;
 - Device-specific reminder preferences, reminder schedules (including subscription names, dates, and ledger item identifiers needed for display), notification delivery and user action records, locally cached names/icons of linked apps, and exchange rate refresh status (stored in app-private local storage). Reminder diagnostics are also stored on-device and record operational status, test channels, scheduled times, trigger times, publication request times, and user confirmation times.
 

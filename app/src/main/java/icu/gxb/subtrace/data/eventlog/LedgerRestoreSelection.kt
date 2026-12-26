@@ -16,8 +16,15 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
             RecordKind.SUBSCRIPTION -> subscription(LedgerId(record.id))
             RecordKind.PAYMENT -> entitlementIds.add(LedgerId(record.id))
             RecordKind.BUNDLE, RecordKind.BUNDLE_RECEIPT -> purchaseIds.add(LedgerId(record.id))
-            RecordKind.CATEGORY -> category(LedgerId(record.id))
+            RecordKind.CATEGORY -> {
+                category(LedgerId(record.id))
+                if (LedgerId(record.id) !in historical.categories) {
+                    selectFacts { it is BudgetDefine && it.budget.category?.id == record.id }
+                }
+            }
             RecordKind.FIELD_TEMPLATE -> template(record.id)
+            RecordKind.SERVICE_TEMPLATE -> selectFacts { it is ServiceTemplateDefine && it.template.id == record.id }
+            RecordKind.BUDGET -> selectFacts { it is BudgetDefine && it.budget.id == record.id }
             RecordKind.RATE -> settings(setOf("fx.rate.${record.id.lowercase()}", "fx.auto.${record.id.lowercase()}"))
             RecordKind.FX_SETTINGS -> {
                 selectFacts { it is LedgerEventPayload.FxSwitch || it is SettingSet && it.key.startsWith("fx.") }
@@ -75,8 +82,16 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
             is LedgerEventPayload.RenewalResume -> payload.subscription == id
             else -> false
         } }
-        val implicit = (current.plans.values + historical.plans.values).filter { it.subscription == id && it.implicit }.map { it.id }.toSet()
-        for (planId in implicit) plan(planId)
+        val openingPlans = (current.plans.values + historical.plans.values).filter { it.subscription == id && it.implicit }
+            .mapTo(mutableSetOf()) { it.id }
+        for (ledger in listOf(current, historical)) {
+            val registration = ledger.subscriptions[id]?.profile?.registeredOn ?: continue
+            for (fact in ledger.facts.activeFacts) {
+                val schedule = fact.payload as? LedgerEventPayload.PlanSchedule ?: continue
+                if (schedule.subscription == id && schedule.from == registration) openingPlans.add(schedule.plan)
+            }
+        }
+        for (planId in openingPlans) plan(planId)
     }
 
     private fun category(id: LedgerId) = selectFacts { when (it) {
@@ -190,6 +205,7 @@ internal class LedgerRestoreSelection(private val current: CompiledLedger, priva
                 when (val payload = fact.payload) {
                     is SubscriptionCreate -> payload.profile.category?.takeIf { it !in current.categories }?.let(::category)
                     is SubscriptionEdit -> payload.profile.category?.takeIf { it !in current.categories }?.let(::category)
+                    is BudgetDefine -> payload.budget.category?.id?.let(::LedgerId)?.takeIf { it !in current.categories }?.let(::category)
                     is TemplateSelect -> payload.templateId?.takeIf { it !in current.templates }?.let(::template)
                     is FieldValue -> if (payload.templateId !in current.templates) template(payload.templateId)
                     is IconSelect -> (payload.icon as? IconReference.Image)?.takeIf { it.hash !in current.icons }?.let { icon ->

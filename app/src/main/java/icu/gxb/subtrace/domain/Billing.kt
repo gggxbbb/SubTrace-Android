@@ -337,6 +337,7 @@ object Billing {
 
     fun validate(state: LedgerState) {
         state.validateFieldTemplates()
+        validatePlanning(state.serviceTemplates, state.budgets, state.categories.keys)
         for ((id, subscription) in state.subscriptions) {
             require(id == subscription.id && id.isNotBlank()) { "订阅标识无效" }
             require(subscription.name.isNotBlank()) { "请填写订阅名称" }

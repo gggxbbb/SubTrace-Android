@@ -179,12 +179,14 @@ internal enum class Page(val title: String) {
     BUNDLE("联合会员详情"), EDIT_BUNDLE("编辑联合会员"), REPORTS("报表"),
     SETTINGS("设置"), HISTORY("修改历史"), HISTORICAL_LEDGER("历史账本"), CATEGORIES("分类管理"),
     FIELD_TEMPLATES("字段模板"), EDIT_FIELD_TEMPLATE("编辑字段模板"),
+    SERVICE_TEMPLATES("服务模板"), EDIT_SERVICE_TEMPLATE("编辑服务模板"),
+    BUDGETS("预算"), EDIT_BUDGET("编辑预算"), YEAR_REVIEW("年度回顾"),
     REMINDER_CHECK("检查提醒"),
 }
 
 @Serializable
 internal data class Screen(val page: Page, val id: String = "", val related: String = "", val renewalDay: Long? = null,
-                           val renewalProof: ReminderProof? = null, val visit: String = "") : NavKey
+                           val renewalProof: ReminderProof? = null, val visit: String = "", val period: SpendingPeriod? = null) : NavKey
 
 internal val LocalLedgerBottomInset = compositionLocalOf { 0.dp }
 
@@ -804,7 +806,7 @@ internal fun SubTraceApp(
                                 val closeDetail = back.takeIf { primaryDetail && multiPane && isActiveRoute }
                                 val draft = remember(editorDrafts, tabHome, route) {
                                     when (route.page) {
-                                        Page.EDIT_SUBSCRIPTION, Page.EDIT_PAYMENT, Page.EDIT_BUNDLE ->
+                                        Page.EDIT_SUBSCRIPTION, Page.EDIT_PAYMENT, Page.EDIT_BUNDLE, Page.EDIT_SERVICE_TEMPLATE ->
                                             editorDrafts.getOrPut(tabHome to route) { EditorDraft() }
                                         else -> null
                                     }
@@ -860,6 +862,7 @@ internal fun SubTraceApp(
                                             }
                                             Page.REPORTS -> ReportScreen(ledger, currentCompiled, actions, businessDay, pages = pages,
                                                 currentMonth = route.related == "month",
+                                                openPlanning = navigate,
                                                 openCashFact = { fact ->
                                                     val owner = currentCompiled.cashFactOwner(LedgerId(fact))
                                                     if (owner != null) navigate(Screen(Page.FUNDS, owner.value, fact)) else showHistory(RecordKind.FACT, fact)
@@ -871,17 +874,31 @@ internal fun SubTraceApp(
                                                     else showHistory(RecordKind.BUNDLE, it)
                                                 },
                                             ) { if (it in ledger.subscriptions) navigate(Screen(Page.SUBSCRIPTION, it)) else showHistory(RecordKind.SUBSCRIPTION, it) }
+                                            Page.BUDGETS, Page.YEAR_REVIEW -> SpendingScreen(ledger, currentCompiled, businessDay,
+                                                requireNotNull(route.period), route.page == Page.YEAR_REVIEW, navigate)
+                                            Page.EDIT_BUDGET -> BudgetForm(ledger, route.id, requireNotNull(route.period).period, actions, back) { period ->
+                                                val index = tabStack.indexOf(route) - 1
+                                                if (index >= 0 && period != route.period.period) {
+                                                    tabStack[index] = Screen(Page.BUDGETS, period = route.period.copy(period = period),
+                                                        visit = icu.gxb.subtrace.platform.newId())
+                                                }
+                                                back()
+                                            }
                                             Page.SETTINGS -> SettingsScreen(ledger, actions, pendingImport,
                                                 ledgerId = currentCompiled.facts.ledgerId.value,
                                                 launchImport = launchImport,
                                                 showHistory = { navigate(Screen(Page.HISTORY)) },
                                                 showCategories = { navigate(Screen(Page.CATEGORIES)) },
+                                                showServiceTemplates = { navigate(Screen(Page.SERVICE_TEMPLATES)) },
                                                 showReminderCheck = { navigate(Screen(Page.REMINDER_CHECK)) },
                                                 showFieldTemplates = { navigate(Screen(Page.FIELD_TEMPLATES)) })
                                             Page.REMINDER_CHECK -> ReminderCheckScreen()
                                             Page.CATEGORIES -> SubscriptionCategoriesScreen(ledger, actions, route.id,
                                                 open = { navigate(Screen(Page.CATEGORIES, it)) }, back = back)
                                             Page.FIELD_TEMPLATES -> FieldTemplateList(ledger) { navigate(Screen(Page.EDIT_FIELD_TEMPLATE, it)) }
+                                            Page.SERVICE_TEMPLATES -> ServiceTemplateList(ledger, navigate)
+                                            Page.EDIT_SERVICE_TEMPLATE -> ServiceTemplateForm(ledger, currentCompiled, businessDay,
+                                                route.id, route.related, actions, back)
                                             Page.EDIT_FIELD_TEMPLATE -> FieldTemplateForm(ledger, route.id, actions, back)
                                             Page.HISTORY -> HistoryScreen(actions,
                                                 record = route.related.takeIf { it.isNotEmpty() && it != "revision" }?.let {
@@ -977,6 +994,8 @@ private fun screenTitle(screen: Screen): String = when (screen.page) {
     Page.EDIT_PAYMENT -> if (screen.id.isEmpty()) "记一笔" else "编辑记录"
     Page.EDIT_BUNDLE -> if (screen.id.isEmpty()) "新建联合会员" else screen.page.title
     Page.EDIT_FIELD_TEMPLATE -> if (screen.id.isEmpty()) "新建字段模板" else screen.page.title
+    Page.EDIT_SERVICE_TEMPLATE -> if (screen.id.isEmpty()) "新建服务模板" else screen.page.title
+    Page.EDIT_BUDGET -> if (screen.id.isEmpty()) "新建预算" else screen.page.title
     else -> screen.page.title
 }
 

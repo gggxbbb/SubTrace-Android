@@ -106,6 +106,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+@kotlinx.serialization.Serializable
 internal enum class ReportPeriod(val label: String) { MONTH("按月"), YEAR("按年"), CUSTOM("自定义") }
 
 private enum class ReportExport(val title: String) {
@@ -182,6 +183,7 @@ internal fun ReportScreen(
     openPayment: (String) -> Unit = {},
     openBundle: (String) -> Unit = {},
     openCashFact: (String) -> Unit = {},
+    openPlanning: ((Screen) -> Unit)? = null,
     openSubscription: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -344,6 +346,16 @@ internal fun ReportScreen(
             if (page != null && customError == null) {
                 val report = page.report
                 item { ReportTotals(page, Modifier.fillMaxWidth(), today, view) }
+                if (openPlanning != null) item {
+                    val anchor = if (today in range.start until range.endExclusive) today else range.start
+                    val selection = SpendingPeriod(if (period == ReportPeriod.YEAR) period else ReportPeriod.MONTH, anchor, wholePeriod)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        TextButton(onClick = { openPlanning(Screen(Page.BUDGETS, period = selection)) }) { Text("预算") }
+                        TextButton(onClick = { openPlanning(Screen(Page.YEAR_REVIEW, period = selection.copy(period = ReportPeriod.YEAR))) }) {
+                            Text("年度回顾")
+                        }
+                    }
+                }
                 if (view == ReportView.TREND) {
                     item {
                         if (report.trend.any(ReportBucket::hasAmounts)) {
@@ -583,7 +595,7 @@ private fun ReportEmpty(text: String) {
 }
 
 @Composable
-private fun PeriodArrows(
+internal fun PeriodArrows(
     label: String,
     previousLabel: String,
     nextLabel: String,
@@ -833,7 +845,7 @@ internal fun previousRange(period: ReportPeriod, current: ReportRange): ReportRa
     }
 }
 
-private fun shiftPeriod(anchor: Long, period: ReportPeriod, amount: Long): Long {
+internal fun shiftPeriod(anchor: Long, period: ReportPeriod, amount: Long): Long {
     val date = LocalDate.ofEpochDay(anchor)
     return when (period) {
         ReportPeriod.MONTH -> date.plusMonths(amount).toEpochDay()

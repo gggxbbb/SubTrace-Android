@@ -181,4 +181,6 @@ data class LedgerState(
     val reminderPolicy: ReminderPolicy = ReminderPolicy(),
     val businessSettings: BusinessSettings = BusinessSettings(),
     val presentation: PresentationPreferences = PresentationPreferences(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val serviceTemplates: Map<String, ServiceTemplate> = emptyMap(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val budgets: Map<String, Budget> = emptyMap(),
 )

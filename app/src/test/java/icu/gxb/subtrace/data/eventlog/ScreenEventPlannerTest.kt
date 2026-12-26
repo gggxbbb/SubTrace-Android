@@ -180,6 +180,12 @@ class ScreenEventPlannerTest {
         assertEquals("25", ScreenLedgerProjection(updated, day + 10).state().subscriptions.getValue(first.id).standardPrice?.amount)
         assertEquals(originalShares, updated.allocations.associate { it.destination.reference to it.amount })
         price(day + 20, known("30", "USD"))
+        val conversions = listOf("7", "7.2").map { rate ->
+            val priced = state(repository).copy(rates = mapOf("USD" to Rate("USD", rate, false)))
+            priced.money("30", "USD", null)
+        }
+        assertEquals(listOf("210", "216"), conversions.map { it.base })
+        conversions.forEachIndexed { index, value -> price(day + 21 + index, known("30", "USD"), value) }
         price(day + 30, known("35"), Money("35", "CNY"))
         price(day + 40, RecordedAmount.UserUnknown)
         price(day + 50, known("40"), Money("40", "CNY"))

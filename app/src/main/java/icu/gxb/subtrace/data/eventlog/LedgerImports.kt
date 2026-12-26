@@ -147,6 +147,8 @@ internal object LedgerImports {
         is CategoryRename -> "category:${payload.category.value}"
         is CategoryRemove -> "category:${payload.category.value}"
         is TemplateEdit -> "template:${payload.template.id}"
+        is ServiceTemplateDefine -> "service-template:${payload.template.name}"
+        is BudgetDefine -> payload.budget.let { "budget:${it.period}:${it.basis}:${it.category?.id ?: if (it.category == null) "all" else "uncategorized"}" }
         is TemplateSelect -> "template-selection:${payload.subscription.value}"
         is FieldValue -> "field:${payload.subscription.value}:${payload.templateId}:${payload.fieldId}"
         is IconDefine -> "icon:${payload.hash}"

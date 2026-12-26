@@ -81,6 +81,7 @@ object RenewalReminders {
     internal suspend fun onForeground(context: Context) {
         maintainPeriodicCheck(context)
         createChannel(context)
+        AgendaWidgets.request(context)
         try {
             LedgerStore.open(context).use { ReminderDevice.rebuild(context, it, 0L) }
             SubscriptionCalendar.refreshIfEnabled(context)
@@ -93,6 +94,7 @@ object RenewalReminders {
     fun scanSoon(context: Context) {
         val request = OneTimeWorkRequestBuilder<RenewalReminderWorker>().build()
         WorkManager.getInstance(context).enqueueUniqueWork(IMMEDIATE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        AgendaWidgets.request(context)
     }
 
     internal suspend fun timing(context: Context): ReminderTiming =

@@ -548,7 +548,8 @@ internal fun PaymentForm(state: LedgerState, id: String, subscriptionId: String,
                         if (cashMode == CashEntryMode.UNCONVERTED) cashMode = null
                         if (refund.isBlank()) refundCurrency = it
                         if (credit.isBlank()) creditCurrency = it
-                    }, base, { base = it }, error = moneyError.takeIf { submitted }, modifier = errors.field("money"), compactCurrency = true,
+                    }, base, { base = it }, error = moneyError.takeIf { submitted },
+                        modifier = errors.field("money").initialEditorFocus(payment == null), compactCurrency = true,
                         showConversion = cashMode != CashEntryMode.UNCONVERTED)
                     if (payment == null && amount.isBlank() && suggestion != null) {
                         FilterChip(false, onClick = {

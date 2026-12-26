@@ -2,7 +2,12 @@
     <color name="subtrace_brand">#006B60</color>
     <color name="subtrace_launch_surface">#EEFDF8</color>
     <color name="subtrace_accent">@color/subtrace_brand</color>
+    <color name="widget_chip">#9EF2E5</color>
+    <color name="widget_on_chip">#005048</color>
+    <color name="widget_text">#111E1C</color>
+    <color name="widget_detail">#394A47</color>
     <bool name="subtrace_light_system_bars">true</bool>
+    <bool name="subtrace_disable_system_preview">true</bool>
 
     <style name="Theme.SubTrace.Platform" parent="android:style/Theme.Material.Light.NoActionBar" />
 
@@ -15,6 +20,7 @@
     </style>
 
     <style name="Theme.SubTrace.Starting" parent="Theme.SplashScreen.IconBackground">
+        <item name="android:windowDisablePreview">@bool/subtrace_disable_system_preview</item>
         <item name="windowSplashScreenBackground">@color/subtrace_launch_surface</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_subtrace_foreground</item>
         <item name="windowSplashScreenIconBackgroundColor">@color/subtrace_brand</item>

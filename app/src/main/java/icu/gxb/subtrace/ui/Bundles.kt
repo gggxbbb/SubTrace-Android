@@ -477,7 +477,8 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
 
     ScrollPage {
         FormGroup {
-            TextField("联合会员名称", name, { name = it }, error = nameError.takeIf { submitted }, modifier = errors.field("name"))
+            TextField("联合会员名称", name, { name = it }, error = nameError.takeIf { submitted },
+                modifier = errors.field("name").initialEditorFocus(existing == null && renewed == null))
             MoneyFields("实付总额", amount, { amount = it; base = "" }, currency, { currency = it; base = "" },
                 base, { base = it }, error = amountError.takeIf { submitted }, modifier = errors.field("total"))
             DateField("付款日期", paid) { paid = it }

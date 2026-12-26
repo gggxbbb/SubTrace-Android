@@ -17,9 +17,15 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import icu.gxb.subtrace.domain.containsSuspectedCredential
 import icu.gxb.subtrace.platform.newId
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.flow.first
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -49,6 +55,25 @@ internal class EditorDraft {
 
 @Composable
 internal fun rememberEditorDraft(): EditorDraft = LocalEditorDraft.current ?: remember { EditorDraft() }
+
+@Composable
+internal fun Modifier.initialEditorFocus(enabled: Boolean): Modifier {
+    if (!enabled) return this
+    val requester = remember { FocusRequester() }
+    var requested by rememberSaveable { mutableStateOf(false) }
+    val active = LocalFormActions.current != null
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current
+    LaunchedEffect(active, lifecycle) {
+        if (!active || requested) return@LaunchedEffect
+        lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+        withFrameNanos { }
+        requested = true
+        val accessibility = context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        if (accessibility?.isTouchExplorationEnabled != true) requester.requestFocus()
+    }
+    return focusRequester(requester)
+}
 
 @Composable
 internal fun rememberLedgerText(vararg keys: Any?, label: String = "", initial: () -> String): MutableState<String> {

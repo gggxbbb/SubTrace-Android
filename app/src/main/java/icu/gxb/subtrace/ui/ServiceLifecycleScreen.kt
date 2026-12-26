@@ -97,6 +97,7 @@ internal fun ServiceLifecycleScreen(initialState: LedgerState, subscriptionId: S
     val owner = LedgerId(subscriptionId)
     val entitlements = remember(compiled, owner) { compiled.entitlements.values.filter { it.subscription == owner }.sortedByDescending { it.definition.start } }
     val queries = remember(compiled) { LedgerQueries(compiled) }
+    val notices = remember(queries, today, owner) { queries.notices(today).filter { it.subscription == owner } }
     val pauses = remember(compiled) { compiled.facts.activeFacts.filter { it.payload is LedgerEventPayload.EntitlementPause }.toList() }
     val resumes = remember(compiled) { compiled.facts.activeFacts.mapNotNull { (it.payload as? LedgerEventPayload.EntitlementResume)?.let { event -> event.pause to event.on.day.toEpochDay() } }.toMap() }
     var action by rememberSaveable { mutableStateOf<ServiceAction?>(null) }
@@ -111,7 +112,7 @@ internal fun ServiceLifecycleScreen(initialState: LedgerState, subscriptionId: S
         }
         FormGroup("续费规则") {
             DetailLine("自动续费", if (queries.renewalEnabled(owner, today)) "已启用" else "已取消")
-            for (notice in queries.notices(today).filter { it.subscription == owner && it.kind == LedgerNoticeKind.PLAN_CHANGE }) {
+            for (notice in notices.filter { it.kind == LedgerNoticeKind.PLAN_CHANGE }) {
                 val schedule = compiled.facts.facts.getValue(notice.fact).payload as LedgerEventPayload.PlanSchedule
                 DetailLine("计划生效", "${dateText(notice.day)} · ${compiled.plans.getValue(schedule.plan).name}")
             }
@@ -123,7 +124,9 @@ internal fun ServiceLifecycleScreen(initialState: LedgerState, subscriptionId: S
                 DetailLine("服务区间", servicePeriodText(timeline.definition.start, timeline.actualEnd))
                 DetailLine("已登记成本", ledgerValueText(queries.entitlementCost(timeline.id), compiled.exchange.display.code.value))
                 val trial = compiled.facts.facts[timeline.id]?.payload as? LedgerEventPayload.EntitlementTrial
-                trial?.firstChargeDate?.let { DetailLine("预计首次扣款", "${it.value}${trial.firstCharge?.let { charge -> " · ${recordedAmountText(charge)}" }.orEmpty()}") }
+                if (notices.any { it.kind == LedgerNoticeKind.FIRST_CHARGE && it.fact == timeline.id }) {
+                    trial?.firstChargeDate?.let { DetailLine("预计首次扣款", "${it.value}${trial.firstCharge?.let { charge -> " · ${recordedAmountText(charge)}" }.orEmpty()}") }
+                }
                 for (fact in pauses.filter { (it.payload as LedgerEventPayload.EntitlementPause).entitlement == timeline.id }) {
                     val pause = fact.payload as LedgerEventPayload.EntitlementPause
                     val ended = resumes[fact.id] ?: pause.end.day.toEpochDay()

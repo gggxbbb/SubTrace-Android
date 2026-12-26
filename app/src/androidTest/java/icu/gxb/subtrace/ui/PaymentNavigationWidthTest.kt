@@ -75,7 +75,7 @@ class PaymentNavigationWidthTest(private val animationScale: Float) {
                 val page = directory.getUnclippedBoundsInRoot()
                 val row = hasText(sub.name) and hasClickAction()
                 directory.performScrollToNode(row)
-                navigate { compose.onNode(row).performClick() }
+                navigate(row) { compose.onNode(row).performClick() }
 
                 val scroll = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
                 fun checkEdges(label: String, inner: SemanticsMatcher) {
@@ -92,7 +92,7 @@ class PaymentNavigationWidthTest(private val animationScale: Float) {
                 compose.onNodeWithTag("subscription-date-progress").assert(
                     SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(180f / 365f, 0f..1f))
                 )
-                navigate { compose.onNodeWithText("记一笔").performClick() }
+                navigate(status) { compose.onNodeWithText("记一笔").performClick() }
                 checkEdges("登记服务", hasText("到期日") and hasClickAction())
                 compose.onNodeWithText("折算升级").performClick()
                 val plan = hasText("新套餐名称") and hasSetTextAction()
@@ -114,7 +114,7 @@ class PaymentNavigationWidthTest(private val animationScale: Float) {
                 val discard = hasText("放弃") and hasClickAction()
                 compose.waitUntil(10_000) { compose.onAllNodes(discard).fetchSemanticsNodes().isNotEmpty() }
                 val confirm = compose.onNode(discard).assertIsDisplayed()
-                navigate { confirm.performClick() }
+                navigate(plan, closingDialog = discard) { confirm.performClick() }
                 compose.waitUntil(10_000) { compose.onAllNodes(status).fetchSemanticsNodes().isNotEmpty() }
                 checkEdges("返回详情", status)
             } finally {
@@ -127,15 +127,25 @@ class PaymentNavigationWidthTest(private val animationScale: Float) {
         }
     }
 
-    private fun navigate(action: () -> Unit) {
+    private fun navigate(outgoing: SemanticsMatcher, closingDialog: SemanticsMatcher? = null, action: () -> Unit) {
         compose.mainClock.autoAdvance = false
         try {
-            action()
-            // 让 Android 在页面平移途中实际完成布局，再推进至动画结束。
-            repeat(3) {
+            val origin = if (animationScale == 0f) compose.onNode(outgoing).getUnclippedBoundsInRoot().left else null
+            fun advanceFrame() {
                 compose.mainClock.advanceTimeByFrame()
                 compose.waitForIdle()
+                if (origin != null && compose.onAllNodes(outgoing).fetchSemanticsNodes().isNotEmpty()) {
+                    assertEquals("关闭动画时退出页面应保持原位", origin, compose.onNode(outgoing).getUnclippedBoundsInRoot().left)
+                }
             }
+            action()
+            // 确认框关闭后，应用会在恢复交互时处理返回请求。
+            if (closingDialog != null && origin != null) {
+                advanceFrame()
+                compose.onNode(closingDialog).assertDoesNotExist()
+            }
+            repeat(3) { advanceFrame() }
+            if (animationScale == 0f) compose.onNode(outgoing).assertDoesNotExist()
         } finally {
             compose.mainClock.autoAdvance = true
         }

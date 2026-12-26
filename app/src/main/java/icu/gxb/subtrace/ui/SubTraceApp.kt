@@ -9,6 +9,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -501,9 +503,36 @@ internal fun SubTraceApp(
     val showHistory: (RecordKind, String) -> Unit = { kind, id ->
         navigate(Screen(Page.HISTORY, id, kind.name))
     }
+    var pickingPayment by rememberSaveable(backupLedgerId) { mutableStateOf(false) }
+    fun openPayment(ledger: LedgerState, id: String) {
+        val subscription = ledger.subscriptions.getValue(id)
+        val presentation = SubscriptionDetailQueries(repositoryState.ledger).prepare(subscription,
+            ledger.payments.values.filter { it.subscriptionId == id }, today, ledger.fx.baseCurrency)
+        navigate(Screen(Page.EDIT_PAYMENT, presentation.editableLifetimeId.orEmpty(), related = id))
+    }
+    if (pickingPayment) state?.let { ledger ->
+        val choices = remember(ledger.subscriptions) { ledger.subscriptions.values.filter {
+            it.status != icu.gxb.subtrace.domain.SubscriptionStatus.ARCHIVED
+        }.sortedBy { it.name } }
+        SubscriptionPicker("记一笔", choices, { pickingPayment = false }) {
+            pickingPayment = false
+            openPayment(ledger, it.id)
+        }
+    }
     LaunchedEffect(requestedSubscription, homeInitialized, actions.busy) {
         if (!homeInitialized || actions.busy) return@LaunchedEffect
         if (requestedSubscription != null) {
+            if (requestedSubscription.choosePayment) {
+                val current = store.awaitState()
+                val choices = current.subscriptions.values.filter { it.status != icu.gxb.subtrace.domain.SubscriptionStatus.ARCHIVED }
+                when (choices.size) {
+                    0 -> navigate(Screen(Page.EDIT_SUBSCRIPTION))
+                    1 -> openPayment(current, choices.single().id)
+                    else -> pickingPayment = true
+                }
+                requestHandled()
+                return@LaunchedEffect
+            }
             val compiled = store.awaitCompiled()
             if (requestedSubscription.ledgerId != null && requestedSubscription.ledgerId != compiled.facts.ledgerId.value) {
                 actions.tell("提醒所属账本已更换")
@@ -523,12 +552,19 @@ internal fun SubTraceApp(
             val ledger = store.state.first()
             val id = requestedSubscription.subscriptionId
             val validProof = proof != null && compiled.matchesNotice(id, proof)
+            if (requestedSubscription.widget && !validProof) {
+                actions.tell("事项已更新")
+                icu.gxb.subtrace.platform.AgendaWidgets.request(context)
+                requestHandled()
+                return@LaunchedEffect
+            }
             if (proof != null && !validProof) actions.tell("提醒对应的权益或日期已更新")
             val subscription = ledger.subscriptions[id]
             val detail = Screen(Page.SUBSCRIPTION, id)
             val day = requestedSubscription.registerFor
             val register = day != null && compiled.matchesReminder(id, day, proof)
             val target = when {
+                requestedSubscription.widget -> detail
                 register -> Screen(Page.EDIT_PAYMENT, related = id, renewalDay = day, renewalProof = proof)
                 validProof && proof?.kind == icu.gxb.subtrace.data.eventlog.LedgerNoticeKind.CASH_PENDING -> Screen(Page.FUNDS, id, proof.fact)
                 else -> detail
@@ -836,6 +872,7 @@ internal fun SubTraceApp(
                                                 },
                                             ) { if (it in ledger.subscriptions) navigate(Screen(Page.SUBSCRIPTION, it)) else showHistory(RecordKind.SUBSCRIPTION, it) }
                                             Page.SETTINGS -> SettingsScreen(ledger, actions, pendingImport,
+                                                ledgerId = currentCompiled.facts.ledgerId.value,
                                                 launchImport = launchImport,
                                                 showHistory = { navigate(Screen(Page.HISTORY)) },
                                                 showCategories = { navigate(Screen(Page.CATEGORIES)) },
@@ -897,7 +934,8 @@ private fun CompactBottomBar(visible: Boolean, home: Page, pendingCount: Int, ta
 }
 
 private fun axisTransition(motion: MotionScheme, direction: Int): ContentTransform =
-    (slideInHorizontally(motion.defaultSpatialSpec()) { direction * it / 12 } + fadeIn(motion.fastEffectsSpec()))
+    if (motion === NoMotion) EnterTransition.None togetherWith ExitTransition.None
+    else (slideInHorizontally(motion.defaultSpatialSpec()) { direction * it / 12 } + fadeIn(motion.fastEffectsSpec()))
         .togetherWith(slideOutHorizontally(motion.defaultSpatialSpec()) { -direction * it / 12 } + fadeOut(motion.fastEffectsSpec()))
 
 @Composable

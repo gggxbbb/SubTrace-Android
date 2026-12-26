@@ -304,7 +304,8 @@ internal fun SubscriptionForm(state: LedgerState, id: String, actions: LedgerAct
     }
     ScrollPage {
         FormGroup("订阅信息") {
-            TextField("订阅名称", name, { name = it }, error = nameError.takeIf { submitted }, modifier = errors.field("name"))
+            TextField("订阅名称", name, { name = it }, error = nameError.takeIf { submitted },
+                modifier = errors.field("name").initialEditorFocus(existing == null && !chooseAppInitially))
             SubscriptionIconField(name, linkedPackage, chosenIcon) { chosenIcon = it }
             if (existing != null && (planRow != null || legacyEntry)) {
                 TextField(if (requiredPlan) "套餐名称" else "套餐名称（可留空）", plan, { plan = it },

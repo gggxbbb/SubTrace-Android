@@ -1,4 +1,12 @@
 <resources>
     <string name="app_name">SubTrace</string>
+    <string name="widget_name">近期事项</string>
+    <string name="widget_description">查看最近的到期、试用和续费安排，点按事项打开订阅。</string>
+    <string name="widget_empty">暂无近期事项</string>
+    <string name="widget_unavailable">打开应用检查账本</string>
+    <string name="widget_more">查看全部</string>
+    <string name="widget_today">今天</string>
+    <string name="widget_tomorrow">明天</string>
+    <string name="shortcut_payment">记一笔</string>
     <string name="calendar_account_type" translatable="false">icu.gxb.subtrace.calendar</string>
 </resources>

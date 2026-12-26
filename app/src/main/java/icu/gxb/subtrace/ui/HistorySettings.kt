@@ -97,6 +97,7 @@ import icu.gxb.subtrace.domain.BackupPolicy
 import icu.gxb.subtrace.domain.ReminderPolicy
 import icu.gxb.subtrace.domain.BusinessSettings
 import icu.gxb.subtrace.domain.PresentationPreferences
+import icu.gxb.subtrace.platform.AgendaWidgets
 import icu.gxb.subtrace.data.StagedBackup
 import icu.gxb.subtrace.data.AgeBackupFiles
 import icu.gxb.subtrace.data.BackupPassphraseRequired
@@ -408,6 +409,7 @@ internal class PendingImport {
 @Composable
 internal fun SettingsScreen(
     state: LedgerState, actions: LedgerActions, pendingImport: PendingImport,
+    ledgerId: String,
     showHistory: () -> Unit, showCategories: () -> Unit, showFieldTemplates: () -> Unit, showReminderCheck: () -> Unit,
     launchImport: () -> Unit,
 ) {
@@ -475,6 +477,7 @@ internal fun SettingsScreen(
 
     ScrollPage {
         ThemeSetting(state, actions)
+        WidgetSetting(ledgerId, actions)
         BusinessTimezoneSetting(state, actions)
         ReminderSettings(state, actions, showReminderCheck)
         ExchangeSettings(state, actions)
@@ -680,6 +683,28 @@ internal fun BusinessTimezoneSetting(state: LedgerState, actions: LedgerActions)
                 }
             }
         }, confirmButton = { TextButton(onClick = { picking = false }) { Text("取消") } })
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WidgetSetting(ledgerId: String, actions: LedgerActions) {
+    val app = LocalContext.current.applicationContext
+    var visible by remember(ledgerId) { mutableStateOf(AgendaWidgets.namesVisible(app, ledgerId)) }
+    PreferenceSection("桌面小组件") {
+        SegmentedListItem(
+            checked = visible, enabled = !actions.busy,
+            onCheckedChange = { enabled ->
+                actions.run {
+                    AgendaWidgets.setNamesVisible(app, ledgerId, enabled)
+                    visible = enabled
+                }
+            },
+            shapes = ListItemDefaults.segmentedShapes(0, 1),
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            trailingContent = { Switch(checked = visible, onCheckedChange = null) },
+            supportingContent = { Text("仅用于本机桌面上的当前账本") },
+        ) { Text("显示订阅名称") }
     }
 }
 

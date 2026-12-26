@@ -99,6 +99,22 @@ class LedgerCommandTest {
         assertTrue(LedgerQueries(cancelled).notices(day).any { it.kind == LedgerNoticeKind.TRIAL_END })
     }
 
+    @Test fun explicitlyEndedTrialDropsBothNoticesWithoutCancellingOtherRenewals() = runBlocking {
+        val repository = LedgerRepository(folder.root.resolve("end-trial.jsonl"), id())
+        val owner = id()
+        val trial = id()
+        initialize(repository, LedgerState(subscriptions = mapOf(owner.value to Subscription(owner.value, "试用", startDay = day))))
+        val registered = commit(repository, LedgerCommand.RegisterService(owner, trial, ServiceRegistrationKind.TRIAL, "试用",
+            day, day + 7, free = true, firstChargeDay = day + 8))
+        assertEquals(2, LedgerQueries(registered).notices(day).count { it.fact == trial })
+        val ended = commit(repository, LedgerCommand.End(owner, trial, day + 2), day + 2)
+        val query = LedgerQueries(ended)
+        assertTrue(query.renewalEnabled(owner, day + 2))
+        assertTrue(query.notices(day + 2).none { it.fact == trial })
+        assertTrue(query.notices(day + 8).none { it.fact == trial })
+        assertTrue(ended.cash.isEmpty())
+    }
+
     @Test fun movingATrialPreservesItsFirstChargePlanAndNotice() = runBlocking {
         val repository = LedgerRepository(folder.root.resolve("trial-ownership.jsonl"), id())
         val owner = id()
@@ -125,6 +141,7 @@ class LedgerCommandTest {
         repository.commit(requireNotNull(repository.preview("登记试用首次扣款", date, events, merged.facts.head)), warningsConfirmed = true)
         val charged = ready(repository)
         assertFalse(LedgerQueries(charged).notices(day + 7).any { it.kind == LedgerNoticeKind.FIRST_CHARGE })
+        assertFalse(LedgerQueries(charged).notices(day + 7).any { it.kind == LedgerNoticeKind.TRIAL_END })
     }
 
     @Test fun endingAFuturePurchaseRecognizesLossOnTheActualCancellationDate() = runBlocking {

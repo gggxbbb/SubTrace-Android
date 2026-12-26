@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
@@ -39,11 +40,19 @@ class ImeLayoutTest {
         val previous = device.executeShellCommand("settings get secure show_ime_with_hard_keyboard").trim()
         try {
             device.executeShellCommand("settings put secure show_ime_with_hard_keyboard 1")
-            val create = hasContentDescription("新建订阅")
+            val create = (hasContentDescription("新建订阅") or hasText("新建订阅")) and androidx.compose.ui.test.hasClickAction()
             compose.waitUntil(15_000) { compose.onAllNodes(create).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(create).assertIsDisplayed().performClick()
             compose.waitUntil(15_000) { compose.onAllNodes(hasText("更多信息")).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("更多信息").performScrollTo().performClick()
+            val name = hasText("订阅名称") and hasSetTextAction()
+            compose.waitUntil(15_000) { compose.onAllNodes(name and androidx.compose.ui.test.isFocused()).fetchSemanticsNodes().isNotEmpty() }
+            val decor = compose.activity.window.decorView
+            compose.waitUntil(15_000) { ViewCompat.getRootWindowInsets(decor)?.isVisible(WindowInsetsCompat.Type.ime()) == true }
+            device.executeShellCommand("input keyevent KEYCODE_BACK")
+            compose.waitUntil(15_000) { ViewCompat.getRootWindowInsets(decor)?.isVisible(WindowInsetsCompat.Type.ime()) == false }
+            val more = compose.onNodeWithText("更多信息")
+            more.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已收起")).performScrollTo().performClick()
+            more.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "已展开"))
             val plan = hasText("套餐名称（可留空）") and hasSetTextAction()
             val field = compose.onNode(plan)
             val viewport = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and
@@ -79,7 +88,7 @@ class ImeLayoutTest {
             compose.waitUntil(5_000) {
                 field.fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text == "Standard"
             }
-            assertTrue(device.pressBack())
+            device.executeShellCommand("input keyevent KEYCODE_BACK")
             checkEdges(false)
             assertEquals("Standard", field.assertIsDisplayed().fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
             assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,

@@ -1,0 +1,3 @@
+<resources>
+    <bool name="subtrace_disable_system_preview">false</bool>
+</resources>

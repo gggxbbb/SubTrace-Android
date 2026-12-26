@@ -47,6 +47,13 @@
         </service>
         <receiver android:name=".platform.ReminderAlarmReceiver" android:exported="false" />
         <receiver android:name=".platform.ReminderTestConfirmationReceiver" android:exported="false" />
+        <receiver android:name=".platform.AgendaWidgetProvider" android:exported="false"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/agenda_widget" />
+        </receiver>
         <receiver android:name=".platform.ReminderNotificationReceiver" android:exported="false" />
         <activity android:name=".platform.ReminderNotificationActivity" android:exported="false"
             android:excludeFromRecents="true" android:theme="@style/Theme.SubTrace" />
@@ -59,6 +66,9 @@
                 <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
+        <activity android:name=".PaymentShortcutActivity" android:exported="true"
+            android:taskAffinity="" android:noHistory="true" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay" />
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.SubTrace.Starting">
@@ -66,6 +76,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
     </application>
 </manifest>

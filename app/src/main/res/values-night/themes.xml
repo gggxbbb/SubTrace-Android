@@ -1,6 +1,10 @@
 <resources>
     <color name="subtrace_launch_surface">#091613</color>
     <color name="subtrace_accent">#82D5C7</color>
+    <color name="widget_chip">#005048</color>
+    <color name="widget_on_chip">#00FEE5</color>
+    <color name="widget_text">#D7E6E1</color>
+    <color name="widget_detail">#B8CAC6</color>
     <bool name="subtrace_light_system_bars">false</bool>
     <style name="Theme.SubTrace.Platform" parent="android:style/Theme.Material.NoActionBar" />
 </resources>

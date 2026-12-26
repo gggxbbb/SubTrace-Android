@@ -48,6 +48,7 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
     private val schedules = ledger.facts.activeFacts.mapNotNull { fact -> (fact.payload as? LedgerEventPayload.PlanSchedule)?.let { fact to it } }
         .groupBy { it.second.subscription }
     private val prices = ledger.facts.effectivePlanPrices()
+    private val ended = ledger.facts.activeFacts.mapNotNull { (it.payload as? LedgerEventPayload.EntitlementEnd)?.entitlement }.toSet()
 
     fun priceHistory(subscription: LedgerId): List<EffectivePlanPrice> = prices.filter { ledger.plans[it.price.plan]?.subscription == subscription }
 
@@ -186,19 +187,22 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
                 timeline.definition.coverage == CoverageKind.ADDON -> LedgerNoticeKind.ADDON_END
                 else -> null
             }
-            if (kind != null && requireNotNull(timeline.actualEnd) >= today - 7) add(notice(timeline.subscription, timeline.id, timeline.actualEnd, kind))
-            if (timeline.definition.source == EntitlementSource.TRIAL && renewalEnabled(timeline.subscription, today)) {
+            if (kind == LedgerNoticeKind.TRIAL_END) {
+                if (timeline.id in ended || timeline.actualEnd != timeline.plannedEnd) continue
                 val trial = ledger.facts.facts.getValue(timeline.id).payload as LedgerEventPayload.EntitlementTrial
                 val paid = allocationsBySubscription[timeline.subscription].orEmpty().any { allocation ->
                     val target = allocation.destination.reference?.let { ledger.entitlements[it] }
                     val cash = ledger.cash.getValue(allocation.cash)
                     target?.subscription == timeline.subscription && target.definition.plan == (timeline.definition.conversionPlan ?: timeline.definition.plan) &&
-                        target.definition.source == EntitlementSource.GRANT && target.definition.start >= requireNotNull(timeline.actualEnd) &&
+                        target.definition.source == EntitlementSource.GRANT && target.definition.coverage == CoverageKind.PRIMARY &&
+                        target.definition.start >= requireNotNull(timeline.actualEnd) &&
                         cash.on >= timeline.definition.start
                 }
-                if (!paid) trial.firstChargeDate?.takeIf { it.day.toEpochDay() >= today - 7 }
+                if (paid) continue
+                if (renewalEnabled(timeline.subscription, today)) trial.firstChargeDate?.takeIf { it.day.toEpochDay() >= today - 7 }
                     ?.let { add(notice(timeline.subscription, timeline.id, it.day.toEpochDay(), LedgerNoticeKind.FIRST_CHARGE)) }
             }
+            if (kind != null && requireNotNull(timeline.actualEnd) >= today - 7) add(notice(timeline.subscription, timeline.id, timeline.actualEnd, kind))
         }
         for (cash in ledger.cash.values) {
             val owner = cash.subscription ?: continue

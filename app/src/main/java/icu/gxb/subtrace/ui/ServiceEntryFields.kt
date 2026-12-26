@@ -14,6 +14,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import icu.gxb.subtrace.data.PlanChangePreview
 import icu.gxb.subtrace.data.PreparedScreenChange
@@ -39,7 +41,9 @@ import java.io.IOException
 
 @Composable
 internal fun FormDisclosure(label: String, expanded: Boolean, toggle: () -> Unit) {
-    TextButton(onClick = toggle) { Text(label); DisclosureArrow(expanded) }
+    TextButton(onClick = toggle, modifier = Modifier.semantics {
+        stateDescription = if (expanded) "已展开" else "已收起"
+    }) { Text(label); DisclosureArrow(expanded) }
 }
 
 @Composable

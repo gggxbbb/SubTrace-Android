@@ -2,6 +2,7 @@ package icu.gxb.subtrace.ui
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.ColorScheme
@@ -13,6 +14,8 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -95,10 +98,20 @@ internal fun ledgerColorScheme(context: Context, darkTheme: Boolean, dynamic: Bo
     else -> light
 }
 
+internal object NoMotion : MotionScheme {
+    override fun <T> defaultSpatialSpec() = snap<T>()
+    override fun <T> fastSpatialSpec() = snap<T>()
+    override fun <T> slowSpatialSpec() = snap<T>()
+    override fun <T> defaultEffectsSpec() = snap<T>()
+    override fun <T> fastEffectsSpec() = snap<T>()
+    override fun <T> slowEffectsSpec() = snap<T>()
+}
+
 @Composable
 internal fun SubTraceTheme(darkTheme: Boolean, dynamicColors: Boolean = true, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val scheme = ledgerColorScheme(context, darkTheme, dynamicColors)
-    MaterialExpressiveTheme(colorScheme = scheme, motionScheme = MotionScheme.expressive(),
+    val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor
+    MaterialExpressiveTheme(colorScheme = scheme, motionScheme = if (scale == 0f) NoMotion else MotionScheme.expressive(),
         shapes = ledgerShapes, typography = ledgerTypography, content = content)
 }

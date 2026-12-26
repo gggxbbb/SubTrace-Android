@@ -1,0 +1,57 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_item"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:minHeight="52dp"
+    android:orientation="horizontal"
+    android:gravity="center_vertical">
+    <TextView
+        android:id="@+id/widget_date"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="8dp"
+        android:background="@drawable/widget_date"
+        android:gravity="center"
+        android:minWidth="52dp"
+        android:maxWidth="112dp"
+        android:maxLines="2"
+        android:paddingHorizontal="6dp"
+        android:paddingVertical="4dp"
+        android:autoSizeTextType="uniform"
+        android:autoSizeMinTextSize="11dp"
+        android:autoSizeMaxTextSize="13sp"
+        android:autoSizeStepGranularity="1dp"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:textColor="@color/widget_on_chip" />
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:autoSizeTextType="uniform"
+            android:autoSizeMinTextSize="12dp"
+            android:autoSizeMaxTextSize="15sp"
+            android:autoSizeStepGranularity="1dp"
+            android:textSize="15sp"
+            android:textColor="@color/widget_text" />
+        <TextView
+            android:id="@+id/widget_kind"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:autoSizeTextType="uniform"
+            android:autoSizeMinTextSize="11dp"
+            android:autoSizeMaxTextSize="12sp"
+            android:autoSizeStepGranularity="1dp"
+            android:textSize="12sp"
+            android:textColor="@color/widget_detail" />
+    </LinearLayout>
+</LinearLayout>

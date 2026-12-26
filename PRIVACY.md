@@ -7,7 +7,7 @@
 ## 隐私政策
 
 **生效日期**：2026 年 12 月 1 日  
-**最后更新日期**：2026 年 12 月 23 日\
+**最后更新日期**：2026 年 12 月 26 日\
 **应用名称**：SubTrace  
 **Android 应用包名**：`icu.gxb.subtrace`  
 **开发者**：gggxbbb
@@ -55,6 +55,9 @@ SubTrace 遵循最小权限原则，仅在您使用相应本地功能时调用�
    - **触发条件与请求内容**：应用向默认公共汇率接口（[ExchangeRate-API](https://www.exchangerate-api.com)，`https://open.er-api.com/v6/latest/{base}`）或您授权的自定义 HTTPS 接口发起 `GET` 请求。请求地址包含三位基准币种代码（例如 `CNY`、`USD`）。如您为自定义接口填写令牌，应用通过 HTTPS 请求头或您配置的 `{token}` 地址变量向该接口发送令牌。令牌通过 Android Keystore 密钥加密后保存在本机私有存储中，不写入账本或备份。汇率请求不会发送订阅内容或设备标识符。
    - **第三方服务端说明**：与任何标准网络请求一样，上述第三方汇率服务提供方（或您自行配置的接口服务端）可能会按其自身隐私政策接收常规网络层元数据（例如 IP 地址、请求时间等）。如您希望应用完全不产生任何网络流量，可全程使用手动汇率并保持自动更新关闭。
 
+7. **桌面小组件（可选）**
+   - 添加小组件后，桌面应用会收到近期事项的日期和类型。订阅名称默认隐藏。您可以在设置中允许本机桌面显示当前账本的订阅名称，也可以随时关闭。能看到桌面的人也能看到小组件中的内容。
+
 ### 5. 数据安全措施
 
 - **系统沙盒隔离**：所有由应用管理的本地数据均存放在 Android 应用私有存储目录中，受操作系统沙盒机制及您的设备级安全机制（如锁屏密码与系统文件级加密）保护。
@@ -98,7 +101,7 @@ SubTrace 并非面向儿童设计的应用，且不会有意或无意地收集�
 ## Privacy Policy
 
 **Effective Date:** December 1, 2026  
-**Last Updated:** December 23, 2026\
+**Last Updated:** December 26, 2026\
 **Application:** SubTrace  
 **Android Package Name:** `icu.gxb.subtrace`  
 **Developer:** gggxbbb
@@ -145,6 +148,9 @@ SubTrace follows the principle of least privilege and uses the following Android
    - **Offline by Default:** Exchange requests require authorization on your device for the current ledger and exchange-rate source, followed by a manual quote request or enabled daily updates. Importing a different ledger or source requires renewed authorization. You can revoke authorization at any time.
    - **What Is Sent:** The app sends an HTTPS `GET` request to the default public exchange rate provider ([ExchangeRate-API](https://www.exchangerate-api.com), `https://open.er-api.com/v6/latest/{base}`) or a custom endpoint you authorize. The URL includes the three-letter base currency code (e.g., `CNY`, `USD`). If you provide a token, it is sent to that endpoint in the HTTPS request header or using your configured `{token}` URL placeholder. The token is encrypted with an Android Keystore key and kept in app-private local storage, outside the ledger and backup files. Exchange requests do not include subscription records or device identifiers.
    - **Third-Party Endpoint Notice:** As with any standard HTTPS request, the third-party exchange rate provider (or your custom endpoint) may receive standard network metadata (such as your IP address and request timestamp) governed by its own privacy policy. If you prefer strictly zero network traffic, use manual exchange rates and keep automatic updates disabled.
+
+7. **Home screen widget (optional)**
+   - When you add the widget, your launcher receives the dates and types of upcoming events. Subscription names are hidden by default. You can allow the launcher on this device to display names from the current ledger and turn this setting off at any time. Anyone who can see your home screen can see the widget's contents.
 
 ### 5. Data Security
 

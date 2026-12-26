@@ -10,9 +10,12 @@ import kotlinx.serialization.Serializable
 @Serializable
 internal data class ReminderProof(val ledgerId: String, val fact: String, val version: String, val day: Long, val kind: LedgerNoticeKind)
 
+@Serializable
 internal data class ReminderDestination(
     val subscriptionId: String, val registerFor: Long?, val renewalProof: ReminderProof? = null, val recent: Boolean = false,
     val ledgerId: String? = renewalProof?.ledgerId,
+    val widget: Boolean = false,
+    val choosePayment: Boolean = false,
 )
 
 internal val LedgerNoticeKind.canRegister: Boolean get() = this in setOf(LedgerNoticeKind.RENEWAL, LedgerNoticeKind.ESTIMATED_RENEWAL, LedgerNoticeKind.FIRST_CHARGE)

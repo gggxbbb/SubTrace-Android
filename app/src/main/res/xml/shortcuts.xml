@@ -1,0 +1,11 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="record_payment"
+        android:icon="@drawable/ic_record_payment"
+        android:shortcutShortLabel="@string/shortcut_payment">
+        <intent
+            android:action="icu.gxb.subtrace.action.RECORD_PAYMENT"
+            android:targetPackage="icu.gxb.subtrace"
+            android:targetClass="icu.gxb.subtrace.PaymentShortcutActivity" />
+    </shortcut>
+</shortcuts>

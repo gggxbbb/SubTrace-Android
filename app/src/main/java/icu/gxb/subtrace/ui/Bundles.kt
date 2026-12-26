@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.vectorResource
@@ -75,6 +76,8 @@ import icu.gxb.subtrace.data.RecordKind
 import icu.gxb.subtrace.data.PlanChangePreview
 import icu.gxb.subtrace.data.PreparedScreenChange
 import icu.gxb.subtrace.data.previewBundleChange
+import icu.gxb.subtrace.data.eventlog.LedgerId
+import icu.gxb.subtrace.data.eventlog.LedgerQueries
 import icu.gxb.subtrace.data.eventlog.RepositoryState
 import icu.gxb.subtrace.data.eventlog.ScreenLedgerProjection
 import icu.gxb.subtrace.domain.AllocationRule
@@ -91,6 +94,7 @@ import icu.gxb.subtrace.domain.SubscriptionCategory
 import icu.gxb.subtrace.domain.applyFormCategories
 import icu.gxb.subtrace.domain.SubscriptionStatus
 import icu.gxb.subtrace.domain.TrackingMode
+import icu.gxb.subtrace.domain.inferredTerm
 import icu.gxb.subtrace.domain.money
 import icu.gxb.subtrace.platform.businessToday
 import icu.gxb.subtrace.platform.SubscriptionAvatar
@@ -299,6 +303,8 @@ internal fun BundleDetail(
     }
 }
 
+private enum class MemberDates { ORIGINAL, CONTINUE, BUNDLE, MANUAL }
+
 @Serializable
 private data class BundleMemberDraft(
     val id: String,
@@ -314,6 +320,7 @@ private data class BundleMemberDraft(
     val previousFixed: Money? = null,
     val lifetime: Boolean = false,
     val automaticWeight: Boolean = false,
+    val dates: MemberDates = MemberDates.ORIGINAL,
 )
 
 private val memberDraftSaver = listSaver<List<BundleMemberDraft>, String>(
@@ -336,13 +343,14 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
     if (renewFrom.isNotEmpty() && renewed == null) return EmptyPage("找不到待续购的联合会员")
     val purchaseId = rememberSaveable(id, renewFrom) { existing?.id ?: newId() }
     val today = state.businessToday()
-    val renewalDrafts = remember(state.payments, renewed, today) { renewalMemberDrafts(state, renewed, today) }
+    val compiled = (actions.store.repositoryStatus.collectAsStateWithLifecycle().value as? RepositoryState.Ready)?.ledger
+        ?: return EmptyPage("账本正在加载")
+    val queries = remember(compiled) { LedgerQueries(compiled) }
+    val renewalDrafts = remember(queries, renewed, today) { renewalMemberDrafts(state, renewed, today, queries) }
     val defaultStart = existing?.startDay ?: renewalDrafts?.minOfOrNull(BundleMemberDraft::startDay) ?: today
     val defaultEnd = existing?.endDay ?: renewalDrafts?.mapNotNull(BundleMemberDraft::endDay)?.maxOrNull() ?: Billing.advance(defaultStart, CycleUnit.MONTH, 1)
     var name by rememberLedgerText(id, renewFrom) { existing?.name ?: renewed?.name.orEmpty() }
     var paid by rememberSaveable(id) { mutableStateOf(existing?.paidDay ?: today) }
-    val compiled = (actions.store.repositoryStatus.collectAsStateWithLifecycle().value as? RepositoryState.Ready)?.ledger
-        ?: return EmptyPage("账本正在加载")
     val pricingState = remember(compiled, paid) { ScreenLedgerProjection(compiled, paid).state() }
     var start by rememberSaveable(id, renewFrom) { mutableStateOf(defaultStart) }
     var end by rememberSaveable(id, renewFrom) { mutableStateOf(defaultEnd) }
@@ -352,6 +360,7 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
         mutableStateOf(existing?.total?.takeIf { it.currency != state.fx.baseCurrency }?.let(state.fx::inputBase).orEmpty())
     }
     var choosing by rememberSaveable(id) { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
     var rule by rememberSaveable(id, renewFrom) { mutableStateOf(existing?.allocationRule ?: renewed?.allocationRule ?: AllocationRule.COMPLETE_PRICES) }
     var drafts by rememberSaveable(id, renewFrom, stateSaver = memberDraftSaver) {
         mutableStateOf(renewalDrafts ?: initialBundleDrafts(state, existing))
@@ -450,6 +459,22 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
         }
     }
 
+    fun changePeriod(from: Long, until: Long) {
+        drafts = drafts.map { member ->
+            when (member.dates) {
+                MemberDates.CONTINUE -> member.followPeriod(queries, from, until)
+                MemberDates.BUNDLE -> member.copy(startDay = from, endDay = until)
+                MemberDates.MANUAL -> member
+                MemberDates.ORIGINAL -> member.copy(
+                    startDay = if (member.startDay == start) from else member.startDay,
+                    endDay = if (!member.lifetime && member.endDay == end) until else member.endDay,
+                )
+            }
+        }
+        start = from
+        end = until
+    }
+
     ScrollPage {
         FormGroup {
             TextField("联合会员名称", name, { name = it }, error = nameError.takeIf { submitted }, modifier = errors.field("name"))
@@ -458,14 +483,8 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
             DateField("付款日期", paid) { paid = it }
         }
         FormGroup("服务区间") {
-            DateField("服务起始日", start) { selected ->
-                drafts = drafts.map { if (it.startDay == start) it.copy(startDay = selected) else it }
-                start = selected
-            }
-            if (!allLifetime) DateField("到期日", end, periodError.takeIf { submitted }, errors.field("end")) { selected ->
-                drafts = drafts.map { if (!it.lifetime && it.endDay == end) it.copy(endDay = selected) else it }
-                end = selected
-            }
+            DateField("服务起始日", start) { changePeriod(it, end) }
+            if (!allLifetime) DateField("到期日", end, periodError.takeIf { submitted }, errors.field("end")) { changePeriod(start, it) }
         }
         Section("子订阅分摊")
         val choices = AllocationRule.entries.filter { it != AllocationRule.KNOWN_PRICES || existing?.allocationRule == it }
@@ -476,10 +495,27 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
                 val issues = if (submitted) memberErrors.getValue(draft.id) else emptyMap()
                 val categories = remember(state.categories) { state.categories.values.map(SubscriptionCategory::name).sorted() }
                 val displayed = if (draft.automaticWeight) draft.copy(weight = draft.derivedWeight(pricingState)?.let(state.fx::inputBase).orEmpty()) else draft
+                val continuation = remember(queries, draft.id, start) {
+                    if (draft.existing && draft.id !in previousMembers) queries.bundleMemberStart(LedgerId(draft.id), start).takeIf { it > start }
+                    else null
+                }
                 MemberForm(displayed, categories, state.fx.baseCurrency, share, rule, !draft.existing || drafts.size == 1,
                     allowTypeChange = previousMembers[draft.id]?.refund == null,
                     issues, errors, attempts.takeIf { issues.isNotEmpty() },
-                    { updated -> drafts = drafts.map { if (it.id == draft.id) updated else it } }) {
+                    continuation, { follow ->
+                        drafts = drafts.map {
+                            if (it.id != draft.id) it
+                            else if (follow) it.followPeriod(queries, start, end)
+                            else it.copy(startDay = start, endDay = end, duration = null, dates = MemberDates.BUNDLE)
+                        }
+                    },
+                    { updated ->
+                        val manual = updated.startDay != draft.startDay || updated.endDay != draft.endDay ||
+                            updated.lifetime != draft.lifetime || updated.duration != draft.duration
+                        drafts = drafts.map {
+                            if (it.id != draft.id) it else if (manual) updated.copy(dates = MemberDates.MANUAL) else updated
+                        }
+                    }) {
                     drafts = drafts.filterNot { it.id == draft.id }
                 }
             }
@@ -490,7 +526,7 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
         Column(errors.field("allocation"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             allocationError?.takeIf { submitted || drafts.isNotEmpty() }?.let { SubscriptionFieldError(it) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { choosing = true }, shapes = ButtonDefaults.shapes(), enabled = candidates.isNotEmpty() && !actions.busy) {
+                FilledTonalButton(onClick = { focus.clearFocus(); choosing = true }, shapes = ButtonDefaults.shapes(), enabled = candidates.isNotEmpty() && !actions.busy) {
                     Text("关联已有订阅")
                 }
                 OutlinedButton(onClick = {
@@ -548,15 +584,17 @@ internal fun BundleForm(state: LedgerState, id: String, actions: LedgerActions, 
         }
     }
     if (choosing) {
-        MemberPicker(candidates, dismiss = { choosing = false }) { sub ->
-            drafts = drafts + BundleMemberDraft(sub.id, true, sub.name, start, end, automaticWeight = true)
+        SubscriptionPicker("关联已有订阅", candidates, dismiss = { choosing = false }) { sub ->
+            val original = initialBundleDrafts(state, existing).firstOrNull { it.id == sub.id }
+            drafts = drafts + (original ?: BundleMemberDraft(sub.id, true, sub.name, start, end, automaticWeight = true)
+                .followPeriod(queries, start, end))
             choosing = false
         }
     }
 }
 
 @Composable
-private fun MemberPicker(candidates: List<Subscription>, dismiss: () -> Unit, select: (Subscription) -> Unit) {
+internal fun SubscriptionPicker(title: String, candidates: List<Subscription>, dismiss: () -> Unit, select: (Subscription) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val matches = remember(query, candidates) {
         val text = query.trim()
@@ -567,7 +605,7 @@ private fun MemberPicker(candidates: List<Subscription>, dismiss: () -> Unit, se
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item(key = "title") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("关联已有订阅", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                    Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
                     IconButton(onClick = { close(dismiss) }) { Icon(Icons.Rounded.Close, "关闭订阅选择") }
                 }
             }
@@ -590,6 +628,7 @@ private fun MemberPicker(candidates: List<Subscription>, dismiss: () -> Unit, se
 private fun MemberForm(draft: BundleMemberDraft, categories: List<String>, currency: String, share: String?, rule: AllocationRule, initiallyExpanded: Boolean,
                        allowTypeChange: Boolean,
                        issues: Map<String, String>, errors: FormErrors, invalidAttempt: Int?,
+                       continuation: Long?, setContinuation: (Boolean) -> Unit,
                        change: (BundleMemberDraft) -> Unit, remove: () -> Unit) {
     var expanded by rememberSaveable(draft.id) { mutableStateOf(initiallyExpanded) }
     var lastExpansion by rememberSaveable(draft.id) { mutableIntStateOf(0) }
@@ -603,7 +642,13 @@ private fun MemberForm(draft: BundleMemberDraft, categories: List<String>, curre
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column {
             ListItem(
-                supportingContent = if (!open && share != null) ({ Text("分摊金额 · $share") }) else null,
+                supportingContent = if (!open) ({
+                    val until = if (draft.duration == null) draft.endDay else draft.durationEnd()
+                    Column {
+                        if (until != null) Text(servicePeriodText(draft.startDay, until))
+                        if (share != null) Text("分摊金额 · $share")
+                    }
+                }) else null,
                 trailingContent = { DisclosureArrow(open) },
                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 modifier = Modifier.semantics { stateDescription = if (open) "已展开" else "已收起" }
@@ -620,6 +665,10 @@ private fun MemberForm(draft: BundleMemberDraft, categories: List<String>, curre
                         SubscriptionCategoryField(draft.category, categories) { change(draft.copy(category = it)) }
                     }
                     issues["member"]?.let { Text(it, field("member"), color = MaterialTheme.colorScheme.error) }
+                    if (continuation != null && !draft.lifetime) {
+                        val following = draft.startDay == continuation && draft.dates != MemberDates.MANUAL
+                        FilterChip(following, { setContinuation(!following) }, label = { Text("接续已有权益 · ${dateText(continuation)}") })
+                    }
                     DateField("服务起始日", draft.startDay) { change(draft.copy(startDay = it)) }
                     FilterChip(draft.lifetime, onClick = {
                         val end = if (draft.lifetime) Billing.advance(draft.startDay, CycleUnit.MONTH, 1) else null
@@ -732,11 +781,16 @@ private fun initialBundleDrafts(state: LedgerState, bundle: Bundle?): List<Bundl
     }.sortedBy(BundleMemberDraft::name)
 }
 
-private fun nextBundleEnd(previousStart: Long, previousEnd: Long?, start: Long): Long {
+internal fun nextBundleEnd(previousStart: Long, previousEnd: Long?, start: Long): Long {
     val end = previousEnd ?: return Billing.advance(start, CycleUnit.MONTH, 1)
-    val term = listOf(CycleUnit.YEAR, CycleUnit.MONTH, CycleUnit.WEEK, CycleUnit.DAY)
-        .firstOrNull { Billing.advance(previousStart, it, 1) == end }
-    return if (term == null) start + (end - previousStart) else Billing.suggestedEnd(previousStart, term, 1, start)
+    if (start == previousStart || end <= previousStart) return end
+    val term = inferredTerm(LocalDate.ofEpochDay(previousStart), LocalDate.ofEpochDay(end))
+    return Billing.suggestedEnd(previousStart, term.unit, term.count, start)
+}
+
+private fun BundleMemberDraft.followPeriod(queries: LedgerQueries, start: Long, end: Long): BundleMemberDraft {
+    val from = queries.bundleMemberStart(LedgerId(id), start)
+    return copy(startDay = from, endDay = nextBundleEnd(start, end, from), duration = null, dates = MemberDates.CONTINUE)
 }
 
 private fun latestBundlePurchase(state: LedgerState, relationship: String?): Bundle? {
@@ -745,10 +799,11 @@ private fun latestBundlePurchase(state: LedgerState, relationship: String?): Bun
         .maxWithOrNull(compareBy(Bundle::paidDay, Bundle::startDay))
 }
 
-private fun renewalMemberDrafts(state: LedgerState, purchase: Bundle?, today: Long): List<BundleMemberDraft>? {
+private fun renewalMemberDrafts(state: LedgerState, purchase: Bundle?, today: Long, queries: LedgerQueries): List<BundleMemberDraft>? {
     if (purchase == null) return null
     return initialBundleDrafts(state, purchase).filterNot(BundleMemberDraft::lifetime).map { previous ->
-        val from = maxOf(today, requireNotNull(previous.endDay))
+        val earliest = maxOf(today, requireNotNull(previous.endDay))
+        val from = queries.bundleMemberStart(LedgerId(previous.id), earliest)
         previous.copy(startDay = from, endDay = nextBundleEnd(previous.startDay, previous.endDay, from),
             previousWeight = null, previousFixed = null, weight = "", fixed = "", automaticWeight = true)
     }

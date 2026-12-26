@@ -61,6 +61,31 @@ class LedgerCompilerTest {
         equal(BigDecimal("100"), queries.report(start.epoch, date("2027-01-13").epoch).amortized.known)
     }
 
+    @Test fun bundleStartsAfterContinuousPrimaryServiceAndSkipsGapsAndAddons() {
+        val account = Scenario()
+        val member = account.subscription()
+        val plan = account.plan(member)
+        val start = date("2027-01-01")
+        val holdEnd = date("2027-01-18")
+        val prepaidEnd = date("2027-02-18")
+        val future = date("2027-03-04")
+        val last = date("2027-04-04")
+        account.add(LedgerEventPayload.EntitlementHold(member, plan, start, end = holdEnd))
+        val expiryOnly = LedgerQueries(account.compile())
+        assertEquals(holdEnd.epoch, expiryOnly.bundleMemberStart(member, start.epoch))
+        assertEquals(holdEnd.epoch + 1, expiryOnly.bundleMemberStart(member, holdEnd.epoch + 1))
+        account.purchase(member, plan, holdEnd, prepaidEnd, "15", start)
+        account.purchase(member, plan, future, last, "25", start)
+        account.add(LedgerEventPayload.EntitlementGrant(member, plan, EntitlementKind.FINITE, start, last, coverage = CoverageKind.ADDON))
+        account.add(LedgerEventPayload.RenewalCancel(member, start))
+        val queries = LedgerQueries(account.compile())
+        assertEquals(prepaidEnd.epoch, queries.bundleMemberStart(member, start.epoch))
+        assertEquals(prepaidEnd.epoch, queries.bundleMemberStart(member, prepaidEnd.epoch))
+        assertEquals(prepaidEnd.epoch + 1, queries.bundleMemberStart(member, prepaidEnd.epoch + 1))
+        assertEquals(last.epoch, queries.bundleMemberStart(member, future.epoch))
+        assertEquals(last.epoch + 1, queries.bundleMemberStart(member, last.epoch + 1))
+    }
+
     @Test fun remainingDailyListsPrepaidPeriodsSeparatedByAGap() {
         val account = Scenario()
         val subscription = account.subscription()

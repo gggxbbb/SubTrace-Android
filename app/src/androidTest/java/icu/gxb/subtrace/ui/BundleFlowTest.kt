@@ -276,6 +276,64 @@ class BundleFlowTest {
     }
 
     @Test
+    fun linkedMemberContinuesAfterPrepaidServiceAndKeepsEditedDuration() {
+        val day = BeijingCalendar.today()
+        val id = UUID.randomUUID().toString()
+        val name = "续接验收 ${id.take(8)}"
+        val member = Subscription(id, "影音 ${id.take(8)}", startDay = day - 10, mode = TrackingMode.MANUAL)
+        val payments = listOf(
+            Payment(UUID.randomUUID().toString(), id, day - 10, day - 10, day + 7, Money("10", "CNY")),
+            Payment(UUID.randomUUID().toString(), id, day, day + 7, day + 46, Money("25", "CNY")),
+        ).associateBy(Payment::id)
+        LedgerStore.open(compose.activity).use { store ->
+            runBlocking { store.update("登记连续预付权益") {
+                it.copy(subscriptions = it.subscriptions + (id to member), payments = it.payments + payments)
+            } }
+            val recorded = runBlocking { store.awaitState() }.payments.filterKeys { it in payments }
+            assertEquals(payments.keys, recorded.keys)
+            try {
+                click("联合会员")
+                find(createBundleAction).performClick()
+                enter("联合会员名称", name)
+                enter("实付总额", "30")
+                val link = find(hasText("关联已有订阅") and hasClickAction())
+                link.performScrollTo().assertIsDisplayed().performClick()
+                enter("搜索名称或分类", member.name)
+                find(hasText(member.name) and hasClickAction() and !hasSetTextAction()).performClick()
+                val start = day + 46
+                val follow = "接续已有权益 · ${dateText(start)}"
+                find(hasText(follow)).assertIsDisplayed()
+                find(hasText("服务起始日") and hasText(dateText(start))).assertIsDisplayed()
+                find(hasText("到期日") and hasText(dateText(java.time.LocalDate.ofEpochDay(start).plusMonths(1).toEpochDay()))).assertIsDisplayed()
+                compose.reviewCapture("bundle-continue")
+                click(follow)
+                compose.waitForIdle()
+                assertTrue(compose.onAllNodes(hasText("服务起始日") and hasText(dateText(day))).fetchSemanticsNodes().size == 2)
+                click(follow)
+                click("按天数")
+                enter("权益天数", "45")
+                compose.activityRule.scenario.recreate()
+                find(hasText("权益天数") and hasText("45")).assertIsDisplayed()
+                click("保存")
+                compose.waitUntil(15_000) { runBlocking { store.awaitState().bundles.values.any { it.name == name } } }
+                val state = runBlocking { store.awaitState() }
+                val purchase = state.bundles.values.single { it.name == name }
+                val saved = state.payments.values.single { it.bundleId == purchase.id }
+                assertEquals(start, saved.startDay)
+                assertEquals(start + 45, saved.endDay)
+                assertEquals(day, purchase.paidDay)
+                assertEquals(recorded, state.payments.filterKeys { it in payments })
+            } finally {
+                runBlocking { store.update("清理续接验收") { state ->
+                    val bundle = state.bundles.values.firstOrNull { it.name == name }
+                    state.copy(bundles = state.bundles.filterKeys { it != bundle?.id },
+                        payments = state.payments.filterValues { it.subscriptionId != id }, subscriptions = state.subscriptions - id)
+                } }
+            }
+        }
+    }
+
+    @Test
     fun createsUnallocatedBundleAndPreviewsAllocationBeforeSaving() {
         val suffix = UUID.randomUUID().toString().take(8)
         val name = "分摊验收 $suffix"

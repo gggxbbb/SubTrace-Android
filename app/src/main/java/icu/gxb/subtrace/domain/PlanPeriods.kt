@@ -235,14 +235,14 @@ internal class PlanPeriods(private val subscription: Subscription, payments: Col
         }
         return Billing.suggestedEnd(anchor, term.unit, term.count, start)
     }
+}
 
-    private fun inferredTerm(from: LocalDate, to: LocalDate): ServiceTerm {
-        val months = ChronoUnit.MONTHS.between(YearMonth.from(from), YearMonth.from(to))
-        if (months in 1..Int.MAX_VALUE && (from.plusMonths(months) == to ||
-                (from.dayOfMonth == from.lengthOfMonth() && to.dayOfMonth == to.lengthOfMonth()))) {
-            return if (months % 12 == 0L) ServiceTerm(CycleUnit.YEAR, (months / 12).toInt())
-            else ServiceTerm(CycleUnit.MONTH, months.toInt())
-        }
-        return ServiceTerm(CycleUnit.FIXED_DAYS, Math.toIntExact(ChronoUnit.DAYS.between(from, to)))
+internal fun inferredTerm(from: LocalDate, to: LocalDate): ServiceTerm {
+    val months = ChronoUnit.MONTHS.between(YearMonth.from(from), YearMonth.from(to))
+    if (months in 1..Int.MAX_VALUE && (from.plusMonths(months) == to ||
+            (from.dayOfMonth == from.lengthOfMonth() && to.dayOfMonth == to.lengthOfMonth()))) {
+        return if (months % 12 == 0L) ServiceTerm(CycleUnit.YEAR, (months / 12).toInt())
+        else ServiceTerm(CycleUnit.MONTH, months.toInt())
     }
+    return ServiceTerm(CycleUnit.FIXED_DAYS, Math.toIntExact(ChronoUnit.DAYS.between(from, to)))
 }

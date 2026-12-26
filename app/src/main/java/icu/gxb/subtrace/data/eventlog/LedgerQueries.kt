@@ -130,6 +130,10 @@ internal class LedgerQueries(private val ledger: CompiledLedger) {
         return listOfNotNull(ranges.lastOrNull { it.end <= today }?.end, recorded).maxOrNull()
     }
 
+    /** 从购买指定的日期接续当前连续主权益，已过期或尚未生效的权益保留各自的日期。 */
+    fun bundleMemberStart(subscription: LedgerId, from: Long): Long =
+        coverageEnd(subscription, from)?.coerceAtLeast(from) ?: from
+
     fun nextServiceStart(subscription: LedgerId, today: Long): Long? = listOfNotNull(
         primaryRanges(subscription).firstOrNull { it.start > today }?.start,
         primary(subscription).filter { it.lifetime && it.definition.start > today }.minOfOrNull { it.definition.start },
